@@ -25,3 +25,6 @@ uv.lock
 outputs/
 *.png
 !docs/*.png
+
+# Extracted third-party documentation text (proprietary — never commit)
+.analysis/

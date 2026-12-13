@@ -1,0 +1,223 @@
+# FilterLab Feature Plan — derived from commercial EDA Commercial Filter CAD
+
+**Source analyzed:** `Commercial Filter CAD.pdf` (747 pages, commercial EDA Commercial Filter CAD Help,
+Release 2025R2, July 2025) — the documentation of the commercial tool FilterLab
+replaces. Full text extracted to `.analysis/fs_text.txt` (git-ignored) for search.
+
+**Date:** 2026-12-14 (overnight session)
+**Status baseline:** 252 tests green; commits `bbefe6e` → `4568535` → `60bfe1d` →
+`fbd6372` → `b2eb958`.
+
+---
+
+## 1. What Commercial Filter CAD is (manual structure)
+
+| Ch | Title | Scope (one line) |
+|----|-------|------------------|
+| 1 | Welcome | Terminology, engineering notation, system requirements |
+| 2 | FilterQuick | Wizard-driven design across 5 topology families |
+| 3 | Automated Parameter Synthesis | Constricted equiripple bands, single/half-band ripple, Bessel/Gaussian stopbands, min-inductor zigzags, manual Tx-zero placement |
+| 4 | Descriptions of Filters | Every approximation: Butterworth, Cheb I/II, elliptic, Bessel, Legendre, inverse-Legendre, Gaussian, transitional, hourglass, linear-phase/equiripple-delay, custom (S-transform/mag-freq/G-values/digital), raised & root-raised cosine, matched, delay filters; asymmetrical BP; multi-band; source-resistor compensation |
+| 5 | Using Commercial Filter CAD | Control panel, attribute definitions, transfer-function display (continuous/discrete/vectors), pole-zero/Smith/polar/time/frequency displays, cursor data, circuit schematic displays |
+| 6 | Delay Equalizers | All-pass pole-zero placement (manual + automatic), BP delay equalizers, group-delay/phase-deviation regression |
+| 7 | Arithmetic Frequency Symmetry | Frequency-symmetry arithmetic for Gaussian/Bessel wideband equalization |
+| | User Data Analysis | Import measured data, sampling, digital filters from data |
+| 9 | Parts Libraries | E-series/manufacturer parts, custom libraries |
+| 10 | Zmatch | Lumped + distributed impedance matching (single/double/triple element, multi-point, broadband, stubs) |
+| 11 | Multi-Band Filters | LP/HP/BP/BS multi-band, trap topology |
+| 12 | Lumped Filters | Passive LC: synthesis & analysis, terminations (single/double/equal), diplexers/triplexers, coupled-resonator BP, tubular, cross-coupled, quadruplets, zigzags, finite-Q, sensitivity, Monte-Carlo, tolerances, S-parameter/SPICE import-export, Norton/π/T, Kuroda, Richards, LC transforms, negative elements, element tuning/splitting, Modelithics + AEDT/HFSS integration, automated discrete optimization |
+| 13 | Distributed Filters | Transmission-line theory, microstrip/stripline/suspended, coupled lines, hairpin/interdigital/combline/ring/stub/quadruplet filters, substrates, prewarping, layouts, EM-coupled tuning/export (HFSS, Planar Circuits, AEDT), DXF/Touchstone |
+| 14 | Active Filters | Thomas biquad, Akerberg-Mossberg, Miller integrator, S&K (single-amplifier, equal-element, 4th-order, twin-T notch), MFB (+positive-feedback enhancement, notch, 4th-order), leapfrog (+Tx zeros), parallel, GIC stages/ladders/bridged, all-pass, differential, op-amp parasitics, CapCompute/ResisSelect, sensitivity/Monte-Carlo, SPICE/Touchstone export |
+| 15 | Switched-Capacitor | Positive/negative SC, z-transforms (bilinear/prewarp/matched-z/impulse/step-invariant), biquad architectures, cascade/parallel, BP architectures, netlists |
+| 16 | Digital Filters | IIR transforms (bilinear, impulse-invariant, modified impulse/step), prewarping, multi-band; FIR windows, iterative optimization, raised/root-raised cosine, cosine/sine, matched & delay filters; z-format output (float/fixed point), standard/cascade/parallel forms, finite-precision analysis, sin(x)/x compensation, automatic C code generation |
+
+**Observation.** Commercial Filter CAD is an RF/microwave-grade synthesis suite whose
+center of gravity is (a) a huge approximation library, (b) ladder/resonator
+*synthesis to realizable elements* with termination/parasitic/tolerance
+analysis, and (c) EM/vendor-tool integration (Modelithics, HFSS, AEDT). Chapters
+13 and 15 (distributed, switched-capacitor) and all vendor-ecosystem plumbing
+are infrastructure-heavy; the analytical core (ch. 4, 12-analysis, 14, 16) is
+exactly FilterLab's territory.
+
+---
+
+## 2. Progress comparison — Commercial Filter CAD feature vs FilterLab status
+
+Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (deliberate)
+
+### 2.1 Approximations (ch. 4)
+
+| Commercial Filter CAD feature | FilterLab status |
+|---|---|
+| Butterworth LP/HP/BP/BS | ✅ all 4 responses, exact −3.01 dB at cutoff, scipy-verified |
+| Chebyshev I | ✅ equiripple passband, scipy-verified |
+| Chebyshev II | ✅ −Rs band-edge convention (scipy), finite jω zeros, verified |
+| Elliptic | ✅ −Rp passband edge, Landen/jac-sn port, scipy-verified |
+| Bessel | ✅ delay-normalized shape, −3 dB at cutoff (scipy `besselap(norm='mag')`), flat-delay tests |
+| Legendre | ⬜ missing (Tier 2) |
+| Inverse Legendre | ⬜ missing (Tier 2) |
+| Gaussian | ⬜ missing (Tier 2) |
+| Transitional / hourglass | ⬜ missing (deferred — niche) |
+| Linear-phase w/ equiripple group delay (delay filters) | ⬜ missing (Tier 2/3) |
+| Custom filters (user S-transform / mag-freq / G-values) | ⬜ missing (designer-facing; Tier 3+) |
+| Raised cosine / root-raised cosine | ⬜ missing (Tier 3 — closed-form, cheap) |
+| Matched / delay FIR | ⬜ missing (Tier 3) |
+| Asymmetrical bandpass (direct characteristic eq.) | ⬜ missing (Tier 2) |
+| Multi-band (ch. 11) | ⬜ missing (Tier 2) |
+| Auto order synthesis from Rp/Rs/fstop | 🟡 spec field exists, synthesis is TBD — **Tier 1, item #1** |
+| User stopband / transmission-zero placement | ⬜ missing (Tier 2) |
+| Source-resistor restrictions/compensation | 🟡 only via doubly-terminated LC assumption |
+
+### 2.2 Analysis & visualization (ch. 5)
+
+| Feature | Status |
+|---|---|
+| Magnitude / phase / group-delay plots | ✅ CLI PNG + GUI tabs (Summary + per-chart), cutoff markers |
+| Pole-zero map (s-plane, z-plane) | ✅ analog + digital (unit circle), GUI |
+| FIR impulse-response view | ✅ GUI pole-zero tab becomes tap stem in FIR mode |
+| Transfer-function polynomial display (b/a, continuous & discrete) | 🟡 poles/zeros/SOS printed in CLI; no polynomial b/a readout — **Tier 1** |
+| Time-domain (step / impulse) response | ⬜ missing — **Tier 1** (scipy `lsim`/`lfilter`, trivial + verifiable) |
+| Reflection coefficient / impedance / Smith / polar | ⬜ missing (Tier 1 for LC via ABCD→S11; Smith chart Tier 2) |
+| Cursor data readouts | 🟡 matplotlib toolbar zoom/pan only |
+| Transfer-function vectors export (CSV) | ⬜ missing — **Tier 1** |
+| Schematic / circuit display | ⛔ not planned near-term (values in text form cover the verification use case) |
+| User data analysis (ch. 8) | ⬜ missing (Tier 3) |
+
+### 2.3 Passive LC (ch. 12, analysis half)
+
+| Feature | Status |
+|---|---|
+| Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
+| Chebyshev / elliptic LC ladders | ⬜ missing — **Tier 2 #1** (published g-tables + existing ABCD verifier = achievable overnight) |
+| Band LC ladders (LP→BP/BS element transforms) | ⬜ missing — Tier 2 (transforms are classical, verifiable) |
+| Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
+| Diplexers / triplexers | ⬜ missing (Tier 2/3) |
+| Coupled-resonator / tubular / cross-coupled / quadruplet / zigzag BP | ⬜ missing (Tier 3 — coupling-matrix synthesis) |
+| Finite-Q analysis (coil Q as series R) | ⬜ missing — **Tier 1** (ABCD engine already handles R; Q→∞ limit is the verification) |
+| Sensitivity & Monte-Carlo (element tolerance yield) | ⬜ missing — **Tier 1** (perturbation meta-test infrastructure exists) |
+| Part tolerances / E-series selection (CapCompute/ResisSelect analog) | ⬜ missing — **Tier 1** (round to E24/E96, re-verify, report degradation) |
+| Element splitting/balancing, negative elements | ⬜ missing (Tier 2) |
+| Norton / π / T / Kuroda / Richards / LC transforms | ⬜ missing (Tier 2 — classical, verifiable) |
+| Complex terminations | ⬜ missing (Tier 2) |
+| Parasitic models (lead L, shunt C, node C) | 🟡 engine supports arbitrary RLC branches; no curated models yet |
+| S-parameter / SPICE import-export, Touchstone | ⬜ missing — **Tier 1** for export (.s2p + SPICE netlist are cheap + high value) |
+| Automated discrete optimization (Modelithics parts) | ⛔ out of scope (vendor ecosystem) |
+| AEDT / HFSS / Planar Circuits export | ⛔ out of scope |
+
+### 2.4 Active filters (ch. 14)
+
+| Feature | Status |
+|---|---|
+| Sallen-Key LP / HP | ✅ synthesis + verification, stage Q/K/R/C |
+| MFB LP / BP | ✅ (TI SLOA049 equations), C₂≥4(1+gain)Q²C₁ constraint enforced |
+| State-variable | ✅ |
+| 1st-order RC / HP | ✅ |
+| Band-stop (SK LP + HP summed) | ✅ honest "notch = summed LP+HP" framing |
+| Cheb2/elliptic stage synthesis (notch stages) | 🟡 honest roadmap note printed; poles/zeros listed — Tier 2 |
+| Twin-T notch | ⬜ missing (Tier 2) |
+| Leapfrog (with Tx zeros) | ⬜ missing (Tier 2/3) |
+| GIC stages / ladders / bridged | ⬜ missing (Tier 3) |
+| Akerberg-Mossberg / Thomas biquad / Miller integrator | ⬜ missing (Tier 2 — published equations) |
+| Parallel / differential stages | ⬜ missing (Tier 3) |
+| Op-amp non-idealities (parasitics, real GBW) | ⬜ missing (Tier 3) |
+| Sensitivity / Monte-Carlo for active | ⬜ missing (Tier 2, shares Tier-1 infra) |
+| SPICE export of active stages | ⬜ missing — Tier 1 shares export infra |
+
+### 2.5 Digital (ch. 16 + 15 z-transforms)
+
+| Feature | Status |
+|---|---|
+| IIR bilinear + prewarping | ✅ all 5 approximations, scipy-verified <1e-6 dB, exact digital band edges |
+| FIR windowed-sinc (5 windows) | ✅ firwin-identical to 1e-14, all 4 responses, type-II rule enforced |
+| Impulse-invariant / matched-z / step-invariant / modified | ⬜ missing (Tier 3 — bilinear infra reusable) |
+| FIR equiripple optimization (Parks-McClellan) | ⬜ missing (Tier 3) |
+| Iterative FIR / FIR approximations of analog | ⬜ missing (Tier 3) |
+| Raised/root-raised cosine, cosine, sine, matched, delay FIR | ⬜ missing (Tier 3 — closed-form) |
+| Multi-band digital | ⬜ missing (Tier 3) |
+| Fixed-point / finite-precision analysis | ⬜ missing (Tier 3) |
+| z-format output (float/fixed, decimal) | 🟡 SOS + taps printed; no fixed-point quantization |
+| Standard / cascade / parallel forms | 🟡 SOS (cascade) only |
+| sin(x)/x compensation | ⬜ missing (Tier 3) |
+| Automatic C code generation | ⬜ missing (Tier 3 — text emission, cheap once forms exist) |
+| Switched-capacitor (ch. 15) | ⛔ deferred (niche; z-transform theory reusable if ever needed) |
+
+### 2.6 Other chapters
+
+| Feature | Status |
+|---|---|
+| Delay equalizers (ch. 6) | ⬜ missing (Tier 2 — all-pass synthesis) |
+| Arithmetic frequency symmetry (ch. 7) | ⬜ missing (Tier 3) |
+| Parts libraries (ch. 9) | ⬜ missing (Tier 2-lite: E-series tables cover 90% of the need) |
+| Zmatch impedance matching (ch. 10) | ⬜ missing (Tier 2.5 — lumped single/double/triple element is classical) |
+| Distributed filters (ch. 13) | ⛔ out of scope (needs substrate stackups + EM solver coupling; not the verification use case) |
+| FilterQuick wizard (ch. 2) | 🟡 GUI form + help popups serve the same role; wizard UX later |
+
+---
+
+## 3. Roadmap (priority-ordered, each item ships with verification)
+
+**Iron rule (unchanged):** no formula ships without (a) derivation notes and
+(b) at least one numerical cross-check — vs scipy where it exists, vs a
+defining property always (edge exactness, stability, symmetry, limits).
+
+### Tier 1 — specification & analysis completeness (best value/risk ratio)
+1. **Auto order synthesis** — minimum N meeting (Rp, Rs, fstop) for all 5
+   approximations. Verify: realized design meets spec at edges; N−1 fails.
+2. **Transfer-function readout** — polynomial b/a (analog + digital), CSV
+   response export. Verify: b/a ↔ zpk round-trip.
+3. **Time-domain responses** — step/impulse (lsim/lfilter), FIR linear-phase
+   check in time domain. Verify: step final value = DC gain.
+4. **Exports** — Touchstone `.s2p`, SPICE netlist (active stages + LC ladder),
+   CSV. Verify: re-import Touchstone → matches internal response.
+5. **E-series rounding** — snap R/C/L to E12/E24/E96, re-analyze, report
+   degradation table. (Directly serves "prove my filter calculations".)
+6. **Finite-Q analysis** — inductor Q → series R in the ABCD engine; Q→∞ must
+   recover the ideal ladder exactly.
+7. **Sensitivity + Monte-Carlo** — element perturbation yield stats; reuse the
+   LC "tampered ladder must fail" meta-test pattern.
+8. **S11 / reflection & image-impedance display** for LC ladders (ABCD →
+   S11 into R0). Verify: matched ladder → S11 → −∞ at DC.
+
+### Tier 2 — approximation & synthesis depth
+9. Chebyshev/elliptic **LC ladders** (published g-tables; ABCD verifier already
+   exists — verification is nearly free).
+10. **Band LC ladders** via LP→BP/BS element transformations.
+11. **Legendre / inverse-Legendre / Gaussian** approximations (derive +
+    published-table cross-check).
+12. **Asymmetrical bandpass**; **multi-band** (parallel responses).
+13. **Transmission-zero placement** (user jω zeros; active notch stages for
+    cheb2/elliptic component synthesis).
+14. **Active topologies**: twin-T, Akerberg-Mossberg, Thomas biquad; stage
+    sensitivity/Monte-Carlo.
+15. **Delay equalizers** (all-pass).
+16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
+    element splitting; complex terminations.
+17. **Zmatch** lumped impedance matching (single/double/triple element).
+18. Smith chart + polar display.
+
+### Tier 3 — digital depth & extras
+19. Impulse-invariant / matched-z / step-invariant transforms.
+20. FIR equiripple (Remez) + firwin2-style grid design.
+21. RRC / raised-cosine / matched / delay FIR; multi-band digital.
+22. Fixed-point quantization analysis; C code generation; sin(x)/x compensation.
+23. User data analysis (measured-data import).
+24. Op-amp non-idealities; leapfrog/GIC topologies.
+
+### Tier 4 — deliberately out of scope
+- Distributed/EM filters (ch. 13), switched-capacitor (ch. 15), Modelithics /
+  AEDT / HFSS / parts-vendor ecosystem, schematic canvas editing.
+- Rationale: they require EM-solver or fab-vendor coupling that FilterLab's
+  pure-Python verification-first architecture doesn't serve; the user's stated
+  need is design + verification + visualization of filter math.
+
+---
+
+## 4. Suggested next overnight sequence (if run continues)
+
+1. Tier-1 #1 (auto order) + #2 (TF readout + CSV) — one commit.
+2. Tier-1 #4 (Touchstone/SPICE export) + #3 (time domain) — one commit.
+3. Tier-1 #5–8 (E-series, finite-Q, sensitivity/MC, S11) — one commit each or
+   combined if green.
+4. Tier-2 #9 (cheb/ellip LC g-tables) — the verifier makes this low-risk.
+
+Each increment: derive → implement → cross-verify → tests → commit.
