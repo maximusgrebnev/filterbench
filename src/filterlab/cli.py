@@ -1,0 +1,172 @@
+"""Command-line front end for FilterLab.
+
+Examples
+--------
+    filterlab design --approx butterworth --type lowpass --order 5 --cutoff 1000
+    filterlab design --approx chebyshev1 --type highpass --order 4 --cutoff 2000 --rp 0.5
+    filterlab design --approx bessel --type bandpass --order 2 --cutoff 500 --cutoff2 2000 --plot out.png
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from .core import (
+    Approximation,
+    FilterSpec,
+    FilterType,
+    analyze,
+    design_prototype,
+)
+from .plotting import plot_design
+from .topology import (
+    bandstop_pair,
+    first_order_rc,
+    mfb_bp,
+    pole_pair_to_omega0_q,
+    sallen_key_hp,
+    sallen_key_lp,
+)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="filterlab", description="Filter design & analysis")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    d = sub.add_parser("design", help="design a filter and report/plot it")
+    d.add_argument("--approx", default="butterworth",
+                   choices=[a.value for a in Approximation])
+    d.add_argument("--type", default="lowpass",
+                   choices=[f.value for f in FilterType])
+    d.add_argument("--order", type=int, default=4)
+    d.add_argument("--cutoff", type=float, required=True, help="cutoff / lower edge (Hz)")
+    d.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
+    d.add_argument("--rp", type=float, default=0.5, help="passband ripple (dB)")
+    d.add_argument("--rs", type=float, default=40.0, help="stopband attenuation (dB)")
+    d.add_argument("--fstop", type=float, default=None, help="stopband edge (Hz)")
+    d.add_argument("--plot", type=Path, default=None, help="output PNG path")
+    d.add_argument("--no-plot-file", action="store_true", help="print only, no figure")
+    d.add_argument("--components", action="store_true",
+                   help="emit per-stage component values (lowpass only for now)")
+    d.add_argument("--cap", type=float, default=10e-9,
+                   help="capacitor value (F) used for stage synthesis (default 10 nF)")
+
+    sub.add_parser("gui", help="launch the desktop GUI")
+    return p
+
+
+def _print_components(proto, spec: FilterSpec, cap: float) -> None:
+    """Print per-stage passive component values, dispatching on response type."""
+    if spec.ftype is FilterType.BANDSTOP:
+        print("  stages (band-stop = Sallen-Key LP + HP summed; C = "
+              f"{cap * 1e9:g} nF):")
+        for i, (p, conj) in enumerate(proto.pole_pairs, start=1):
+            if conj is None:
+                continue
+            w0, q = pole_pair_to_omega0_q(p)
+            try:
+                bs = bandstop_pair(w0, q, C=cap)
+                sk = bs.section
+            except ValueError as e:
+                print(f"    stage {i}: (skipped: {e})")
+                continue
+            print(f"    stage {i}: notch  w0 = {w0 / (2 * np.pi):,.6g} Hz, Q = {q:.4f}, "
+                  f"K = {sk.K:.4f}, R1 = R2 = {sk.R1:,.6g} ohm, "
+                  f"C1 = C2 = {sk.C1 * 1e9:g} nF  (sum LP+HP outputs)")
+        return
+
+    is_hp = spec.ftype is FilterType.HIGHPASS
+    is_bp = spec.ftype is FilterType.BANDPASS
+    print(f"  stages (C = {cap * 1e9:g} nF):")
+    for i, (p, conj) in enumerate(proto.pole_pairs, start=1):
+        w0, q = pole_pair_to_omega0_q(p) if conj is not None else (abs(p), 0.5)
+        try:
+            if is_bp and conj is not None:
+                st = mfb_bp(w0, q, 1.0, C=cap)
+                print(f"    stage {i}: MFB BP      w0 = {w0 / (2 * np.pi):,.6g} Hz, "
+                      f"Q = {q:.4f}, R1 = {st.R1:,.6g}, R2 = {st.R2:,.6g}, "
+                      f"R3 = {st.R3:,.6g} ohm, C = {st.C * 1e9:g} nF")
+            elif conj is None:  # 1st-order real pole
+                st = first_order_rc(abs(p), C=cap)
+                kind = "1st-order HP" if is_hp else "1st-order RC"
+                print(f"    stage {i}: {kind}   R = {st.R:,.6g} ohm, C = {st.C * 1e9:g} nF")
+            else:
+                sk = sallen_key_hp(w0, q, C=cap) if is_hp else sallen_key_lp(w0, q, C=cap)
+                kind = "Sallen-Key HP" if is_hp else "Sallen-Key LP"
+                print(f"    stage {i}: {kind}  Q = {q:.4f}, K = {sk.K:.4f}, "
+                      f"R1 = R2 = {sk.R1:,.6g} ohm, C1 = C2 = {sk.C1 * 1e9:g} nF")
+        except ValueError as e:
+            print(f"    stage {i}: (skipped: {e})")
+
+
+def cmd_design(args: argparse.Namespace) -> int:
+    try:
+        spec = FilterSpec(
+            approx=Approximation(args.approx),
+            ftype=FilterType(args.type),
+            order=args.order,
+            cutoff_hz=args.cutoff,
+            cutoff2_hz=args.cutoff2,
+            rp_db=args.rp,
+            rs_db=args.rs,
+            fstop_hz=args.fstop,
+        )
+    except (ValueError, NotImplementedError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    try:
+        proto = design_prototype(spec)
+    except NotImplementedError as e:
+        print(f"not implemented yet: {e}", file=sys.stderr)
+        return 3
+
+    resp = analyze(proto)
+
+    print(f"Design: {spec.describe()}")
+    print(f"  order (realized): {len(proto.poles)}")
+    print(f"  gain: {proto.gain:.6g}")
+    print("  poles (rad/s):")
+    for p in sorted(proto.poles, key=lambda z: (round(z.imag, 9), z.real)):
+        if abs(p.imag) < 1e-9:
+            print(f"    {p.real: .6g}")
+        else:
+            print(f"    {p.real: .6g} ± {abs(p.imag):.6g}j")
+    if len(proto.zeros):
+        print("  zeros (rad/s):")
+        for z in sorted(proto.zeros, key=lambda z: (round(z.imag, 9), z.real)):
+            print(f"    {z.real: .6g} {z.imag:+.6g}j")
+
+    # A few useful readouts.
+    wc = spec.omega_c()
+    if spec.ftype is FilterType.LOWPASS:
+        m, _ = resp.at(spec.cutoff_hz)
+        print(f"  magnitude at cutoff: {m:.3f} dB")
+
+    if args.components:
+        _print_components(proto, spec, args.cap)
+
+    if args.plot and not args.no_plot_file:
+        fig = plot_design(proto, resp, cutoff_hz=spec.cutoff_hz, out_path=args.plot)
+        print(f"  wrote figure -> {args.plot}")
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if args.cmd == "design":
+        return cmd_design(args)
+    if args.cmd == "gui":
+        from .ui import run
+        return run()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

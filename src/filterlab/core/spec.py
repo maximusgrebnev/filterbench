@@ -1,0 +1,112 @@
+"""Filter specification data model.
+
+A :class:`FilterSpec` is the single input object every tool in FilterLab
+consumes.  It is deliberately plain-data (no Qt / no plotting) so the same
+spec can be used by the CLI, the GUI, tests, and batch scripts.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+
+
+class FilterType(str, Enum):
+    LOWPASS = "lowpass"
+    HIGHPASS = "highpass"
+    BANDPASS = "bandpass"
+    BANDSTOP = "bandstop"
+
+
+class Approximation(str, Enum):
+    BUTTERWORTH = "butterworth"
+    CHEBYSHEV1 = "chebyshev1"
+    CHEBYSHEV2 = "chebyshev2"
+    ELLIPTIC = "elliptic"
+    BESSEL = "bessel"
+
+
+@dataclass
+class FilterSpec:
+    """Declarative description of a filter to design.
+
+    Attributes
+    ----------
+    approx:
+        Which approximation family to use.
+    ftype:
+        Lowpass / highpass / bandpass / bandstop.
+    order:
+        Desired overall order.  ``None`` means "auto" (minimum order that
+        meets the stopband requirement) — only used when the approximation
+        supports order synthesis.
+    cutoff_hz:
+        Corner / cutoff frequency in Hz.  For lowpass & highpass this is the
+        -3 dB (or band-edge) frequency.  For bandpass/bandstop it is the
+        geometric center frequency.
+    cutoff2_hz:
+        Second edge for bandpass/bandstop (upper or lower corner).  Ignored
+        for lowpass/highpass.
+    rp_db:
+        Passband ripple in dB (Chebyshev I / elliptic).
+    rs_db:
+        Stopband attenuation in dB (Chebyshev II / elliptic), paired with
+        ``fstop_hz``.
+    fstop_hz:
+        Frequency (Hz) at which ``rs_db`` attenuation is required.
+    z_transform:
+        Optional name of a discrete-time mapping to apply after analog
+        design (``"bilinear"``, ``"impulse"``).  ``None`` keeps it analog.
+    """
+
+    approx: Approximation = Approximation.BUTTERWORTH
+    ftype: FilterType = FilterType.LOWPASS
+    order: Optional[int] = 4
+    cutoff_hz: float = 1e3
+    cutoff2_hz: Optional[float] = None
+    rp_db: float = 0.5
+    rs_db: float = 40.0
+    fstop_hz: Optional[float] = None
+    z_transform: Optional[str] = None
+    # Free-form notes the user can attach (carried through to reports/exports).
+    notes: str = field(default="")
+
+    def __post_init__(self) -> None:
+        # Coerce enums from strings so JSON/config round-trips are easy.
+        self.approx = Approximation(self.approx)
+        self.ftype = FilterType(self.ftype)
+        if self.cutoff_hz <= 0:
+            raise ValueError("cutoff_hz must be positive")
+        if self.ftype in (FilterType.BANDPASS, FilterType.BANDSTOP):
+            if not self.cutoff2_hz or self.cutoff2_hz <= self.cutoff_hz:
+                raise ValueError(
+                    "bandpass/bandstop need cutoff2_hz > cutoff_hz"
+                )
+
+    # -- convenience ----------------------------------------------------
+    @property
+    def is_band(self) -> bool:
+        return self.ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+
+    def omega_c(self) -> float:
+        """Cutoff (or lower band edge) in rad/s."""
+        return 2.0 * 3.141592653589793 * self.cutoff_hz
+
+    def omega_c2(self) -> float:
+        """Upper band edge in rad/s (bandpass/bandstop only)."""
+        if self.cutoff2_hz is None:
+            raise ValueError("cutoff2_hz not set for band filter")
+        return 2.0 * 3.141592653589793 * self.cutoff2_hz
+
+    def describe(self) -> str:
+        base = f"{self.approx.value} {self.ftype.value}"
+        if self.order:
+            base += f" N={self.order}"
+        base += f" fc={self.cutoff_hz:g} Hz"
+        if self.is_band and self.cutoff2_hz:
+            base += f"..{self.cutoff2_hz:g} Hz"
+        if self.approx in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
+            base += f" Rp={self.rp_db:g} dB"
+        if self.approx in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
+            base += f" Rs={self.rs_db:g} dB@{self.fstop_hz:g} Hz"
+        return base
