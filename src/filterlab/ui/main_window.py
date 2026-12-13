@@ -43,12 +43,11 @@ from ..core import (
 _ENABLED = {
     Approximation.BUTTERWORTH: "Butterworth",
     Approximation.CHEBYSHEV1: "Chebyshev I",
+    Approximation.CHEBYSHEV2: "Chebyshev II",
+    Approximation.ELLIPTIC: "Elliptic",
     Approximation.BESSEL: "Bessel",
 }
-_DISABLED = {
-    Approximation.CHEBYSHEV2: "Chebyshev II (soon)",
-    Approximation.ELLIPTIC: "Elliptic (soon)",
-}
+_DISABLED: dict = {}
 
 # Chart tab order: (mode, label)
 _TABS = [
@@ -67,9 +66,14 @@ HELP = {
         "(-20·N dB/decade).\n"
         "Chebyshev I — steeper roll-off at the cost of an equiripple passband "
         "(set the ripple).\n"
+        "Chebyshev II — monotonic passband with an equiripple stopband and "
+        "transmission zeros; sharper cutoff than Chebyshev I. The cutoff "
+        "frequency is where the gain first reaches -Rs.\n"
+        "Elliptic (Cauer) — equiripple in BOTH bands; the maximally-selective "
+        "rational approximation for a given order. Cutoff = passband edge "
+        "(where gain first drops to -Rp).\n"
         "Bessel — maximally flat group delay (near-linear phase); gentlest "
-        "roll-off. Good for pulses/transients.\n"
-        "Chebyshev II / Elliptic — sharpest roll-off; coming soon."
+        "roll-off. Good for pulses/transients."
     ),
     "type": (
         "Response type\n\n"
@@ -86,8 +90,10 @@ HELP = {
     ),
     "cutoff": (
         "Cutoff / lower edge f1 (Hz)\n\n"
-        "For lowpass & highpass this is the -3 dB corner frequency.\n"
-        "For band filters this is the lower band edge f1."
+        "Butterworth: the -3 dB corner. Chebyshev I: end of the passband "
+        "ripple. Chebyshev II: the frequency where the gain first reaches "
+        "-Rs. Elliptic: the passband edge where the gain first drops to "
+        "-Rp. Band filters: the lower band edge f1."
     ),
     "cutoff2": (
         "Upper band edge f2 (Hz)\n\n"
@@ -102,13 +108,16 @@ HELP = {
     ),
     "rs": (
         "Stopband attenuation Rs (dB)\n\n"
-        "For Chebyshev II / elliptic: the minimum attenuation required at the "
-        "stopband edge. Not used by the currently-enabled approximations."
+        "For Chebyshev II: the equiripple stopband level — the gain never "
+        "rises above -Rs beyond the cutoff. For elliptic: the minimum "
+        "stopband attenuation. Not used by Butterworth / Chebyshev I / Bessel."
     ),
     "fstop": (
         "Stopband edge (Hz)\n\n"
-        "The frequency at which the Rs attenuation is guaranteed. Paired with "
-        "the stopband-attenuation field (Chebyshev II / elliptic)."
+        "For elliptic: the frequency at which Rs attenuation is required "
+        "(informational — the design's actual stopband edge follows from "
+        "Rp, Rs and the order). For Chebyshev II the cutoff frequency already "
+        "is the -Rs point, so this field is not needed."
     ),
 }
 

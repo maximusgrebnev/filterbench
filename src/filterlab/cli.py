@@ -60,6 +60,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _print_components(proto, spec: FilterSpec, cap: float) -> None:
     """Print per-stage passive component values, dispatching on response type."""
+    if spec.approx in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
+        print("  component synthesis: Chebyshev II / elliptic responses have "
+              "finite transmission zeros (notches) that cascaded Sallen-Key / "
+              "MFB pole-only stages cannot reproduce.  Exact poles/zeros are "
+              "listed above; notch-stage synthesis is on the roadmap.  "
+              "(Butterworth / Chebyshev I / Bessel give pole-only stages.)")
+        return
+
     if spec.ftype is FilterType.BANDSTOP:
         print("  stages (band-stop = Sallen-Key LP + HP summed; C = "
               f"{cap * 1e9:g} nF):")
@@ -140,10 +148,10 @@ def cmd_design(args: argparse.Namespace) -> int:
         for z in sorted(proto.zeros, key=lambda z: (round(z.imag, 9), z.real)):
             print(f"    {z.real: .6g} {z.imag:+.6g}j")
 
-    # A few useful readouts.
+    # A few useful readouts (exact single-point evaluation, not sweep interp).
     wc = spec.omega_c()
     if spec.ftype is FilterType.LOWPASS:
-        m, _ = resp.at(spec.cutoff_hz)
+        m = analyze(proto, w=np.array([wc])).mag_db[0]
         print(f"  magnitude at cutoff: {m:.3f} dB")
 
     if args.components:

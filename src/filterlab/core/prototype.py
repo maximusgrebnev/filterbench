@@ -7,9 +7,17 @@ complex arrays in zero-pole-gain (ZPK) form.
 
 Status of approximations
 ------------------------
-* Butterworth, Chebyshev I, Bessel — implemented & verified.
-* Chebyshev II, elliptic — planned next iteration (raise :class:`NotImplementedError`
-  for now, so nothing silently returns wrong numbers).
+* Butterworth, Chebyshev I, Bessel, Chebyshev II, elliptic — implemented.
+  Chebyshev II & elliptic are cross-verified against ``scipy.signal`` and
+  their defining properties (equiripple stopband / passband, jw-axis zeros).
+
+Band-edge conventions (prototype edge = 1 rad/s, scaled by the user cutoff)
+---------------------------------------------------------------------------
+* Butterworth: -3 dB point.  Chebyshev I: end of the passband ripple.
+* Chebyshev II: the frequency where |H| first reaches **-Rs dB** (the
+  stopband edge — scipy's convention for type II).
+* Elliptic: the passband edge where |H| first drops to **-Rp dB**; the
+  stopband edge follows from the design (report it, don't assume it).
 
 Math references
 ---------------
@@ -21,6 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import special as _sp
 
 from .spec import Approximation, FilterSpec, FilterType
 
@@ -138,12 +147,177 @@ def _not_implemented(name: str) -> tuple[np.ndarray, np.ndarray, float]:
     )
 
 
-def _chebyshev2_lp(n: int, rs_db: float):  # pragma: no cover - stub
-    return _not_implemented("Chebyshev Type II")
+def _chebyshev2_lp(n: int, rs_db: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """Chebyshev Type II (inverse Chebyshev): monotonic passband, equiripple
+    stopband with transmission zeros on the jw axis.
+
+    Band edge (1 rad/s) = the frequency where |H| first reaches -rs_db.
+
+    Construction (standard closed form, cross-checked against scipy.signal.
+    cheb2ap):  with the stopband ripple factor eps = sqrt(10^(Rs/10) - 1) and
+    mu = asinh(eps)/n,
+
+        zeros:  z_k = j / sin(m_k·pi/(2n))          (m_k of parity matching n)
+        poles:  p_k = -1 / sinh(mu + j·theta_k)     (theta_k = pi·m1_k/(2n))
+
+    Odd order has n-1 finite zeros (one goes to infinity); DC gain is 1.
+    """
+    if rs_db <= 0:
+        raise ValueError("Chebyshev II needs rs_db > 0")
+    eps = np.sqrt(10.0 ** (rs_db / 10.0) - 1.0)
+    mu = np.arcsinh(eps) / n
+
+    # Zeros on the jw axis.  Index parity: even n -> odd indices (no 0),
+    # odd n -> even indices excluding 0.
+    if n % 2:
+        m = np.concatenate((np.arange(-n + 1, 0, 2), np.arange(2, n, 2)))
+    else:
+        m = np.arange(-n + 1, n, 2)
+    zeros = 1j / np.sin(m * np.pi / (2 * n))
+
+    # Poles: reciprocal of a Chebyshev-I-style sinh locus (Butterworth-like
+    # circle warped by the stopband ripple).
+    m1 = np.arange(-n + 1, n, 2)
+    theta1 = np.pi * m1 / (2 * n)
+    poles = -1.0 / np.sinh(mu + 1j * theta1)
+
+    gain = float(np.real(np.prod(-poles) / np.prod(-zeros)))
+    return zeros, poles, gain
 
 
-def _elliptic_lp(n: int, rp_db: float, rs_db: float):  # pragma: no cover - stub
-    return _not_implemented("Elliptic (Cauer)")
+# ---------------------------------------------------------------------------
+# Elliptic (Cauer) helpers — complete elliptic integrals & Jacobi sn
+# ---------------------------------------------------------------------------
+
+# Number of series terms in the "degree equation" solution (scipy uses 7;
+# converges rapidly for the moduli that arise in practice).
+_ELLIP_DEG_TERMS = 7
+# Landen-descent iteration cap for the inverse Jacobi sn.
+_ARC_JAC_MAXITER = 10
+
+
+def _ellip_deg(n: int, m1: float) -> float:
+    """Solve the elliptic 'degree equation' for the design modulus parameter m.
+
+    Classical series solution:  m = 16·q·(Σ_i q^{i(i+1)} / (1 + 2Σ_i q^{i²}))^4
+    with q = q1^{1/n}, where q1 = exp(-π·K'(m1)/K(m1)) is the nome built from
+    the complete elliptic integrals of the discrimination factor m1 = (Rp/Rs)
+    ratio in epsilon-squared terms.
+    """
+    k1 = _sp.ellipk(m1)
+    k1p = _sp.ellipkm1(m1)
+    q1 = np.exp(-np.pi * k1p / k1)
+    q = q1 ** (1.0 / n)
+
+    mnum = np.arange(_ELLIP_DEG_TERMS + 1)          # 0 .. 7
+    mden = np.arange(1, _ELLIP_DEG_TERMS + 2)       # 1 .. 8
+    num = np.sum(q ** (mnum * (mnum + 1)))
+    den = 1.0 + 2.0 * np.sum(q ** (mden ** 2))
+    return float(16.0 * q * (num / den) ** 4)
+
+
+def _arc_jac_sn(w, m: float):
+    """Inverse Jacobi elliptic integral u = sn^{-1}(w, m) via Landen descent.
+
+    Complex-safe (numpy handles the complex arithmetic); used to locate the
+    pole locus of the elliptic prototype.
+    """
+    def _complement(kx):
+        return ((1 - kx) * (1 + kx)) ** 0.5
+
+    k = m ** 0.5
+    if k > 1:
+        return np.nan
+    if k == 1:
+        return np.arctanh(w)
+
+    ks = [k]
+    niter = 0
+    while ks[-1] != 0:
+        k_ = ks[-1]
+        k_p = _complement(k_)
+        ks.append((1 - k_p) / (1 + k_p))
+        niter += 1
+        if niter > _ARC_JAC_MAXITER:
+            raise ValueError("Landen transformation not converging")
+
+    kap = float(np.prod(1 + np.array(ks[1:]))) * np.pi / 2
+
+    wns = [w]
+    for kn, knext in zip(ks[:-1], ks[1:]):
+        wn = wns[-1]
+        wnext = 2 * wn / ((1 + knext) * (1 + _complement(kn * wn)))
+        wns.append(wnext)
+
+    u = 2 / np.pi * np.arcsin(wns[-1])
+    return kap * u
+
+
+def _arc_jac_sc1(w: float, m: float) -> float:
+    """Real u with sc(u, 1-m) = w, computed as Im[sn^{-1}(j·w, m)]."""
+    zcomplex = _arc_jac_sn(1j * w, m)
+    if abs(zcomplex.real) > 1e-14:
+        raise ValueError("arc-jac sc1: unexpected complex result")
+    return float(zcomplex.imag)
+
+
+def _elliptic_lp(n: int, rp_db: float, rs_db: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """Elliptic (Cauer): equiripple in BOTH passband and stopband — the
+    maximally-selective rational approximation.
+
+    Band edge (1 rad/s) = the passband edge where |H| first drops to -rp_db.
+    Zeros lie on the jw axis at ±j/(√m·sn(j·K(m)/n, m)); poles follow the
+    classical closed form built from the same Jacobi values.
+
+    Odd order: n-1 finite zeros, DC gain 1.  Even order: n finite zeros,
+    DC gain -rp_db (the passband touches its minimum at DC).
+    """
+    if rp_db <= 0:
+        raise ValueError("elliptic needs rp_db > 0 (rp_db = 0 is Butterworth)")
+    if rs_db <= rp_db:
+        raise ValueError("elliptic needs rs_db > rp_db")
+    if n == 1:
+        # Single real pole; no finite zeros.
+        eps = np.sqrt(10.0 ** (rp_db / 10.0) - 1.0)
+        p = np.array([-1.0 / eps])
+        return np.array([], dtype=complex), p, float(1.0 / eps)
+
+    eps_sq = 10.0 ** (rp_db / 10.0) - 1.0
+    eps = np.sqrt(eps_sq)
+    ck1_sq = eps_sq / (10.0 ** (rs_db / 10.0) - 1.0)   # (eps_p/eps_s)^2
+    if ck1_sq <= 0:
+        raise ValueError("rp_db/rs_db give a zero discrimination factor")
+
+    k1 = _sp.ellipk(ck1_sq)          # K(m1)
+    m = _ellip_deg(n, ck1_sq)        # design modulus parameter
+    capk = _sp.ellipk(m)             # K(m)
+
+    # Zeros: ±j / (sqrt(m)·sn(j·K(m)/n, m)) over the parity-matched indices.
+    j = np.arange(1 - n % 2, n, 2)
+    s, c, d, _ = _sp.ellipj(j * capk / n, m * np.ones(len(j)))
+    snew = s[np.abs(s) > 2e-16]
+    zeros = 1j / (np.sqrt(m) * snew)
+    zeros = np.concatenate((zeros, np.conjugate(zeros)))
+
+    # Poles: closed form mixing the zero-locus values (s, c, d) with the
+    # complementary-modulus Jacobi values at v0.
+    r = _arc_jac_sc1(1.0 / eps, ck1_sq)
+    v0 = capk * r / (n * k1)
+    sv, cv, dv, _ = _sp.ellipj(v0, 1.0 - m)
+    poles = -(c * d * sv * cv + 1j * s * dv) / (1.0 - (d * sv) ** 2)
+
+    if n % 2:
+        # Keep the full half-set (includes one real pole) + conjugate the rest.
+        scale = np.sqrt(np.sum(poles * np.conjugate(poles)).real)
+        newp = poles[np.abs(poles.imag) > 2e-16 * scale]
+        poles = np.concatenate((poles, np.conjugate(newp)))
+    else:
+        poles = np.concatenate((poles, np.conjugate(poles)))
+
+    gain = float(np.real(np.prod(-poles) / np.prod(-zeros)))
+    if n % 2 == 0:
+        gain /= np.sqrt(1.0 + eps_sq)
+    return zeros, poles, gain
 
 
 # ---------------------------------------------------------------------------
@@ -201,18 +375,30 @@ def _lp_to_band(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: float)
 def _lp_to_bandstop(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: float):
     """Low-pass -> band-stop.  Substitution:  s_lp = (bw·s) / (s^2 + w0^2).
 
-    Transmission zeros sit at ±j·w0 (the stopband center), with multiplicity
-    equal to the prototype order.
+    Pole mapping: each prototype pole p solves  p·s² − bw·s + p·w0² = 0.
+    Zero mapping: each prototype zero z solves  z·s² − bw·s + z·w0² = 0
+    (for an all-pole prototype this reduces to the classic 2n transmission
+    zeros at ±j·w0, the stopband center).
     """
     p_bs: list[complex] = []
     for pi in p:
         disc = np.sqrt(complex(bw) ** 2 - 4 * pi**2 * w0**2)
         p_bs.append((bw + disc) / (2 * pi))
         p_bs.append((bw - disc) / (2 * pi))
+
+    n, m = len(p), len(z)
     z_bs: list[complex] = []
-    for _ in p:
+    for zi in z:
+        if zi == 0:
+            z_bs.append(0j)
+            continue
+        disc = np.sqrt(complex(bw) ** 2 - 4 * zi**2 * w0**2)
+        z_bs.append((bw + disc) / (2 * zi))
+        z_bs.append((bw - disc) / (2 * zi))
+    for _ in range(n - m):                      # stopband-center zeros
         z_bs.append(1j * w0)
         z_bs.append(-1j * w0)
+
     z_arr = np.array(z_bs, dtype=complex)
     p_arr = np.array(p_bs, dtype=complex)
     # Normalize so the DC (passband) gain is 0 dB.

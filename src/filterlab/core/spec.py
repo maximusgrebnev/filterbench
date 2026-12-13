@@ -82,6 +82,14 @@ class FilterSpec:
                 raise ValueError(
                     "bandpass/bandstop need cutoff2_hz > cutoff_hz"
                 )
+        # Fail fast on approximation-specific spec requirements.
+        if self.approx is Approximation.CHEBYSHEV2 and self.rs_db <= 0:
+            raise ValueError("Chebyshev II needs rs_db > 0")
+        if self.approx is Approximation.ELLIPTIC:
+            if self.rp_db <= 0:
+                raise ValueError("elliptic needs rp_db > 0")
+            if self.rs_db <= self.rp_db:
+                raise ValueError("elliptic needs rs_db > rp_db")
 
     # -- convenience ----------------------------------------------------
     @property
@@ -107,6 +115,12 @@ class FilterSpec:
             base += f"..{self.cutoff2_hz:g} Hz"
         if self.approx in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
             base += f" Rp={self.rp_db:g} dB"
-        if self.approx in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
-            base += f" Rs={self.rs_db:g} dB@{self.fstop_hz:g} Hz"
+        if self.approx is Approximation.CHEBYSHEV2:
+            # Type II band edge *is* the -Rs point, so no separate stop edge.
+            base += f" Rs={self.rs_db:g} dB (at cutoff)"
+        elif self.approx is Approximation.ELLIPTIC:
+            if self.fstop_hz:
+                base += f" Rs={self.rs_db:g} dB@{self.fstop_hz:g} Hz"
+            else:
+                base += f" Rs={self.rs_db:g} dB"
         return base
