@@ -320,3 +320,16 @@ def test_all_windows_usable_for_fir():
         dig = design_fir(33, 2000.0, FS, window=name, beta=beta)
         assert dig.window == name
         assert np.all(np.isfinite(dig.taps))
+
+def test_iir_auto_order_meets_digital_fstop():
+    """Auto-order through design_iir must prewarp fstop into the analog
+    domain, so the realized *digital* filter meets Rs at the digital edge."""
+    spec = FilterSpec(approx=Approximation.ELLIPTIC, ftype=FilterType.LOWPASS,
+                      order=None, cutoff_hz=1000.0, rp_db=0.5, rs_db=50.0,
+                      fstop_hz=2500.0)
+    dig = design_iir(spec, FS)
+    assert dig.order == len(dig.poles)          # realized order, not None
+    f = np.geomspace(2500.0, FS / 2 - 1.0, 800)
+    _, h = sig.sosfreqz(dig.sos, worN=f, fs=FS)
+    db = 20.0 * np.log10(np.maximum(np.abs(h), 1e-15))
+    assert float(db.max()) <= -50.0 + 1e-6

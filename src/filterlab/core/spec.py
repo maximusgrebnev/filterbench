@@ -37,9 +37,14 @@ class FilterSpec:
     ftype:
         Lowpass / highpass / bandpass / bandstop.
     order:
-        Desired overall order.  ``None`` means "auto" (minimum order that
-        meets the stopband requirement) — only used when the approximation
-        supports order synthesis.
+        Desired prototype order.  ``None`` means "auto": synthesize the
+        minimum order whose realized response meets Rp, Rs at
+        ``fstop_hz`` (direct verification search — see
+        :func:`filterlab.core.auto_order.auto_order`).  Requires
+        ``fstop_hz``; defined for Butterworth / Chebyshev I / elliptic
+        (Bessel order comes from delay specs, Chebyshev II from notch
+        placement — both raise ``NotImplementedError``).  For band
+        filters this is the *prototype* order; the realized order is 2x.
     cutoff_hz:
         Corner / cutoff frequency in Hz.  For lowpass & highpass this is the
         -3 dB (or band-edge) frequency.  For bandpass/bandstop it is the
@@ -108,7 +113,9 @@ class FilterSpec:
 
     def describe(self) -> str:
         base = f"{self.approx.value} {self.ftype.value}"
-        if self.order:
+        if self.order is None:
+            base += " N=auto"
+        elif self.order:
             base += f" N={self.order}"
         base += f" fc={self.cutoff_hz:g} Hz"
         if self.is_band and self.cutoff2_hz:

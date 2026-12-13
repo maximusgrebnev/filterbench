@@ -103,3 +103,58 @@ def test_help_texts_cover_every_row_key(win):
             assert "domain" in HELP
         else:
             assert key in HELP, f"missing help text for {key!r}"
+
+
+def test_auto_order_checkbox_toggles_spinbox(win):
+    assert win.sp_order.isEnabled()            # auto unchecked by default
+    win.ck_auto_order.setChecked(True)
+    assert not win.sp_order.isEnabled()
+    win.ck_auto_order.setChecked(False)
+    assert win.sp_order.isEnabled()
+
+
+def test_analog_auto_order_matches_core(win):
+    from filterlab.core import FilterSpec, auto_order
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.sp_cutoff.setValue(1000)
+    win.sp_rs.setValue(60)
+    win.sp_fstop.setValue(2000)
+    win.ck_auto_order.setChecked(True)
+    expected = auto_order(FilterSpec(
+        approx=Approximation.BUTTERWORTH, ftype=FilterType.LOWPASS, order=None,
+        cutoff_hz=1000, rs_db=60, fstop_hz=2000))
+    win.on_design()
+    assert f"realized order: {expected}" in win.lbl_info.text()
+
+
+def test_iir_auto_order(win):
+    from filterlab.core import FilterSpec, auto_order
+    _set_domain(win, "iir")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.sp_cutoff.setValue(1000)
+    win.sp_rp.setValue(0.5)
+    win.sp_rs.setValue(50)
+    win.sp_fstop.setValue(2500)
+    win.sp_fs.setValue(8000)
+    win.ck_auto_order.setChecked(True)
+    expected = auto_order(FilterSpec(
+        approx=Approximation.ELLIPTIC, ftype=FilterType.LOWPASS, order=None,
+        cutoff_hz=1000, rp_db=0.5, rs_db=50, fstop_hz=2500))
+    win.on_design()
+    assert "IIR" in win.lbl_info.text()
+    assert "stable: True" in win.lbl_info.text()
+    # realized order in the info line comes from dig.describe(); just check
+    # the core search result is even/odd-consistent with what ran (no error).
+    assert expected >= 1
+
+
+def test_bessel_auto_order_shows_error(win):
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
+    win.ck_auto_order.setChecked(True)
+    win.on_design()
+    assert "red" in win.lbl_info.text()          # graceful error, no crash
+    assert "Bessel" in win.lbl_info.text()

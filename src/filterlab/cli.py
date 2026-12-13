@@ -18,6 +18,7 @@ from .core import (
     Approximation,
     FilterSpec,
     FilterType,
+    MaxOrderError,
     analyze,
     design_prototype,
 )
@@ -42,7 +43,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    choices=[a.value for a in Approximation])
     d.add_argument("--type", default="lowpass",
                    choices=[f.value for f in FilterType])
-    d.add_argument("--order", type=int, default=4)
+    d.add_argument("--order", default="4",
+                   help="filter order, or 'auto' (minimum order meeting "
+                        "Rp/Rs/fstop; not defined for Bessel/Chebyshev II)")
     d.add_argument("--cutoff", type=float, required=True, help="cutoff / lower edge (Hz)")
     d.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
     d.add_argument("--rp", type=float, default=0.5, help="passband ripple (dB)")
@@ -75,12 +78,16 @@ def _build_parser() -> argparse.ArgumentParser:
     ii.add_argument("--approx", default="butterworth",
                     choices=[a.value for a in Approximation])
     ii.add_argument("--type", default="lowpass", choices=[f.value for f in FilterType])
-    ii.add_argument("--order", type=int, required=True)
+    ii.add_argument("--order", default="4",
+                    help="filter order, or 'auto' (minimum order meeting "
+                         "Rp/Rs/fstop)")
     ii.add_argument("--cutoff", type=float, required=True,
                     help="digital cutoff / lower edge (Hz, must be < fs/2)")
     ii.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
     ii.add_argument("--rp", type=float, default=0.5, help="passband ripple (dB)")
     ii.add_argument("--rs", type=float, default=40.0, help="stopband attenuation (dB)")
+    ii.add_argument("--fstop", type=float, default=None,
+                    help="stopband edge (Hz), required for --order auto")
     ii.add_argument("--fs", type=float, required=True, help="sample rate (Hz)")
     ii.add_argument("--plot", type=Path, default=None, help="output PNG path")
 
@@ -170,11 +177,12 @@ def _print_lc(spec: FilterSpec, r0: float) -> None:
 
 
 def cmd_design(args: argparse.Namespace) -> int:
+    order = None if str(args.order).strip().lower() == "auto" else int(args.order)
     try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
             ftype=FilterType(args.type),
-            order=args.order,
+            order=order,
             cutoff_hz=args.cutoff,
             cutoff2_hz=args.cutoff2,
             rp_db=args.rp,
@@ -190,6 +198,9 @@ def cmd_design(args: argparse.Namespace) -> int:
     except NotImplementedError as e:
         print(f"not implemented yet: {e}", file=sys.stderr)
         return 3
+    except MaxOrderError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
     resp = analyze(proto)
 
@@ -197,7 +208,9 @@ def cmd_design(args: argparse.Namespace) -> int:
     print(f"  order (realized): {len(proto.poles)}")
     print(f"  gain: {proto.gain:.6g}")
     print("  poles (rad/s):")
-    for p in sorted(proto.poles, key=lambda z: (round(z.imag, 9), z.real)):
+    # Print each conjugate pair once (upper-half-plane member + real poles).
+    shown = [p for p in proto.poles if p.imag >= -1e-9]
+    for p in sorted(shown, key=lambda z: (round(abs(z.imag), 9), z.real)):
         if abs(p.imag) < 1e-9:
             print(f"    {p.real: .6g}")
         else:
@@ -276,18 +289,20 @@ def cmd_fir(args: argparse.Namespace) -> int:
 def cmd_iir(args: argparse.Namespace) -> int:
     from .digital import design_iir
 
+    order = None if str(args.order).strip().lower() == "auto" else int(args.order)
     try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
             ftype=FilterType(args.type),
-            order=args.order,
+            order=order,
             cutoff_hz=args.cutoff,
             cutoff2_hz=args.cutoff2,
             rp_db=args.rp,
             rs_db=args.rs,
+            fstop_hz=args.fstop,
         )
         dig = design_iir(spec, args.fs)
-    except (ValueError, NotImplementedError) as e:
+    except (ValueError, NotImplementedError, MaxOrderError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

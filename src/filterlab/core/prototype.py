@@ -376,23 +376,19 @@ def _lp_to_hp(z: np.ndarray, p: np.ndarray, gain: float, wc: float):
     return z_hp, p_hp, float(np.real(g_hp))
 
 
-def _gain_at(z: np.ndarray, p: np.ndarray, w_ref: float, target: float) -> float:
-    """Positive real gain so that |H(j·w_ref)| == ``target``.
-
-    |H(jw)| = gain·Π|jw−z| / Π|jw−p|  =>  gain = target·Π|jw−p| / Π|jw−z|.
-    """
-    s = 1j * w_ref
-    num = np.prod(np.abs(s - p)) if len(p) else 1.0
-    den = np.prod(np.abs(s - z)) if len(z) else 1.0
-    return float(target * num / den)
-
-
 def _lp_to_band(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: float):
     """Low-pass -> band-pass, center ``w0``, bandwidth ``bw``.
 
     Substitution:  s_lp = (s^2 + w0^2) / (bw·s).  Doubles the order.
     Transmission zeros land at the origin (the band-pass blocks DC); the extra
     roll-off at infinity comes from the pole/zero order difference.
+
+    Gain: the band center w0 corresponds to s_lp = 0, so the transformed
+    filter must reproduce the prototype's DC gain there,
+    H_bp(j·w0) = H_lp(0).  (For even-order Chebyshev I / elliptic prototypes
+    H_lp(0) = -Rp dB, *not* 0 dB — forcing 0 dB at the center would shift the
+    whole response up by Rp: passband peaks above 0 dB and stopband above
+    -Rs.  scipy preserves H_lp(0) through the mapping; so do we.)
     """
     n, m = len(p), len(z)
     p_bp: list[complex] = []
@@ -407,8 +403,8 @@ def _lp_to_band(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: float)
         z_bp.append((bw * zi - disc) / 2)
     z_arr = np.array(z_bp, dtype=complex)
     p_arr = np.array(p_bp, dtype=complex)
-    # Normalize so the center-frequency gain is 0 dB.
-    g = _gain_at(z_arr, p_arr, w0, 1.0)
+    h_lp0 = _lp_dc_gain(z, p, gain)
+    g = _gain_matching(z_arr, p_arr, 1j * w0, h_lp0)
     return z_arr, p_arr, g
 
 
@@ -419,6 +415,9 @@ def _lp_to_bandstop(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: fl
     Zero mapping: each prototype zero z solves  z·s² − bw·s + z·w0² = 0
     (for an all-pole prototype this reduces to the classic 2n transmission
     zeros at ±j·w0, the stopband center).
+
+    Gain: DC maps to the prototype's DC point, so H_bs(0) = H_lp(0) — see
+    the note in :func:`_lp_to_band` for why this must not be forced to 0 dB.
     """
     p_bs: list[complex] = []
     for pi in p:
@@ -441,9 +440,40 @@ def _lp_to_bandstop(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: fl
 
     z_arr = np.array(z_bs, dtype=complex)
     p_arr = np.array(p_bs, dtype=complex)
-    # Normalize so the DC (passband) gain is 0 dB.
-    g = _gain_at(z_arr, p_arr, 0.0, 1.0)
+    h_lp0 = _lp_dc_gain(z, p, gain)
+    g = _gain_matching(z_arr, p_arr, 0.0 + 0j, h_lp0)
     return z_arr, p_arr, g
+
+
+def _lp_dc_gain(z: np.ndarray, p: np.ndarray, gain: float) -> complex:
+    """Signed prototype DC gain  H_lp(0) = gain·Π(−z)/Π(−p)."""
+    num = np.prod(-z) if len(z) else 1.0
+    den = np.prod(-p) if len(p) else 1.0
+    return complex(gain) * num / den
+
+
+def _gain_matching(z: np.ndarray, p: np.ndarray, s_ref: complex,
+                   target: complex) -> float:
+    """Signed real k with  k·Π(s_ref−z)/Π(s_ref−p) ==  target.
+
+    Evaluated in the log/angle domain (sums of log-magnitudes and angles),
+    so it is immune to overflow at high orders where direct products of
+    |s_ref − pole| would exceed float64.
+    """
+    log_abs = 0.0
+    angle = 0.0
+    if len(z):
+        d = s_ref - z
+        log_abs += float(np.sum(np.log(np.abs(d))))
+        angle += float(np.sum(np.angle(d)))
+    if len(p):
+        d = s_ref - p
+        log_abs -= float(np.sum(np.log(np.abs(d))))
+        angle -= float(np.sum(np.angle(d)))
+    mag = float(np.exp(np.clip(np.log(abs(target)) - log_abs, -700.0, 700.0)))
+    # k must come out real for a real filter: choose the sign whose phase
+    # matches the (real) target's.
+    return mag if np.cos(np.angle(target) - angle) >= 0.0 else -mag
 
 
 # ---------------------------------------------------------------------------
@@ -472,11 +502,20 @@ def prototype_for_approx(approx: Approximation, order: int, spec: FilterSpec) ->
 
 
 def design_prototype(spec: FilterSpec) -> Prototype:
-    """Design the analog prototype for *spec*, applying frequency transforms."""
-    if spec.order is None or spec.order < 1:
-        raise ValueError("order must be a positive integer (auto-order is TBD)")
+    """Design the analog prototype for *spec*, applying frequency transforms.
 
-    proto = prototype_for_approx(spec.approx, spec.order, spec)
+    ``spec.order is None`` triggers minimum-order synthesis from the
+    stopband specification (see :mod:`filterlab.core.autoorder`).  The spec
+    is not mutated; the realized order is reported on the Prototype.
+    """
+    order = spec.order
+    if order is None:
+        from .autoorder import auto_order
+        order = auto_order(spec)
+    if order < 1:
+        raise ValueError("order must be a positive integer")
+
+    proto = prototype_for_approx(spec.approx, order, spec)
     z, p, g = proto.zeros, proto.poles, proto.gain
 
     if spec.ftype is FilterType.LOWPASS:
@@ -485,17 +524,17 @@ def design_prototype(spec: FilterSpec) -> Prototype:
         # Denormalize: poles/zeros scale by wc, and the gain must scale by
         # wc^(n-m) to preserve the prototype's passband level.
         g_lp = g * wc ** (n - m)
-        return Prototype(z * wc, p * wc, g_lp, spec.approx, spec.order)
+        return Prototype(z * wc, p * wc, g_lp, spec.approx, order)
 
     if spec.ftype is FilterType.HIGHPASS:
         z, p, g = _lp_to_hp(z, p, g, spec.omega_c())
-        return Prototype(z, p, g, spec.approx, spec.order)
+        return Prototype(z, p, g, spec.approx, order)
 
     if spec.ftype in (FilterType.BANDPASS, FilterType.BANDSTOP):
         w0 = float(np.sqrt(spec.omega_c() * spec.omega_c2()))
         bw = spec.omega_c2() - spec.omega_c()
         fn = _lp_to_band if spec.ftype is FilterType.BANDPASS else _lp_to_bandstop
         z, p, g = fn(z, p, g, w0, bw)
-        return Prototype(z, p, g, spec.approx, 2 * spec.order)
+        return Prototype(z, p, g, spec.approx, 2 * order)
 
     raise ValueError(f"unsupported filter type {spec.ftype}")

@@ -15,6 +15,7 @@ from matplotlib.backends.backend_qtagg import (
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -35,6 +36,7 @@ from ..core import (
     Approximation,
     FilterSpec,
     FilterType,
+    MaxOrderError,
     analyze,
     design_prototype,
 )
@@ -87,7 +89,13 @@ HELP = {
         "Filter order (N)\n\n"
         "Higher order gives a steeper roll-off. Realized order equals N for "
         "lowpass/highpass and 2·N for bandpass/bandstop (each prototype pole "
-        "becomes a complex-conjugate pair)."
+        "becomes a complex-conjugate pair).\n\n"
+        "Check 'auto' to synthesize the minimum order that meets the Rp / "
+        "Rs / stopband-edge spec (Commercial Filter CAD' 'minimum order from "
+        "specs'). Requires a stopband edge; defined for Butterworth, "
+        "Chebyshev I and elliptic only — Bessel order comes from delay "
+        "requirements and Chebyshev II order from the notch placement, which "
+        "the spec model does not cover."
     ),
     "cutoff": (
         "Cutoff / lower edge f1 (Hz)\n\n"
@@ -400,9 +408,20 @@ class FilterLabWindow(QMainWindow):
         self._row(form, "Response", self.cb_type, "type")
 
         self.sp_order = QSpinBox()
-        self.sp_order.setRange(1, 16)
+        self.sp_order.setRange(1, 64)
         self.sp_order.setValue(4)
-        self._row(form, "Order", self.sp_order, "order")
+        self.ck_auto_order = QCheckBox("auto")
+        self.ck_auto_order.setToolTip(
+            "Synthesize the minimum order meeting Rp / Rs / stopband edge")
+        self.ck_auto_order.toggled.connect(
+            lambda checked: self.sp_order.setEnabled(not checked))
+        order_wrap = QWidget()
+        order_lay = QHBoxLayout(order_wrap)
+        order_lay.setContentsMargins(0, 0, 0, 0)
+        order_lay.setSpacing(6)
+        order_lay.addWidget(self.sp_order, 1)
+        order_lay.addWidget(self.ck_auto_order)
+        self._row(form, "Order", order_wrap, "order")
 
         self.sp_cutoff = QDoubleSpinBox()
         self.sp_cutoff.setRange(1, 1e7)
@@ -546,6 +565,10 @@ class FilterLabWindow(QMainWindow):
         for canvas in self.canvases.values():
             canvas.clear_plot()
 
+    def _order_value(self) -> int | None:
+        """Order spinbox value, or None when 'auto' is checked."""
+        return None if self.ck_auto_order.isChecked() else self.sp_order.value()
+
     def _fail(self, e):
         self.lbl_info.setText(f"<font color='red'>{e}</font>")
         self.lbl_chart_desc.setText("")
@@ -586,7 +609,7 @@ class FilterLabWindow(QMainWindow):
                 spec = FilterSpec(
                     approx=Approximation(self.cb_approx.currentData()),
                     ftype=ftype,
-                    order=self.sp_order.value(),
+                    order=self._order_value(),
                     cutoff_hz=self.sp_cutoff.value(),
                     cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
                     rp_db=self.sp_rp.value(),
@@ -598,7 +621,7 @@ class FilterLabWindow(QMainWindow):
                 spec = FilterSpec(
                     approx=Approximation(self.cb_approx.currentData()),
                     ftype=ftype,
-                    order=self.sp_order.value(),
+                    order=self._order_value(),
                     cutoff_hz=self.sp_cutoff.value(),
                     cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
                     rp_db=self.sp_rp.value(),
@@ -625,7 +648,7 @@ class FilterLabWindow(QMainWindow):
                 "IIR: bilinear transform of the analog prototype (poles "
                 "prewarped onto the unit circle). Pole-zero tab shows the "
                 "z-plane.")
-        except (ValueError, NotImplementedError) as e:
+        except (ValueError, NotImplementedError, MaxOrderError) as e:
             self._fail(e)
 
 

@@ -211,11 +211,17 @@ def design_iir(spec: FilterSpec, fs: float) -> DigitalFilter:
     if spec.is_band:
         wb = prewarp(spec.cutoff2_hz, fs)
         cutoff2 = wb / (2.0 * np.pi)
+    # The stopband edge is also a digital frequency: prewarp it too, so an
+    # auto-order search runs entirely in the prewarped analog domain and the
+    # bilinear transform maps the realized edge back exactly.
+    fstop_a = None
+    if spec.fstop_hz is not None:
+        fstop_a = prewarp(spec.fstop_hz, fs) / (2.0 * np.pi)
 
     analog_spec = FilterSpec(
         approx=spec.approx, ftype=spec.ftype, order=spec.order,
         cutoff_hz=analog_cutoff_hz, cutoff2_hz=cutoff2,
-        rp_db=spec.rp_db, rs_db=spec.rs_db, fstop_hz=spec.fstop_hz,
+        rp_db=spec.rp_db, rs_db=spec.rs_db, fstop_hz=fstop_a,
     )
     proto = design_prototype(analog_spec)
 
@@ -225,7 +231,7 @@ def design_iir(spec: FilterSpec, fs: float) -> DigitalFilter:
     return DigitalFilter(
         kind="iir", fs=fs, sos=np.atleast_2d(sos),
         zeros=zd, poles=pd, gain=kd,
-        approx=spec.approx, ftype=spec.ftype, order=spec.order,
+        approx=spec.approx, ftype=spec.ftype, order=len(proto.poles),
         info={"cutoff_hz": spec.cutoff_hz,
               "cutoff2_hz": spec.cutoff2_hz,
               "rp_db": spec.rp_db, "rs_db": spec.rs_db},

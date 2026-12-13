@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import signal as _sig
 
 from .prototype import Prototype
 
@@ -63,18 +62,43 @@ def _group_delay_from_zpk(z: np.ndarray, p: np.ndarray, w: np.ndarray) -> np.nda
 
 def analyze(proto: Prototype, w: np.ndarray | None = None,
             points_per_decade: int = 24) -> FrequencyResponse:
-    """Evaluate the response of *proto* over sweep *w* (rad/s)."""
+    """Evaluate the response of *proto* over sweep *w* (rad/s).
+
+    Magnitude and phase are evaluated **in the log domain directly from the
+    zpk model** —  log|H| = log|k| + Σ log|jw−z| − Σ log|jw−p|  — which is
+    overflow-proof at any filter order (polynomial-coefficient evaluation
+    overflows above ~N=30; auto-order designs can reach far higher).
+    Phase is the principal-value sum of per-factor angles, unwrapped along
+    the sweep.  Group delay is analytic (see ``_group_delay_from_zpk``).
+    """
     if w is None:
         # Pick a sensible corner from the pole magnitudes.
         corner = float(np.max(np.abs(proto.poles))) if len(proto.poles) else 1.0
         w = default_sweep(corner, points_per_decade=points_per_decade)
+    w = np.asarray(w, dtype=float)
 
-    # Build transfer-function coefficients and use scipy's fast frequency eval.
-    b, a = _sig.zpk2tf(proto.zeros, proto.poles, proto.gain)
-    _, h = _sig.freqs(b, a, worN=w)
+    s = 1j * w[:, None]
+    gain = float(proto.gain)
 
-    mag_db = 20.0 * np.log10(np.maximum(np.abs(h), 1e-12))
-    phase_deg = np.degrees(np.unwrap(np.angle(h)))
+    # -- magnitude: sum of logs (no overflow, no underflow) ----------------
+    log_mag = np.full(w.shape, np.log(abs(gain)) if gain != 0.0 else -np.inf)
+    if len(proto.zeros):
+        log_mag += np.sum(np.log(np.abs(s - proto.zeros[None, :])), axis=1)
+    if len(proto.poles):
+        log_mag -= np.sum(np.log(np.abs(s - proto.poles[None, :])), axis=1)
+    # Same floor as the old linear-domain code: 20*log10(max(|H|, 1e-12)).
+    mag_db = np.maximum(20.0 / np.log(10.0) * log_mag, -240.0)
+
+    # -- phase: principal-value sum of factor angles, then unwrap ----------
+    phase = np.full(w.shape, np.angle(gain) if gain != 0.0 else 0.0)
+    if len(proto.zeros):
+        phase += np.sum(np.angle(s - proto.zeros[None, :]), axis=1)
+    if len(proto.poles):
+        phase -= np.sum(np.angle(s - proto.poles[None, :]), axis=1)
+    # Wrap to (-pi, pi] (matches np.angle of the product), then unwrap.
+    phase = (phase + np.pi) % (2.0 * np.pi) - np.pi
+    phase_deg = np.degrees(np.unwrap(phase))
+
     tau = _group_delay_from_zpk(proto.zeros, proto.poles, w)
 
     return FrequencyResponse(
