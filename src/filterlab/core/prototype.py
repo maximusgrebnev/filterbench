@@ -13,7 +13,9 @@ Status of approximations
 
 Band-edge conventions (prototype edge = 1 rad/s, scaled by the user cutoff)
 ---------------------------------------------------------------------------
-* Butterworth: -3 dB point.  Chebyshev I: end of the passband ripple.
+* Butterworth & Bessel: -3 dB point (Bessel: delay-normalized pole shape,
+  uniformly scaled; cross-checked against scipy.signal.besselap(norm='mag')).
+* Chebyshev I: end of the passband ripple.
 * Chebyshev II: the frequency where |H| first reaches **-Rs dB** (the
   stopband edge — scipy's convention for type II).
 * Elliptic: the passband edge where |H| first drops to **-Rp dB**; the
@@ -110,14 +112,52 @@ def _chebyshev1_lp(n: int, rp_db: float) -> tuple[np.ndarray, np.ndarray, float]
 def _bessel_lp(n: int) -> tuple[np.ndarray, np.ndarray, float]:
     """Bessel (Thomson): maximally flat group delay.
 
-    Poles are the left-half-plane roots of the reverse Bessel polynomial.
+    Pole base: the roots of the *ordinary* Bessel polynomial — equivalently
+    the reciprocals of the reverse-Bessel (theta_n) roots.  That base has
+    group delay tau(0) = 1 exactly (the classic delay normalization; it is
+    also what scipy.signal.besselap starts from).
+
+    The base is then scaled *uniformly* so the -3 dB point lands at 1 rad/s,
+    matching FilterLab's cutoff semantics for every approximation (same rule
+    as scipy's ``besselap(norm='mag')``).  Uniform scaling preserves the
+    maximally-flat delay shape — only the absolute frequency scale changes.
     """
     coeffs = _reverse_bessel_coeffs(n)
-    poles = np.roots(coeffs)
-    poles = poles[np.real(poles) < 0]
+    r = np.roots(coeffs)
+    r = r[np.real(r) < 0]
+    poles = 1.0 / r                       # delay-normalized base: tau(0) = 1
+    alpha = _bessel_minus3db(poles)       # its -3 dB frequency
+    poles = poles / alpha                 # -> -3 dB at 1 rad/s
     zeros = np.array([], dtype=complex)
     gain = float(np.prod(-poles).real)
     return zeros, poles, gain
+
+
+def _bessel_minus3db(poles: np.ndarray) -> float:
+    """-3 dB frequency of the all-pole filter H(s) = prod|p|²/prod(s−p).
+
+    Solved in log-magnitude by bisection (overflow-safe for high orders).
+    """
+    log_p2 = float(np.sum(np.log(np.abs(poles) ** 2)))
+
+    def f(w: float) -> float:
+        # log |H(jw)|² - log(1/2)  (> 0 below -3 dB, < 0 above)
+        return log_p2 - float(np.sum(np.log(np.abs(1j * w - poles) ** 2))) - np.log(0.5)
+
+    lo, hi = 1e-9, float(np.max(np.abs(poles))) * 10.0
+    flo = f(lo)
+    if flo * f(hi) > 0:
+        raise RuntimeError("bessel -3dB bracketing failed")
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        fm = f(mid)
+        if fm == 0.0:
+            return mid
+        if flo * fm < 0:
+            hi = mid
+        else:
+            lo, flo = mid, fm
+    return 0.5 * (lo + hi)
 
 
 def _reverse_bessel_coeffs(n: int) -> np.ndarray:

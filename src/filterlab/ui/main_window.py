@@ -90,10 +90,10 @@ HELP = {
     ),
     "cutoff": (
         "Cutoff / lower edge f1 (Hz)\n\n"
-        "Butterworth: the -3 dB corner. Chebyshev I: end of the passband "
-        "ripple. Chebyshev II: the frequency where the gain first reaches "
-        "-Rs. Elliptic: the passband edge where the gain first drops to "
-        "-Rp. Band filters: the lower band edge f1."
+        "Butterworth & Bessel: the -3 dB corner. Chebyshev I: end of the "
+        "passband ripple. Chebyshev II: the frequency where the gain first "
+        "reaches -Rs. Elliptic: the passband edge where the gain first drops "
+        "to -Rp. Band filters: the lower band edge f1."
     ),
     "cutoff2": (
         "Upper band edge f2 (Hz)\n\n"

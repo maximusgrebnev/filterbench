@@ -16,7 +16,7 @@ import numpy as np
 from .core.prototype import Prototype
 from .core.response import FrequencyResponse
 
-__all__ = ["plot_bode", "plot_pole_zero", "plot_design"]
+__all__ = ["plot_bode", "plot_pole_zero", "plot_design", "plot_digital"]
 
 
 def _freq_axis(f_hz: np.ndarray, cutoff_hz: float | None):
@@ -132,6 +132,76 @@ def plot_design(proto: Prototype, resp: FrequencyResponse,
     ax_pz.grid(True, alpha=0.3)
     ax_pz.legend()
     ax_pz.set_aspect("equal")
+
+    fig.tight_layout()
+    if out_path:
+        fig.savefig(out_path, dpi=130)
+    return fig
+
+
+def plot_digital(dig, out_path: str | Path | None = None) -> plt.Figure:
+    """Combined figure for a digital design.
+
+    FIR:  Bode (mag/phase/group delay) + impulse-response stem.
+    IIR:  Bode + z-plane pole-zero map (unit circle highlighted).
+    """
+    resp = dig.response()
+    n_rows = 3
+    fig = plt.figure(figsize=(15, 4.2 * n_rows))
+    gs = fig.add_gridspec(n_rows, 2, width_ratios=[2.2, 1])
+    ax_mag = fig.add_subplot(gs[0, 0])
+    ax_phase = fig.add_subplot(gs[1, 0])
+    ax_gd = fig.add_subplot(gs[2, 0])
+    ax_right = fig.add_subplot(gs[:, 1])
+
+    f_khz = resp.f_hz / 1e3
+    ax_mag.plot(f_khz, resp.mag_db, color="#1f77b4", lw=1.8)
+    ax_mag.set_ylabel("Magnitude (dB)")
+    ax_mag.set_title(f"Digital {dig.kind.upper()} response")
+    ax_mag.grid(True, which="both", alpha=0.3)
+    if dig.info.get("cutoff_hz"):
+        for ax in (ax_mag, ax_phase, ax_gd):
+            ax.axvline(dig.info["cutoff_hz"] / 1e3, color="gray",
+                       ls="--", lw=1, alpha=0.7)
+    if dig.info.get("cutoff2_hz"):
+        for ax in (ax_mag, ax_phase, ax_gd):
+            ax.axvline(dig.info["cutoff2_hz"] / 1e3, color="gray",
+                       ls="--", lw=1, alpha=0.7)
+
+    ax_phase.plot(f_khz, resp.phase_deg, color="#d62728", lw=1.4)
+    ax_phase.set_ylabel("Phase (deg)")
+    ax_phase.grid(True, alpha=0.3)
+
+    gd = np.clip(resp.group_delay, *np.percentile(resp.group_delay, [1, 99]))
+    ax_gd.plot(f_khz, gd * 1e3, color="#2ca02c", lw=1.4)
+    ax_gd.set_ylabel("Group delay (ms)")
+    ax_gd.set_xlabel("Frequency (kHz)")
+    ax_gd.grid(True, alpha=0.3)
+
+    if dig.kind == "fir":
+        n = np.arange(len(dig.taps))
+        ax_right.stem(n, dig.taps, basefmt=" ")
+        ax_right.set_title(f"Impulse response ({len(dig.taps)} taps, "
+                           f"{dig.window} window)")
+        ax_right.set_xlabel("Sample")
+        ax_right.set_ylabel("h[n]")
+        ax_right.grid(True, alpha=0.3)
+    else:
+        ax_right.scatter(np.real(dig.poles), np.imag(dig.poles), marker="x",
+                         s=90, color="#d62728", label="poles", zorder=3)
+        if len(dig.zeros):
+            ax_right.scatter(np.real(dig.zeros), np.imag(dig.zeros),
+                             marker="o", s=70, facecolors="none",
+                             edgecolors="#1f77b4", label="zeros", zorder=3)
+        t = np.linspace(0, 2 * np.pi, 400)
+        ax_right.plot(np.cos(t), np.sin(t), color="gray", ls=":", lw=0.8,
+                      alpha=0.8)
+        ax_right.set_title("z-plane pole-zero map")
+        ax_right.set_xlabel("Re(z)")
+        ax_right.set_ylabel("Im(z)")
+        ax_right.grid(True, alpha=0.3)
+        ax_right.legend()
+        ax_right.set_aspect("equal")
 
     fig.tight_layout()
     if out_path:

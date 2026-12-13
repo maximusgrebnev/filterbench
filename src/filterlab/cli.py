@@ -22,6 +22,7 @@ from .core import (
     design_prototype,
 )
 from .plotting import plot_design
+from .digital import WINDOWS
 from .topology import (
     bandstop_pair,
     first_order_rc,
@@ -57,6 +58,31 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--r0", type=float, default=50.0,
                    help="source/load impedance in ohms for the LC ladder (default 50)")
+
+    fi = sub.add_parser("fir", help="design a windowed-sinc FIR filter")
+    fi.add_argument("--taps", type=int, required=True, help="number of taps (odd for HP/BS)")
+    fi.add_argument("--type", default="lowpass", choices=[f.value for f in FilterType])
+    fi.add_argument("--cutoff", type=float, required=True, help="cutoff / lower edge (Hz)")
+    fi.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
+    fi.add_argument("--fs", type=float, required=True, help="sample rate (Hz)")
+    fi.add_argument("--window", default="hamming", choices=list(WINDOWS))
+    fi.add_argument("--beta", type=float, default=None, help="Kaiser beta (kaiser window only)")
+    fi.add_argument("--no-scale", action="store_true",
+                   help="do not normalize the passband gain to unity")
+    fi.add_argument("--plot", type=Path, default=None, help="output PNG path")
+
+    ii = sub.add_parser("iir", help="design a digital IIR filter (bilinear transform)")
+    ii.add_argument("--approx", default="butterworth",
+                    choices=[a.value for a in Approximation])
+    ii.add_argument("--type", default="lowpass", choices=[f.value for f in FilterType])
+    ii.add_argument("--order", type=int, required=True)
+    ii.add_argument("--cutoff", type=float, required=True,
+                    help="digital cutoff / lower edge (Hz, must be < fs/2)")
+    ii.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
+    ii.add_argument("--rp", type=float, default=0.5, help="passband ripple (dB)")
+    ii.add_argument("--rs", type=float, default=40.0, help="stopband attenuation (dB)")
+    ii.add_argument("--fs", type=float, required=True, help="sample rate (Hz)")
+    ii.add_argument("--plot", type=Path, default=None, help="output PNG path")
 
     sub.add_parser("gui", help="launch the desktop GUI")
     return p
@@ -202,10 +228,97 @@ def cmd_design(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt_taps(h: np.ndarray) -> str:
+    """Compact fixed-ish printing of FIR taps."""
+    return ", ".join(f"{v:+.3e}" for v in h)
+
+
+def cmd_fir(args: argparse.Namespace) -> int:
+    from .digital import design_fir
+
+    try:
+        dig = design_fir(
+            numtaps=args.taps, cutoff_hz=args.cutoff, fs=args.fs,
+            window=args.window, beta=args.beta,
+            ftype=FilterType(args.type), cutoff2_hz=args.cutoff2,
+            scale=not args.no_scale,
+        )
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    print(f"Design: {dig.describe()}")
+    m = dig.metrics()
+    print(f"  group delay: {m['group_delay_samples']:g} samples "
+          f"({m['group_delay_samples'] / args.fs * 1e3:.4f} ms, linear phase)")
+    print("  taps:")
+    print(f"    [{_fmt_taps(dig.taps)}]")
+    # Quick spec readout: gain at DC / Nyquist and a far-out stopband level.
+    nyq = args.fs / 2.0
+    probe = [0.0]
+    if args.type in ("highpass", "bandstop"):
+        probe.append(nyq * 0.999)
+    if args.type == "lowpass" or args.cutoff2:
+        probe.append(nyq * 0.999)
+    r = dig.response(np.array(probe))
+    for f, g in zip(r.f_hz, r.mag_db):
+        print(f"  |H({f:g} Hz)| = {g:.2f} dB")
+
+    if args.plot:
+        from .plotting import plot_digital
+        fig = plot_digital(dig, out_path=args.plot)
+        print(f"  wrote figure -> {args.plot}")
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+    return 0
+
+
+def cmd_iir(args: argparse.Namespace) -> int:
+    from .digital import design_iir
+
+    try:
+        spec = FilterSpec(
+            approx=Approximation(args.approx),
+            ftype=FilterType(args.type),
+            order=args.order,
+            cutoff_hz=args.cutoff,
+            cutoff2_hz=args.cutoff2,
+            rp_db=args.rp,
+            rs_db=args.rs,
+        )
+        dig = design_iir(spec, args.fs)
+    except (ValueError, NotImplementedError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    print(f"Design: {dig.describe()}")
+    m = dig.metrics()
+    print(f"  sections: {m['sections']}, stable: "
+          f"{m['poles_inside_unit_circle']}")
+    print("  SOS (b0 b1 b2 / 1 a1 a2 per row):")
+    for row in dig.sos:
+        print("    " + "  ".join(f"{v: .6e}" for v in row))
+    # Exact -Rp / band-edge readout at the digital cutoff.
+    r = dig.response(np.array([args.cutoff]))
+    print(f"  |H({args.cutoff:g} Hz)| = {r.mag_db[0]:.3f} dB")
+
+    if args.plot:
+        from .plotting import plot_digital
+        fig = plot_digital(dig, out_path=args.plot)
+        print(f"  wrote figure -> {args.plot}")
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.cmd == "design":
         return cmd_design(args)
+    if args.cmd == "fir":
+        return cmd_fir(args)
+    if args.cmd == "iir":
+        return cmd_iir(args)
     if args.cmd == "gui":
         from .ui import run
         return run()
