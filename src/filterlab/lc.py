@@ -1,0 +1,229 @@
+"""Passive LC ladder synthesis (Butterworth, doubly terminated).
+
+A lossless LC ladder between a source resistance R_S and a load resistance
+R_L realizes the Butterworth transducer gain
+
+    G_T(w) = 1 / (1 + (w/wc)^(2N))
+
+exactly — no active stages, no op-amps.  Element values come from the classic
+closed-form g-values of the maximally-flat ladder (Zverev / van Valkenburg):
+
+    g_k = 2·sin((2k-1)·pi / (2N)),   k = 1..N,   R_S = R_L = 1 (normalized)
+
+denormalized by an impedance level R0 [ohm] and a cutoff wc [rad/s]:
+
+    lowpass   (series L / shunt C alternating, odd k = series):
+        series L_k = g_k · R0 / wc          [H]
+        shunt  C_k = g_k / (R0 · wc)        [F]
+    highpass  (dual: series C / shunt L, odd k = series):
+        series C_k = 1 / (g_k · R0 · wc)    [F]
+        shunt  L_k = R0 / (g_k · wc)        [H]
+
+Every ladder built here is verified by re-analyzing the network: the ABCD
+matrix cascade is evaluated and the transducer gain G_T = 4·(R_S/R_L)·|H|²
+must reproduce 1/(1+(w/wc)^(2N)) — see tests/test_lc.py.  If a g-formula were
+wrong the check fails loudly instead of printing bad coils.
+
+Status: Butterworth only.  Chebyshev-I / Chebyshev-II / elliptic LC ladders
+need the richer element-extraction synthesis (continued-fraction expansion of
+the driving-point impedance); they are on the roadmap and deliberately *not*
+stubbed with unverified formulas.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+__all__ = [
+    "LCElement",
+    "LCLadder",
+    "butterworth_g",
+    "lc_lowpass",
+    "lc_highpass",
+    "ladder_transfer",
+    "ladder_gt_db",
+    "verify_butterworth",
+]
+
+# Engineering SI prefixes (descending), for readable element values.
+_PREFIXES = [("p", 1e-12), ("n", 1e-9), ("µ", 1e-6), ("m", 1e-3),
+             ("", 1.0), ("k", 1e3), ("M", 1e6)]
+
+
+def _si(value: float, unit: str) -> str:
+    """Format *value* in *unit* ('H' or 'F') with an engineering prefix."""
+    av = abs(value)
+    if av == 0.0:
+        return f"0 {unit}"
+    pfx, scale = "", 1.0
+    for p, s in _PREFIXES:
+        if av >= s:
+            pfx, scale = p, s
+    return f"{value / scale:.6g} {pfx}{unit}"
+
+
+@dataclass(frozen=True)
+class LCElement:
+    """One ladder element.
+
+    ``kind`` is one of ``"L_series"``, ``"C_shunt"``, ``"C_series"``,
+    ``"L_shunt"``; ``value`` is in henries or farads (already denormalized).
+    """
+
+    kind: str
+    value: float
+
+    def describe(self) -> str:
+        unit = "H" if self.kind.startswith("L") else "F"
+        sym = self.kind[0]
+        pos = "series" if "series" in self.kind else "shunt"
+        return f"{sym} = {_si(self.value, unit)}  ({pos})"
+
+
+@dataclass
+class LCLadder:
+    """Doubly-terminated passive LC lowpass/highpass ladder."""
+
+    elements: list[LCElement]
+    r_source: float
+    r_load: float
+    cutoff_hz: float
+    order: int
+    response: str  # "lowpass" | "highpass"
+
+    @property
+    def cutoff_rad(self) -> float:
+        return 2.0 * np.pi * self.cutoff_hz
+
+    def describe(self) -> str:
+        head = (f"Butterworth {self.response} LC ladder, N={self.order}, "
+                f"fc={self.cutoff_hz:g} Hz, R_S=R_L={self.r_source:g} ohm:")
+        lines = [head]
+        for el in self.elements:
+            lines.append(f"  {el.describe()}")
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# g-values and ladder construction
+# ---------------------------------------------------------------------------
+
+def butterworth_g(n: int) -> np.ndarray:
+    """Closed-form element values of the N-th order Butterworth ladder.
+
+    g_k = 2·sin((2k-1)·pi/(2N)) for a doubly-terminated (R_S = R_L) ladder.
+    Reproduces the classic tables: N=3 -> [1, 2, 1]; N=5 -> [.618, 1.618, 2, ...].
+    """
+    if n < 1:
+        raise ValueError("order must be >= 1")
+    k = np.arange(1, n + 1)
+    return 2.0 * np.sin((2 * k - 1) * np.pi / (2 * n))
+
+
+def lc_lowpass(n: int, r0: float, fc: float) -> LCLadder:
+    """Butterworth LC lowpass ladder: series L / shunt C, odd k = series L."""
+    if r0 <= 0 or fc <= 0:
+        raise ValueError("r0 and fc must be positive")
+    g = butterworth_g(n)
+    wc = 2.0 * np.pi * fc
+    els: list[LCElement] = []
+    for k, gk in enumerate(g, start=1):
+        if k % 2:  # odd -> series inductor
+            els.append(LCElement("L_series", float(gk) * r0 / wc))
+        else:      # even -> shunt capacitor
+            els.append(LCElement("C_shunt", float(gk) / (r0 * wc)))
+    return LCLadder(els, r0, r0, fc, n, "lowpass")
+
+
+def lc_highpass(n: int, r0: float, fc: float) -> LCLadder:
+    """Butterworth LC highpass ladder (dual): series C / shunt L."""
+    if r0 <= 0 or fc <= 0:
+        raise ValueError("r0 and fc must be positive")
+    g = butterworth_g(n)
+    wc = 2.0 * np.pi * fc
+    els: list[LCElement] = []
+    for k, gk in enumerate(g, start=1):
+        if k % 2:  # odd -> series capacitor
+            els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
+        else:      # even -> shunt inductor
+            els.append(LCElement("L_shunt", r0 / (float(gk) * wc)))
+    return LCLadder(els, r0, r0, fc, n, "highpass")
+
+
+# ---------------------------------------------------------------------------
+# Network analysis (ABCD cascade) — the verification engine
+# ---------------------------------------------------------------------------
+
+def _element_abcd(el: LCElement, s) -> np.ndarray:
+    """ABCD matrix of one element at complex frequency ``s`` (scalar or array).
+
+    Series elements contribute a series impedance (top-right); shunt elements
+    a shunt admittance (bottom-left).  Returns shape ``s.shape + (2, 2)``.
+    """
+    s = np.asarray(s, dtype=complex)
+    m = np.zeros(s.shape + (2, 2), dtype=complex)
+    m[..., 0, 0] = 1.0
+    m[..., 1, 1] = 1.0
+    if el.kind == "L_series":
+        m[..., 0, 1] = s * el.value
+    elif el.kind == "C_series":
+        m[..., 0, 1] = 1.0 / (s * el.value)
+    elif el.kind == "C_shunt":
+        m[..., 1, 0] = s * el.value
+    elif el.kind == "L_shunt":
+        m[..., 1, 0] = 1.0 / (s * el.value)
+    else:
+        raise ValueError(f"unknown element kind {el.kind}")
+    return m
+
+
+def ladder_transfer(ladder: LCLadder, s) -> np.ndarray:
+    """Voltage transfer H(s) = V_out / V_th of the terminated ladder.
+
+    With the cascade ABCD = [[A, B], [C, D]] and load R_L:
+    V_th = V_out·[(A + R_S·C) + (B + R_S·D)/R_L], hence
+    H = 1 / [(A + R_S·C) + (B + R_S·D)/R_L].
+    """
+    s = np.asarray(s, dtype=complex)
+    total = np.broadcast_to(np.eye(2, dtype=complex), s.shape + (2, 2)).copy()
+    for el in ladder.elements:
+        total = total @ _element_abcd(el, s)
+    a, b = total[..., 0, 0], total[..., 0, 1]
+    c, d = total[..., 1, 0], total[..., 1, 1]
+    rs, rl = ladder.r_source, ladder.r_load
+    denom = (a + rs * c) + (b + rs * d) / rl
+    return 1.0 / denom
+
+
+def ladder_gt_db(ladder: LCLadder, f_hz) -> np.ndarray:
+    """Transducer gain G_T = 4·(R_S/R_L)·|H|² in dB, for frequencies in Hz.
+
+    G_T is a *power* ratio → 10·log10 (not 20·log10).
+    """
+    f_hz = np.asarray(f_hz, dtype=float)
+    s = 2j * np.pi * f_hz
+    h = ladder_transfer(ladder, s)
+    gt = 4.0 * (ladder.r_source / ladder.r_load) * np.abs(h) ** 2
+    return 10.0 * np.log10(np.maximum(gt, 1e-300))
+
+
+def butterworth_target_db(ladder: LCLadder, f_hz) -> np.ndarray:
+    """The defining Butterworth transducer gain in dB (target for checks)."""
+    f_hz = np.asarray(f_hz, dtype=float)
+    x = (f_hz / ladder.cutoff_hz) ** (2 * ladder.order)
+    if ladder.response == "highpass":
+        x = 1.0 / x
+    return -10.0 * np.log10(1.0 + x)
+
+
+def verify_butterworth(ladder: LCLadder, f_hz, tol: float = 1e-9) -> float:
+    """Max |G_T - target| (dB) over the sweep; raises if above *tol*."""
+    got = ladder_gt_db(ladder, f_hz)
+    want = butterworth_target_db(ladder, f_hz)
+    err = float(np.max(np.abs(got - want)))
+    if err > tol:
+        raise AssertionError(
+            f"LC ladder verification failed: max G_T error {err:.3e} dB > {tol:g}"
+        )
+    return err

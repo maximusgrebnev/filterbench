@@ -53,6 +53,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="emit per-stage component values (lowpass only for now)")
     d.add_argument("--cap", type=float, default=10e-9,
                    help="capacitor value (F) used for stage synthesis (default 10 nF)")
+    d.add_argument("--lc", action="store_true",
+                   help="emit a passive LC ladder (Butterworth lowpass/highpass)")
+    d.add_argument("--r0", type=float, default=50.0,
+                   help="source/load impedance in ohms for the LC ladder (default 50)")
 
     sub.add_parser("gui", help="launch the desktop GUI")
     return p
@@ -110,6 +114,35 @@ def _print_components(proto, spec: FilterSpec, cap: float) -> None:
             print(f"    stage {i}: (skipped: {e})")
 
 
+def _print_lc(spec: FilterSpec, r0: float) -> None:
+    """Print a passive LC ladder (Butterworth LP/HP), self-verified."""
+    from .lc import lc_highpass, lc_lowpass, verify_butterworth
+
+    if spec.approx is not Approximation.BUTTERWORTH:
+        print("  LC ladder: only Butterworth g-values are implemented and "
+              "verified.  Chebyshev/elliptic LC ladders need driving-point "
+              "impedance extraction (roadmap) — not stubbed with unverified "
+              "formulas.")
+        return
+    if spec.ftype is FilterType.LOWPASS:
+        lad = lc_lowpass(spec.order, r0, spec.cutoff_hz)
+    elif spec.ftype is FilterType.HIGHPASS:
+        lad = lc_highpass(spec.order, r0, spec.cutoff_hz)
+    else:
+        print("  LC ladder: bandpass/bandstop LC synthesis is on the roadmap "
+              "(LP->BP/BS element transformations).")
+        return
+
+    print(lad.describe())
+    # Self-verify: re-analyze the built ladder and compare to the defining
+    # Butterworth transducer gain over two decades around the cutoff.
+    f = np.logspace(np.log10(spec.cutoff_hz / 100),
+                    np.log10(spec.cutoff_hz * 100), 2000)
+    err = verify_butterworth(lad, f)
+    print(f"  verified: ABCD re-analysis matches Butterworth G_T to "
+          f"{err:.1e} dB (G_T(fc) = -3.01 dB)")
+
+
 def cmd_design(args: argparse.Namespace) -> int:
     try:
         spec = FilterSpec(
@@ -156,6 +189,9 @@ def cmd_design(args: argparse.Namespace) -> int:
 
     if args.components:
         _print_components(proto, spec, args.cap)
+
+    if args.lc:
+        _print_lc(spec, args.r0)
 
     if args.plot and not args.no_plot_file:
         fig = plot_design(proto, resp, cutoff_hz=spec.cutoff_hz, out_path=args.plot)
