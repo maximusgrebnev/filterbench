@@ -38,6 +38,7 @@ from ..core import (
     analyze,
     design_prototype,
 )
+from ..digital import WINDOWS, design_fir, design_iir
 
 # Approximations the current engine can synthesize (others shown but disabled).
 _ENABLED = {
@@ -119,6 +120,47 @@ HELP = {
         "Rp, Rs and the order). For Chebyshev II the cutoff frequency already "
         "is the -Rs point, so this field is not needed."
     ),
+    "domain": (
+        "Design domain\n\n"
+        "Analog — continuous-time (s-plane) filter: Sallen-Key / MFB stages, "
+        "LC ladders.\n"
+        "Digital IIR — infinite-impulse-response digital filter from an "
+        "analog prototype via the bilinear transform. The cutoff frequencies "
+        "are digital (Hz) and are prewarped so they land exactly where you "
+        "asked. Must be < fs/2.\n"
+        "Digital FIR — finite-impulse-response windowed-sinc filter: always "
+        "stable, linear phase (constant group delay). Highpass/bandstop need "
+        "an odd number of taps."
+    ),
+    "fs": (
+        "Sample rate fs (Hz)\n\n"
+        "The digital sample rate. All digital frequencies must lie below "
+        "fs/2 (Nyquist). For IIR the bilinear transform maps the analog "
+        "design onto the unit circle at this rate."
+    ),
+    "taps": (
+        "Number of taps\n\n"
+        "FIR filter length N. More taps = sharper transition, larger group "
+        "delay ((N-1)/2 samples). Highpass/bandstop require an odd N (an "
+        "even-length linear-phase FIR has a forced zero at Nyquist)."
+    ),
+    "window": (
+        "Window function\n\n"
+        "Shapes the sinc impulse response; trades transition sharpness "
+        "against stopband attenuation.\n"
+        "Rectangular — narrowest transition, worst sidelobes (-13 dB).\n"
+        "Hann — general purpose (-31 dB).\n"
+        "Hamming — best for finite-length filters (-43 dB).\n"
+        "Blackman — deep sidelobes (-58 dB), wider transition.\n"
+        "Kaiser — tunable via beta: higher beta = deeper stopband, wider "
+        "transition."
+    ),
+    "beta": (
+        "Kaiser beta\n\n"
+        "Shape parameter for the Kaiser window (only used when window = "
+        "Kaiser). Typical range 2-10: beta ≈ 2 gives ~-30 dB stopband, "
+        "beta ≈ 6 gives ~-60 dB, beta ≈ 9 gives ~-100 dB."
+    ),
 }
 
 CHART_HELP = (
@@ -127,9 +169,11 @@ CHART_HELP = (
     "the -3 dB point defines it.\n"
     "Phase — phase shift in degrees vs frequency.\n"
     "Group delay — -d(phase)/dω in ms. A flat curve means linear phase (no "
-    "transient distortion); Bessel is designed for this.\n"
-    "Pole-zero map — poles (×) and zeros (○) on the s-plane. All poles in the "
-    "left half-plane ⇒ a stable filter. The dotted circle is the unit circle."
+    "transient distortion); Bessel and FIR filters are designed for this.\n"
+    "Pole-zero map — for analog designs, poles (×) and zeros (○) on the "
+    "s-plane (all poles left-half ⇒ stable). For digital IIR, the z-plane "
+    "(poles inside the unit circle ⇒ stable). For FIR, the impulse response.\n"
+    "Digital designs use a linear frequency axis from 0 to fs/2 (Nyquist)."
 )
 
 
@@ -188,10 +232,14 @@ class PlotCanvas(FigureCanvas):
         self.clear_plot()
 
     # -- individual chart painters ---------------------------------------
-    def _mag(self, ax, resp, cutoff_hz):
+    def _xscale(self, ax, digital):
+        """Log-x for analog sweeps; linear for digital (spans DC..Nyquist)."""
+        ax.set_xscale("linear" if digital else "log")
+
+    def _mag(self, ax, resp, cutoff_hz, digital=False):
         f = resp.f_hz / 1e3
         ax.plot(f, resp.mag_db, color="#1f77b4", lw=1.6)
-        ax.set_xscale("log")
+        self._xscale(ax, digital)
         ax.set_xlabel("Frequency (kHz)")
         ax.set_ylabel("Gain (dB)")
         ax.set_title("Magnitude response (dB)")
@@ -199,10 +247,10 @@ class PlotCanvas(FigureCanvas):
         if cutoff_hz:
             ax.axvline(cutoff_hz / 1e3, color="gray", ls="--", lw=1, alpha=0.7)
 
-    def _phase(self, ax, resp, cutoff_hz):
+    def _phase(self, ax, resp, cutoff_hz, digital=False):
         f = resp.f_hz / 1e3
         ax.plot(f, resp.phase_deg, color="#d62728", lw=1.3)
-        ax.set_xscale("log")
+        self._xscale(ax, digital)
         ax.set_xlabel("Frequency (kHz)")
         ax.set_ylabel("Phase (deg)")
         ax.set_title("Phase response (degrees)")
@@ -210,11 +258,11 @@ class PlotCanvas(FigureCanvas):
         if cutoff_hz:
             ax.axvline(cutoff_hz / 1e3, color="gray", ls="--", lw=1, alpha=0.7)
 
-    def _gd(self, ax, resp, cutoff_hz):
+    def _gd(self, ax, resp, cutoff_hz, digital=False):
         f = resp.f_hz / 1e3
         gd = np.clip(resp.group_delay, *np.percentile(resp.group_delay, [1, 99]))
         ax.plot(f, gd * 1e3, color="#2ca02c", lw=1.3)
-        ax.set_xscale("log")
+        self._xscale(ax, digital)
         ax.set_ylabel("Delay (ms)")
         ax.set_title("Group delay (ms) — flat = linear phase")
         ax.set_xlabel("Frequency (kHz)")
@@ -222,7 +270,36 @@ class PlotCanvas(FigureCanvas):
         if cutoff_hz:
             ax.axvline(cutoff_hz / 1e3, color="gray", ls="--", lw=1, alpha=0.7)
 
-    def _pz(self, ax, proto):
+    def _pz(self, ax, proto, digital=False):
+        kind = getattr(proto, "kind", None)
+        if kind == "fir":
+            # FIR: show the impulse response — for an FIR the tap pattern is
+            # the whole story (poles all sit at z=0 and say nothing useful).
+            h = np.asarray(proto.taps)
+            ax.stem(np.arange(len(h)), h, basefmt=" ")
+            ax.set_title(f"Impulse response ({len(h)} taps, {proto.window} window)")
+            ax.set_xlabel("Sample")
+            ax.set_ylabel("h[n]")
+            ax.grid(True, alpha=0.3)
+            return
+        if kind == "iir":
+            ax.scatter(np.real(proto.poles), np.imag(proto.poles), marker="x",
+                       s=70, color="#d62728", label="poles")
+            if len(proto.zeros):
+                ax.scatter(np.real(proto.zeros), np.imag(proto.zeros),
+                           marker="o", s=60, facecolors="none",
+                           edgecolors="#1f77b4", label="zeros")
+            t = np.linspace(0, 2 * np.pi, 300)
+            ax.plot(np.cos(t), np.sin(t), color="gray", ls=":", lw=0.8, alpha=0.8)
+            ax.axhline(0, color="black", lw=0.7)
+            ax.axvline(0, color="black", lw=0.7)
+            ax.set_xlabel("Re(z)")
+            ax.set_ylabel("Im(z)")
+            ax.set_title("Pole-zero map (z-plane, unit circle)")
+            ax.set_aspect("equal")
+            ax.grid(True, alpha=0.3)
+            ax.legend(fontsize=8)
+            return
         if len(proto.poles):
             ax.scatter(proto.poles.real, proto.poles.imag, marker="x", s=70,
                        color="#d62728", label="poles")
@@ -246,19 +323,19 @@ class PlotCanvas(FigureCanvas):
             ax.clear()
         self.draw()
 
-    def render(self, proto, resp, cutoff_hz):
+    def render(self, proto, resp, cutoff_hz, digital=False):
         # Clear before painting so repeated designs replace (not stack on) curves.
         for ax in self.axes.values():
             ax.clear()
         a = self.axes
         if "mag" in a:
-            self._mag(a["mag"], resp, cutoff_hz)
+            self._mag(a["mag"], resp, cutoff_hz, digital)
         if "phase" in a:
-            self._phase(a["phase"], resp, cutoff_hz)
+            self._phase(a["phase"], resp, cutoff_hz, digital)
         if "gd" in a:
-            self._gd(a["gd"], resp, cutoff_hz)
+            self._gd(a["gd"], resp, cutoff_hz, digital)
         if "pz" in a:
-            self._pz(a["pz"], proto)
+            self._pz(a["pz"], proto, digital)
         self.fig.tight_layout()
         self.draw()
 
@@ -283,7 +360,7 @@ class FilterLabWindow(QMainWindow):
         btn.clicked.connect(lambda _=False, t=HELP[key]: self._show_help(t))
         return btn
 
-    def _row(self, form: QFormLayout, label: str, control: QWidget, key: str) -> None:
+    def _row(self, form: QFormLayout, label: str, control: QWidget, key: str):
         wrap = QWidget()
         lay = QHBoxLayout(wrap)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -291,14 +368,24 @@ class FilterLabWindow(QMainWindow):
         lay.addWidget(control, 1)
         lay.addWidget(self._help_button(key))
         form.addRow(label, wrap)
+        self.rows[key] = wrap
+        return wrap
 
     # -- UI construction -------------------------------------------------
     def _build_ui(self):
+        self.rows: dict[str, QWidget] = {}
         splitter = QSplitter()
 
         # Left: parameter panel.
         panel = QWidget()
         form = QFormLayout()
+
+        self.cb_domain = QComboBox()
+        self.cb_domain.addItem("Analog (s-plane)", "analog")
+        self.cb_domain.addItem("Digital IIR (bilinear)", "iir")
+        self.cb_domain.addItem("Digital FIR (windowed-sinc)", "fir")
+        self.cb_domain.currentIndexChanged.connect(self._on_domain_changed)
+        self._row(form, "Domain", self.cb_domain, "domain")
 
         self.cb_approx = QComboBox()
         for ap, label in {**_ENABLED, **_DISABLED}.items():
@@ -346,6 +433,30 @@ class FilterLabWindow(QMainWindow):
         self.sp_fstop.setValue(2000)
         self.sp_fstop.setSuffix(" Hz")
         self._row(form, "Stopband edge", self.sp_fstop, "fstop")
+
+        self.sp_fs = QDoubleSpinBox()
+        self.sp_fs.setRange(1, 1e7)
+        self.sp_fs.setValue(48000)
+        self.sp_fs.setSuffix(" Hz")
+        self._row(form, "Sample rate", self.sp_fs, "fs")
+
+        self.sp_taps = QSpinBox()
+        self.sp_taps.setRange(1, 9999)
+        self.sp_taps.setSingleStep(2)
+        self.sp_taps.setValue(65)
+        self._row(form, "Taps (FIR)", self.sp_taps, "taps")
+
+        self.cb_window = QComboBox()
+        for w in WINDOWS:
+            self.cb_window.addItem(w, w)
+        self.cb_window.currentIndexChanged.connect(self._on_window_changed)
+        self._row(form, "Window", self.cb_window, "window")
+
+        self.sp_beta = QDoubleSpinBox()
+        self.sp_beta.setRange(0.0, 20.0)
+        self.sp_beta.setValue(6.0)
+        self.sp_beta.setDecimals(2)
+        self._row(form, "Kaiser beta", self.sp_beta, "beta")
 
         self.btn_design = QPushButton("Design")
         self.btn_design.clicked.connect(self.on_design)
@@ -397,48 +508,125 @@ class FilterLabWindow(QMainWindow):
         splitter.setSizes([360, 880])
 
         self.setCentralWidget(splitter)
+        self._apply_domain_visibility()  # hide digital rows while in analog mode
 
     # -- actions ---------------------------------------------------------
-    def _render_all(self, proto, resp, cutoff_hz):
+    # Which parameter rows belong to which domain (key = _row key).
+    _ROWS_ANALOG = {"approx", "type", "order", "cutoff", "cutoff2", "rp",
+                    "rs", "fstop"}
+    _ROWS_IIR = _ROWS_ANALOG | {"fs"}
+    _ROWS_FIR = {"type", "cutoff", "cutoff2", "fs", "taps", "window"}
+
+    def _on_window_changed(self):
+        self._apply_domain_visibility()
+
+    def _on_domain_changed(self):
+        self._apply_domain_visibility()
+
+    def _apply_domain_visibility(self):
+        domain = self.cb_domain.currentData()
+        rows = {"analog": self._ROWS_ANALOG,
+                "iir": self._ROWS_IIR,
+                "fir": self._ROWS_FIR}[domain]
+        for key, wrap in self.rows.items():
+            if key in ("domain",):
+                continue
+            wrap.setVisible(key in rows)
+        # Kaiser beta only applies to the Kaiser window.
+        if "window" in rows:
+            self.rows["beta"].setVisible(
+                self.cb_window.currentData() == "kaiser")
+        self.sp_cutoff.setSuffix(" Hz (digital)" if domain != "analog" else " Hz")
+
+    def _render_all(self, proto, resp, cutoff_hz, digital=False):
         for canvas in self.canvases.values():
-            canvas.render(proto, resp, cutoff_hz)
+            canvas.render(proto, resp, cutoff_hz, digital)
 
     def _clear_all(self):
         for canvas in self.canvases.values():
             canvas.clear_plot()
 
-    def on_design(self):
-        approx = self.cb_approx.currentData()
-        ftype = self.cb_type.currentData()
-        try:
-            spec = FilterSpec(
-                approx=approx,
-                ftype=ftype,
-                order=self.sp_order.value(),
-                cutoff_hz=self.sp_cutoff.value(),
-                cutoff2_hz=(self.sp_cutoff2.value()
-                            if ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
-                            else None),
-                rp_db=self.sp_rp.value(),
-                rs_db=self.sp_rs.value(),
-                fstop_hz=self.sp_fstop.value(),
-            )
-            proto = design_prototype(spec)
-        except (ValueError, NotImplementedError) as e:
-            self.lbl_info.setText(f"<font color='red'>{e}</font>")
-            self.lbl_chart_desc.setText("")
-            self._clear_all()
-            return
+    def _fail(self, e):
+        self.lbl_info.setText(f"<font color='red'>{e}</font>")
+        self.lbl_chart_desc.setText("")
+        self._clear_all()
 
-        resp = analyze(proto)
-        self._render_all(proto, resp, spec.cutoff_hz)
-        self.lbl_info.setText(
-            f"{spec.describe()}<br>realized order: {len(proto.poles)}"
-        )
-        self.lbl_chart_desc.setText(
-            f"{spec.describe()} — Summary shows all charts; other tabs show each "
-            f"chart separately."
-        )
+    def on_design(self):
+        domain = self.cb_domain.currentData()
+        # currentData() hands back plain strings for str-Enum payloads —
+        # coerce explicitly so downstream `is` comparisons are safe.
+        ftype = FilterType(self.cb_type.currentData())
+        is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+
+        try:
+            if domain == "fir":
+                dig = design_fir(
+                    numtaps=self.sp_taps.value(),
+                    cutoff_hz=self.sp_cutoff.value(),
+                    fs=self.sp_fs.value(),
+                    window=self.cb_window.currentData(),
+                    beta=(self.sp_beta.value()
+                          if self.cb_window.currentData() == "kaiser" else None),
+                    ftype=ftype,
+                    cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
+                )
+                resp = dig.response()
+                self._render_all(dig, resp, dig.info.get("cutoff_hz"),
+                                 digital=True)
+                m = dig.metrics()
+                self.lbl_info.setText(
+                    f"{dig.describe()}<br>group delay: "
+                    f"{m['group_delay_samples']:g} samples (linear phase)")
+                self.lbl_chart_desc.setText(
+                    "FIR: Pole-zero tab shows the impulse response; group "
+                    "delay is flat (linear phase) by construction.")
+                return
+
+            if domain == "iir":
+                spec = FilterSpec(
+                    approx=Approximation(self.cb_approx.currentData()),
+                    ftype=ftype,
+                    order=self.sp_order.value(),
+                    cutoff_hz=self.sp_cutoff.value(),
+                    cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
+                    rp_db=self.sp_rp.value(),
+                    rs_db=self.sp_rs.value(),
+                    fstop_hz=self.sp_fstop.value(),
+                )
+                dig = design_iir(spec, self.sp_fs.value())
+            else:
+                spec = FilterSpec(
+                    approx=Approximation(self.cb_approx.currentData()),
+                    ftype=ftype,
+                    order=self.sp_order.value(),
+                    cutoff_hz=self.sp_cutoff.value(),
+                    cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
+                    rp_db=self.sp_rp.value(),
+                    rs_db=self.sp_rs.value(),
+                    fstop_hz=self.sp_fstop.value(),
+                )
+                proto = design_prototype(spec)
+                resp = analyze(proto)
+                self._render_all(proto, resp, spec.cutoff_hz)
+                self.lbl_info.setText(
+                    f"{spec.describe()}<br>realized order: {len(proto.poles)}")
+                self.lbl_chart_desc.setText(
+                    f"{spec.describe()} — Summary shows all charts; other "
+                    "tabs show each chart separately.")
+                return
+
+            resp = dig.response()
+            self._render_all(dig, resp, dig.info.get("cutoff_hz"), digital=True)
+            m = dig.metrics()
+            self.lbl_info.setText(
+                f"{dig.describe()}<br>sections: {m['sections']}, stable: "
+                f"{m['poles_inside_unit_circle']}")
+            self.lbl_chart_desc.setText(
+                "IIR: bilinear transform of the analog prototype (poles "
+                "prewarped onto the unit circle). Pole-zero tab shows the "
+                "z-plane.")
+        except (ValueError, NotImplementedError) as e:
+            self._fail(e)
 
 
 def run() -> int:

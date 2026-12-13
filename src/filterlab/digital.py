@@ -283,6 +283,7 @@ def design_fir(numtaps: int, cutoff_hz: float, fs: float,
         raise ValueError("numtaps must be >= 1")
     if window not in WINDOWS:
         raise ValueError(f"window must be one of {WINDOWS}")
+    ftype = FilterType(ftype)  # tolerate plain strings from UI layers
     nyq = fs / 2.0
     if not 0 < cutoff_hz < nyq:
         raise ValueError("cutoff must lie in (0, fs/2)")
