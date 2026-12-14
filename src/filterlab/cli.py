@@ -78,6 +78,13 @@ def _build_parser() -> argparse.ArgumentParser:
                     choices=["E6", "E12", "E24", "E48", "E96"],
                     help="round LC ladder elements to an IEC 60063 series "
                          "and report the re-verified degradation")
+    d.add_argument("--lc-mc", type=int, default=None, metavar="N",
+                    help="run an N-sample element-tolerance Monte-Carlo on "
+                         "the LC ladder")
+    d.add_argument("--lc-mc-tol", type=float, default=5.0,
+                    help="per-element tolerance %% for --lc-mc (default 5)")
+    d.add_argument("--lc-seed", type=int, default=None,
+                    help="RNG seed for --lc-mc (reproducible reports)")
 
     fi = sub.add_parser("fir", help="design a windowed-sinc FIR filter")
     fi.add_argument("--taps", type=int, required=True, help="number of taps (odd for HP/BS)")
@@ -173,7 +180,8 @@ def _print_components(proto, spec: FilterSpec, cap: float) -> None:
 
 
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
-              eseries: str | None = None) -> None:
+              eseries: str | None = None, mc: int | None = None,
+              mc_tol: float = 5.0, mc_seed: int | None = None) -> None:
     """Print a passive LC ladder (Butterworth LP/HP), self-verified."""
     from .lc import (ladder_gt_db, ladder_s_params, lc_highpass, lc_lowpass,
                      verify_butterworth, with_coil_q)
@@ -222,6 +230,15 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         rounded, report = round_ladder(lad, eseries)
         print()
         print(report.describe())
+
+    if mc is not None:
+        from .montecarlo import monte_carlo_gt
+        fc = spec.cutoff_hz
+        f_probe = np.array([0.2 * fc, fc, 2.0 * fc, 10.0 * fc])
+        rep = monte_carlo_gt(lad, f_probe, tol_pct=mc_tol, n=mc,
+                             seed=mc_seed)
+        print()
+        print(rep.describe())
 
 
 def cmd_design(args: argparse.Namespace) -> int:
@@ -286,7 +303,8 @@ def cmd_design(args: argparse.Namespace) -> int:
         _print_components(proto, spec, args.cap)
 
     if args.lc:
-        _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries)
+        _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries,
+                  mc=args.lc_mc, mc_tol=args.lc_mc_tol, mc_seed=args.lc_seed)
 
     if args.csv:
         resp.to_csv(args.csv)
