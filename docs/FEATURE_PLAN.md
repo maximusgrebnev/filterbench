@@ -195,9 +195,16 @@ defining property always (edge exactness, stability, symmetry, limits).
    LP/HP, CLI-wired).  **Order ≥ 7: does not converge** within the
    deterministic start budget (full-budget probe floors at ~1e-5, both
    assignments, two seeds) — reported as an open question, never as a
-   proof.  Remaining: band forms (LP→BP transform of the π/T ladder),
-   Bridged-T (non-chain, out of model).
-10. **Band LC ladders** via LP→BP/BS element transformations.
+   proof.  **Band forms ✅** (57b1b9e + 0228f7a — `band_transform` accepts
+   resonant-arm prototypes: a tank/slc tuned to w_z becomes a Foster-I pair
+   ringing at the band images w± of w_z (p1·p2 = w0², interlacing ⇒ passive);
+   public `stopband_band_ladder` + `verify_stopband_band`, composition-
+   verified ≤1.8e-10 dB, CLI-wired).  Remaining: Bridged-T (non-chain, out
+   of model), n≥7 (open question).
+10. **Band LC ladders** via LP→BP/BS element transformations.  → ✅
+    (19f0576 — Butterworth / Chebyshev-I BP/BS, closed-form element maps,
+    verify_band in the log domain; resonant-arm prototypes extended it to
+    elliptic / Chebyshev-II under #9).
 11. **Legendre / inverse-Legendre / Gaussian** approximations (derive +
     published-table cross-check).  → Legendre + Gaussian ✅ (e60ec4f,
     Bond-anchor-verified); inverse-Legendre deferred (needs complex
@@ -616,8 +623,30 @@ seeds 3 and 20260717): identity floors at ~1e-5 — reported as a
 solver-budget limit and open question, *never* as a proof (the
 correction-history lesson from the old false "impossibility").
 
-**Next:** band forms via the LP→BP transform of the odd-n π/T ladder
-(order doubles; the 4-element order-3 π maps to an 8-element band ladder),
-then Tier 2: user stopband / transmission-zero placement (#13),
+**Next:** Tier 2: user stopband / transmission-zero placement (#13),
+singly-terminated LC variants (rest of #16), asym-BP second half +
+multi-band (#12).
+
+### 2026-12-14 — Elliptic/Cheb2 LC band forms: the LP→BP/BS transform of the odd-n π/T ladder (roadmap #9, band)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #9 band forms (core) | 57b1b9e | `band_transform` now accepts **resonant-arm prototypes** (the elliptic/Cheb2 odd-n π/T ladders), not just plain g-value ladders.  A prototype tank/slc tuned to w_z maps to a **Foster-I pair** of band resonators: substituting the mapping's complex extension Ω(s) = (s²+w0²)/(B·s) [BP] / B·s/(s²+w0²) [BS] into the arm immittance gives a 4th-order reactance K·s·(s²+w0²)/[(s²+p1²)(s²+p2²)] whose poles are the two **band images w±** of w_z (BP quartic LC·x²+(2LC·w0²+B²)x+LC·w0⁴; BS x²+(2w0²+LC·B²)x+w0⁴; both p1²p2² = w0⁴ — geometric symmetry about the band center — and (p1²−w0²)(p2²−w0²) < 0 — strict interlacing ⇒ every Foster coefficient positive ⇒ passive).  K follows the arm's impedance/admittance duality: Z: B/C (BP), L·B (BS); Y: B/L (BP), C·B (BS).  Public `stopband_band_ladder(n, approx, r0, f1, f2, response, rp, rs, topology)`: normalized prototype via `stopband_lc_ladder`, transform, composition gate G_T,band = G_T,proto(Ω) < 1e-8 dB (BS center masked like `verify_band`).  Order convention fixed: realized order = 2·proto.order (mapping 2-to-1 on poles); resonant prototypes carry 2n+2k elements against 2n poles | Engine: all 10 configs (elliptic/cheb2 × n=3 closed + n=5 solver × π/T × BP/BS) compose to **≤1.8e-10 dB** over 50k-point grids; band zeros land **exactly** at the closed-form images (resonator match rtol 1e-9, e.g. n=5 elliptic [900,1100]: 824.596/872.348/1134.87/1200.59 Hz); **band edges are the first −Rp/−Rs points** (−0.5/−40 dB to 8e-8 dB = the n=5 solver floor); unitarity ≤3.3e-15; full synthesis ~2s.  Tests 93→132 (+39): composition+losslessness, exact alternation censuses, three-leg zero-location proof, edge anchors, refusals, DC/∞ behavior |
+| #9 band forms (CLI) | 0228f7a | `verify_stopband_band` (defining band spec \|gain·N_R/D_T\|²(Ω) from `stopband_target` — pure target data, log domain; its first bug caught by its own tamper test: gain is squared inside the magnitude-squared → 20·log10(gain), constant −11.05 dB off).  CLI `_stopband_band_lc`: odd-n ≤5 band `--lc` synthesizes end-to-end (describe + measured spec error + edge anchor + Foster resonator frequencies = images w±, plain-arm w0 composites filtered); `_refuse_stopband_lc` deleted (even-n/n=1/n≥7 refusals flow through `stopband_band_ladder`'s StopbandLCError); `lc_elliptic` band refusal text flipped roadmap→shipped | CLI anchors: elliptic BP n=3 [900,1100] verified **2.8e-10 dB** (resonators 731.944/1352.56 Hz = closed-form images); n=5 **1.7e-10 dB**; cheb2 BS n=3 [500,2000] **7.9e-10 dB**, 542.905/1841.94 Hz, edges −40 dB; even-n band refusal quotes the DC obstruction.  Suite **1273 passed, 14 skipped** |
+
+Design notes worth keeping: (a) the mapping's **complex extension** is the
+subtle bit — the real-frequency forms Ω(w) = (w²−w0²)/(Bw) / Bw/(w0²−w²)
+become (s²**+**w0²)/(Bs) / Bs/(s²**+**w0²) when substituted into immittances
+(the sign flip is what makes plain arms' L·C products land exactly on 1/w0²
+and the transformed tanks' Foster coefficients positive); the module's own
+plain-arm formulas pinned the convention during re-derivation.  (b) **order
+vs element count** diverge for resonant prototypes (2n poles, 2n+2k
+elements — tank reactances cancel pairwise): `LCLadder.order` stays the
+pole count, as documented.  (c) window-dip thresholds are **residue-
+dependent** (quadratic rise away from a zero's float singularity — measured
+2.5e-10 worst case at ±0.5%); the sharp zero-location proof is the
+resonator-frequency == image-set match, not the dip depth.
+
+**Next:** Tier 2: user stopband / transmission-zero placement (#13),
 singly-terminated LC variants (rest of #16), asym-BP second half +
 multi-band (#12).
