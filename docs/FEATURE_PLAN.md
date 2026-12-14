@@ -54,9 +54,9 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Chebyshev II | ✅ −Rs band-edge convention (scipy), finite jω zeros, verified |
 | Elliptic | ✅ −Rp passband edge, Landen/jac-sn port, scipy-verified |
 | Bessel | ✅ delay-normalized shape, −3 dB at cutoff (scipy `besselap(norm='mag')`), flat-delay tests |
-| Legendre | ⬜ missing (Tier 2) |
-| Inverse Legendre | ⬜ missing (Tier 2) |
-| Gaussian | ⬜ missing (Tier 2) |
+| Legendre | ✅ done (e60ec4f — Papoulis "L-optimal" / Monotonic Class L: Bond's integral construction, 17-digit n=3 anchor, L_n(1)=1 ⇒ −3 dB exactly at cutoff, monotone passband, steeper than Butterworth, less delay at the edge than Cheb I; LC ladder honestly refused — spectral factorization unverified) |
+| Inverse Legendre | ⬜ deferred — manual: needs complex stopband zeros, unrealizable with ideal L/C; Commercial Filter CAD supports it only for active/SC/digital.  Not shipped without verified synthesis |
+| Gaussian | ✅ done (e60ec4f — poles = LHP sqrt-roots of truncated Maclaurin e^{−x} ("1/√Maclaurin, LHP poles only"); \|H\|² = e^{−w²}+O(w^{2n+2}); −3 dB rescaled to cutoff (→√ln2); HF asymptote n! = Butterworth rate; gentlest roll-off; bounded step ring asserted honestly; LC ladder refused) |
 | Transitional / hourglass | ⬜ missing (deferred — niche) |
 | Linear-phase w/ equiripple group delay (delay filters) | ⬜ missing (Tier 2/3) |
 | Custom filters (user S-transform / mag-freq / G-values) | ⬜ missing (designer-facing; Tier 3+) |
@@ -183,7 +183,9 @@ defining property always (edge exactness, stability, symmetry, limits).
    exists — verification is nearly free).
 10. **Band LC ladders** via LP→BP/BS element transformations.
 11. **Legendre / inverse-Legendre / Gaussian** approximations (derive +
-    published-table cross-check).
+    published-table cross-check).  → Legendre + Gaussian ✅ (e60ec4f,
+    Bond-anchor-verified); inverse-Legendre deferred (needs complex
+    stopband zeros — unrealizable with ideal LC, per the manual).
 12. **Asymmetrical bandpass**; **multi-band** (parallel responses).
 13. **Transmission-zero placement** (user jω zeros; active notch stages for
     cheb2/elliptic component synthesis).
@@ -278,3 +280,30 @@ pointed straight at it).
 extraction), Legendre/Gaussian approximations, active topologies
 (twin-T, Akerberg-Mossberg, Thomas biquad), delay equalizers, ladder
 synthesis variants (Norton/π/T/Kuroda), Zmatch, Smith chart.
+
+### 2026-12-14 — Legendre + Gaussian approximations (roadmap #11, mostly)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #11 Legendre (Papoulis "L"-optimal) | e60ec4f | `core/legendre_lp.py` — Commercial Filter CAD' "Legendre" = "Monotonic Class L" = Papoulis (Proc. IRE 47, 1959) optimum-monotonic family, constructed per Bond's summary (crbond.com/papers/lopt.pdf): L_n(w²) = ∫_{−1}^{2w²−1} [Σ a_i P_i(x)]² dx (odd n; even n carries the (x+1) weight and parity-selected coefficients).  Poles = LHP roots of 1+L_n(−s²) via principal √ per u-root; Q(u) ≥ 1 on the negative-real axis (L_n ≥ 0, monotone) ⇒ branch cut never hit, strictly-LHP conjugate-closed poles guaranteed by construction (RuntimeError tripwires if violated).  L_n(1)=1 by Legendre orthogonality ⇒ **−3 dB exactly at ω=1, no rescaling** (unlike Gaussian).  Wired through prototype registry, spec enum, auto-order (monotonic family: stopband check binds), all 4 response types, bilinear digital path, GUI combo + context help; CLI `--lc` refusal explains the spectral-factorization gap | Bond's 17-digit n=3 anchor: L_3 = 3ω⁶−3ω⁴+ω², poles −0.62033181713012371 / −0.34518561903119696±0.90086563551837810j, gain 0.5773502691896 (all <1e-12); hand-computed L_1/L_2/L_4; L_n(0)=0, L_n(1)=1 for n=1..12; \|H\|²=1/(1+L_n) identity; monotone magnitude, never >0 dB; −3.0103 dB at w=1; n=1,2 ≡ Butterworth poles exactly; steeper than Butterworth at 2ωc (+>1 dB, n=3,5,7); group delay at ω=1 below Chebyshev I (the manual's stated advantage); auto-order N=5 @ Rs=40/2fc with N−1 failing; digital prewarp exactness; 146-test suite (with Gaussian) |
+| #11 Gaussian | e60ec4f | `core/gaussian_lp.py` — decodes the manual's "one over the square root of the Maclaurin series expansion, left-half-plane poles only": H = √(n!)/D_n(s), D_n = Π(s−p_k), p_k = −√(x_k), x_k roots of M_n(x) = Σ_{k≤n}(−x)^k/k!.  Identity D_n(s)D_n(−s) = n!·M_n(s²) ⇒ \|H(jω)\|² = 1/Σ ω^{2k}/k! exactly.  FilterLab convention: uniform 1/ω_3dB pole scaling so −3 dB lands at cutoff (house rule, same as Bessel `mag` norm); the manual's own default (HF attenuation matches Butterworth = skip the √(n!) scale) is documented in the module, not adopted.  M_n(x)>0 for x<0 ⇒ no branch-cut roots, strictly-LHP poles (tripwires); ω_3dB by bisection on strictly-increasing Σω^{2k}/k! | Maclaurin product identity M_n·E_n = 1+O(x^{n+1}) (Cauchy (1−1)^m) ⇒ e^{−w²} match to O(w^{2n+2}), n=1..12; ω_3dB: 1 → 0.83599 → 0.83261 → 0.8325546 monotonically → √ln2; HF asymptote \|H\|²ω^{2n} → n! at 1e-8 (Butterworth roll-off *rate*, manual's claim); n=1 ≡ Butterworth (pole −1, ω_3dB=1); most-gradual passband (attenuates at ω=0.5 where Butterworth is flat); step response converges to DC=1 with bounded ring — the *ideal* Gaussian has no overshoot but the rational prototype's low-order Q>1/2 pairs give ~5e-4 (n=2): asserted bounded, not a false "exactly zero"; infeasible specs (Rs=40 @ 2fc, ideal limit −12.04 dB) honestly raise MaxOrderError at any order; auto N=3 @ Rs=10/2fc |
+
+Honesty notes recorded in the modules: no scipy equivalent exists for either
+family (the digital cross-check test skips them; identities verify instead);
+LC ladders for both are refused with the derivation-level reason (characteristic
+function must spectral-factor with all-positive elements — unverified ground,
+not stubbed); inverse-Legendre stays off the table (manual: complex stopband
+zeros, unrealizable with ideal L/C — Commercial Filter CAD only offers it for
+active/SC/digital).
+
+Two scratch-verification claims were corrected by the data before shipping:
+the Gaussian HF asymptote converges as n!(1−n/ω²) (probe at ω=10⁵, not 10³),
+and the step-response "no overshoot" claim holds only for the *ideal* Gaussian
+(rational prototype rings slightly at low order).
+
+Suite: **729 passed, 14 skipped, 0 warnings** (146 new tests).
+
+**Next: Tier 2 continues** — elliptic LC ladders (transmission-zero
+extraction), active topologies (twin-T, Akerberg-Mossberg, Thomas biquad),
+delay equalizers, ladder synthesis variants (Norton/π/T/Kuroda), Zmatch,
+Smith chart, asymmetrical bandpass / multi-band.
