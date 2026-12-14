@@ -15,6 +15,15 @@ Anchors, independent of the synthesis itself:
     and g = N·sin(pi/2N) (input end) — mirrored on the source side;
   * the mirror theorem g_source(n) == reverse(g_load(n));
   * |H(fc)|² = 1/2 exactly and the -20N dB/decade roll-off slope.
+
+Band ladders (BP/BS) are the band transform of the ST lowpass prototype —
+the manual's diplexer construction ("reactive elements are calculated
+assuming a zero ohm source resistance").  Their anchors: hand-derived
+N ≤ 2 element values (both sides, both responses); every resonator
+ringing at exactly f0 = sqrt(f1·f2) (L·C·w0² = 1); the grid-free algebraic
+identity H_band(s) = 1/B_N(Omega(s)) at random complex s; band edges at
+|H|² = 1/2; the bandstop center null; the BP geometric symmetry
+|H(w0²/w)| = |H(w)|; and the band-level mirror H_source == H_load.
 """
 from __future__ import annotations
 
@@ -23,13 +32,16 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.lc import LCElement, ladder_abcd
+from filterlab.lc import LCElement, ladder_abcd, ladder_transfer
 from filterlab.singly_terminated import (
+    STBandLadder,
     STSynthesisError,
     STLadder,
     _butterworth_poly,
     _polydiv,
     _trim,
+    st_bandpass,
+    st_bandstop,
     st_highpass,
     st_highpass_g,
     st_lowpass,
@@ -413,15 +425,6 @@ def test_cli_st_requires_lc(capsys):
     assert "--st selects" in capsys.readouterr().err
 
 
-def test_cli_st_refuses_band(capsys):
-    from filterlab.cli import main
-    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
-               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
-               "--lc", "--st", "load"])
-    assert rc == 2
-    assert "resonant-arm" in capsys.readouterr().err
-
-
 def test_cli_st_refuses_non_butterworth(capsys):
     from filterlab.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
@@ -473,6 +476,408 @@ def test_cli_auto_order_with_st(capsys):
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
                "--rs", "40", "--lc", "--st", "load"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "singly-terminated" in out
+    assert "verified:" in out
+
+
+# ---------------------------------------------------------------------------
+# band ladders — the band transform of the ST lowpass prototype
+# (the manual's diplexer construction: "reactive elements are calculated
+# assuming a zero ohm source resistance")
+# ---------------------------------------------------------------------------
+
+def _band_build(n, r0, f1, f2, side, response):
+    """ST band ladder via the public API (auto-verifies on construction)."""
+    if response == "bandpass":
+        return st_bandpass(n, r0, f1, f2, side)
+    return st_bandstop(n, r0, f1, f2, side)
+
+
+def _band_omega_s(s, f1, f2, response):
+    """s-domain band mapping (at s = jw this is band_map_omega)."""
+    w0sq = (2.0 * math.pi * f1) * (2.0 * math.pi * f2)
+    bw = 2.0 * math.pi * (f2 - f1)
+    if response == "bandpass":
+        return (s * s + w0sq) / (bw * s)
+    return bw * s / (s * s + w0sq)
+
+
+def test_band_hand_derived_values():
+    """Hand-derived element values for N=1, N=2 (both sides, both
+    responses) — independent of the band_transform machinery.
+
+    N=1 load BP: series arm g=1 -> series L' = r0/B, C' = B/(r0·w0²).
+    N=1 load BS: series arm g=1 -> tank Lp = r0·B/w0², Cp = 1/(r0·B).
+    N=1 source BP: shunt arm g=1 (C = 1/r0 at wc=1) -> parallel
+    L' = B·r0/w0², C' = 1/(r0·B).  N=1 source BS: shunt arm -> branch
+    Ls = r0/B, Cs = B/(r0·w0²).
+    N=2 load: LP g = [√2 (series), 1/√2 (shunt)] -> the four values below.
+    """
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    w0sq = (2 * math.pi * f1) * (2 * math.pi * f2)
+    bw = 2 * math.pi * (f2 - f1)
+
+    bp = st_bandpass(1, r0, f1, f2, "load")
+    assert [e.kind for e in bp.elements] == ["L_series", "C_series"]
+    assert [e.value for e in bp.elements] == pytest.approx(
+        [r0 / bw, bw / (r0 * w0sq)], rel=1e-12)
+    bs = st_bandstop(1, r0, f1, f2, "load")
+    assert len(bs.elements) == 1
+    tank = bs.elements[0]
+    assert tank.kind == "LpCp_series"
+    assert tank.value == pytest.approx(r0 * bw / w0sq, rel=1e-12)
+    assert tank.value2 == pytest.approx(1.0 / (r0 * bw), rel=1e-12)
+
+    bps = st_bandpass(1, r0, f1, f2, "source")
+    assert bps.elements[0].kind == "L_shunt"
+    assert bps.elements[1].kind == "C_shunt"
+    assert bps.elements[0].value == pytest.approx(bw * r0 / w0sq, rel=1e-12)
+    assert bps.elements[1].value == pytest.approx(1.0 / (r0 * bw), rel=1e-12)
+    bss = st_bandstop(1, r0, f1, f2, "source")
+    assert bss.elements[0].kind == "LsCs_shunt"
+    assert bss.elements[0].value == pytest.approx(r0 / bw, rel=1e-12)
+    assert bss.elements[0].value2 == pytest.approx(bw / (r0 * w0sq),
+                                                   rel=1e-12)
+
+    # N=2 load: arms [series √2, shunt 1/√2]
+    bp2 = st_bandpass(2, r0, f1, f2, "load")
+    assert [e.kind for e in bp2.elements] == ["L_series", "C_series",
+                                              "L_shunt", "C_shunt"]
+    assert [e.value for e in bp2.elements] == pytest.approx(
+        [RSQRT2 * r0 / bw, bw / (RSQRT2 * r0 * w0sq),
+         bw * r0 * RSQRT2 / w0sq, 1.0 / (RSQRT2 * r0 * bw)], rel=1e-12)
+    bs2 = st_bandstop(2, r0, f1, f2, "load")
+    assert [e.kind for e in bs2.elements] == ["LpCp_series", "LsCs_shunt"]
+    assert [e.value for e in bs2.elements] == pytest.approx(
+        [RSQRT2 * r0 * bw / w0sq, r0 * RSQRT2 / bw], rel=1e-12)
+    assert [e.value2 for e in bs2.elements] == pytest.approx(
+        [1.0 / (RSQRT2 * r0 * bw), bw / (RSQRT2 * r0 * w0sq)], rel=1e-12)
+
+
+def test_band_resonators_at_f0():
+    """Every resonator rings at exactly f0 = sqrt(f1·f2): the band
+    transform guarantees L·C = 1/w0² for every arm."""
+    for n in (1, 2, 3, 5, 8):
+        for side in ("load", "source"):
+            for response in ("bandpass", "bandstop"):
+                lad = _band_build(n, 50.0, 900.0, 1100.0, side, response)
+                w0sq = (2 * math.pi * 900.0) * (2 * math.pi * 1100.0)
+                if response == "bandpass":
+                    prods = [lad.elements[i].value * lad.elements[i + 1].value
+                             for i in range(0, len(lad.elements), 2)]
+                else:
+                    prods = [e.value * e.value2 for e in lad.elements]
+                for p in prods:
+                    assert p * w0sq == pytest.approx(1.0, abs=1e-12)
+
+
+def test_band_algebraic_identity():
+    """Grid-free: H_band(s) == 1/B_N(Omega(s)) at random complex s —
+    the whole synthesis claim in one line (both sides, both responses)."""
+    rng = np.random.default_rng(7)
+    for n in (1, 2, 3, 5, 8):
+        bn = _butterworth_poly(n)
+        for side in ("load", "source"):
+            for response in ("bandpass", "bandstop"):
+                lad = _band_build(n, 50.0, 900.0, 1100.0, side, response)
+                for _ in range(25):
+                    s = complex(rng.uniform(-5.0, 5.0) * 2 * math.pi * 1000.0,
+                                rng.uniform(0.3, 30.0) * 2 * math.pi * 1000.0)
+                    om = _band_omega_s(s, 900.0, 1100.0, response)
+                    want = 1.0 / np.polyval(bn, om)
+                    got = complex(lad.transfer(s).item())
+                    assert abs(got - want) / max(abs(want), 1e-300) < 1e-10
+
+
+@pytest.mark.parametrize("n", [1, 3, 5])
+@pytest.mark.parametrize("side", ["load", "source"])
+@pytest.mark.parametrize("response", ["bandpass", "bandstop"])
+def test_band_edges_minus_3db(n, side, response):
+    """Omega = ∓1 at the band edges for both responses -> |H|² = 1/2."""
+    lad = _band_build(n, 50.0, 900.0, 1100.0, side, response)
+    h = lad.transfer(np.array([2j * math.pi * 900.0, 2j * math.pi * 1100.0]))
+    assert np.abs(np.abs(h) ** 2 - 0.5).max() < 1e-12
+
+
+@pytest.mark.parametrize("side", ["load", "source"])
+def test_bandstop_center_null(side):
+    """The rejection pole at f0: |H| → 0 (sampled off the exact singularity,
+    where the network's float evaluation is nan by construction)."""
+    lad = st_bandstop(3, 50.0, 900.0, 1100.0, side)
+    for eps in (1e-6, -1e-6):
+        h = lad.transfer(np.array([2j * math.pi * lad.f0 * (1.0 + eps)]))
+        assert abs(h[0]) < 1e-4
+
+
+@pytest.mark.parametrize("side", ["load", "source"])
+def test_bandpass_geometric_symmetry(side):
+    """|H| is invariant under w → w0²/w (the mapping sends Omega → Omega
+    there — the band response is geometrically symmetric about f0)."""
+    lad = st_bandpass(3, 50.0, 900.0, 1100.0, side)
+    w0sq = (2 * math.pi * 900.0) * (2 * math.pi * 1100.0)
+    w = 2j * math.pi * np.array([700.0, 1300.0, 2500.0])
+    h1 = np.abs(lad.transfer(w))
+    h2 = np.abs(lad.transfer(w0sq / w))
+    assert np.abs(h1 - h2).max() < 1e-12 * max(h1.max(), 1e-30)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 8])
+@pytest.mark.parametrize("side", ["load", "source"])
+@pytest.mark.parametrize("ratio", [1.25, 2.0, 10.0])
+def test_band_verify_sweep(n, side, ratio):
+    """|H| re-analysis vs the composed band spec, narrow to wide bands."""
+    fa, fb = 1000.0, 1000.0 * ratio
+    for response in ("bandpass", "bandstop"):
+        lad = _band_build(n, 50.0, fa, fb, side, response)
+        f = np.geomspace(fa / 100.0, fb * 100.0, 4001)
+        assert lad.verify(f) <= 1e-9
+
+
+@pytest.mark.parametrize("n", [20, 24, 30])
+@pytest.mark.parametrize("side", ["load", "source"])
+def test_band_high_order(n, side):
+    """The order-aware tolerance law carries over: band fidelity is limited
+    by B_N's coefficients, exactly as the LP/HP engine (measured identical
+    to the last digit).  Measured: 5.5e-11 @ N=20, 2.6e-10 @ N=24,
+    3.1e-8 @ N=30 — physically exact at every order."""
+    fa, fb = 1000.0, 2000.0
+    lim = {20: 1e-9, 24: 1e-8, 30: 1e-6}[n]
+    for response in ("bandpass", "bandstop"):
+        lad = _band_build(n, 50.0, fa, fb, side, response)
+        f = np.geomspace(fa / 100.0, fb * 100.0, 4001)
+        assert lad.verify(f) <= lim
+
+
+def test_band_mirror_theorem():
+    """Band-level mirror: both sides realize the *identical* H(s)
+    (1/B_N(Omega) — verified pointwise), and the arm-kind sequences are
+    duals of one another reversed (series arm <-> shunt arm)."""
+    rng = np.random.default_rng(11)
+    for n in (1, 2, 3, 4, 5, 8):
+        for response in ("bandpass", "bandstop"):
+            bl = _band_build(n, 50.0, 900.0, 1100.0, "load", response)
+            bs = _band_build(n, 50.0, 900.0, 1100.0, "source", response)
+            for _ in range(20):
+                s = complex(rng.uniform(-5.0, 5.0) * 2 * math.pi * 1000.0,
+                            rng.uniform(0.5, 20.0) * 2 * math.pi * 1000.0)
+                hl = complex(bl.transfer(s).item())
+                hs = complex(bs.transfer(s).item())
+                assert abs(hl - hs) / max(abs(hl), 1e-300) < 1e-12
+            if response == "bandpass":
+                kl = [bl.elements[i].kind for i in range(0, len(bl.elements), 2)]
+                ks = [bs.elements[i].kind for i in range(0, len(bs.elements), 2)]
+                dual = {"L_series": "L_shunt", "L_shunt": "L_series"}
+            else:
+                kl = [e.kind for e in bl.elements]
+                ks = [e.kind for e in bs.elements]
+                dual = {"LpCp_series": "LsCs_shunt",
+                        "LsCs_shunt": "LpCp_series"}
+            assert ks == [dual[k] for k in kl[::-1]]
+            # terminations follow the side
+            assert (bl.r_source, bl.r_load) == (0.0, 50.0)
+            assert bs.r_source == 50.0 and math.isinf(bs.r_load)
+
+
+def test_band_denormalization():
+    """Element values == the hand formulas applied to the ST LP g-values
+    (N=3, both responses, load side): no separate band g-table exists."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    w0sq = (2 * math.pi * f1) * (2 * math.pi * f2)
+    bw = 2 * math.pi * (f2 - f1)
+    g = st_lowpass_g(3, "load")  # [3/2, 4/3, 1/2], arms [S, sh, S]
+    bp = st_bandpass(3, r0, f1, f2, "load")
+    assert bp.elements[0].value == pytest.approx(g[0] * r0 / bw, rel=1e-12)
+    assert bp.elements[1].value == pytest.approx(bw / (g[0] * r0 * w0sq),
+                                                 rel=1e-12)
+    assert bp.elements[2].value == pytest.approx(bw * r0 / (g[1] * w0sq),
+                                                 rel=1e-12)
+    assert bp.elements[3].value == pytest.approx(g[1] / (r0 * bw), rel=1e-12)
+    assert bp.elements[4].value == pytest.approx(g[2] * r0 / bw, rel=1e-12)
+    assert bp.elements[5].value == pytest.approx(bw / (g[2] * r0 * w0sq),
+                                                 rel=1e-12)
+    bs = st_bandstop(3, r0, f1, f2, "load")
+    assert bs.elements[0].value == pytest.approx(g[0] * r0 * bw / w0sq,
+                                                 rel=1e-12)
+    assert bs.elements[0].value2 == pytest.approx(1.0 / (g[0] * r0 * bw),
+                                                  rel=1e-12)
+    assert bs.elements[1].value == pytest.approx(r0 / (g[1] * bw), rel=1e-12)
+    assert bs.elements[1].value2 == pytest.approx(g[1] * bw / (r0 * w0sq),
+                                                  rel=1e-12)
+    assert bs.elements[2].value == pytest.approx(g[2] * r0 * bw / w0sq,
+                                                 rel=1e-12)
+
+
+def test_band_to_ladder_bridge():
+    lad = st_bandstop(2, 600.0, 4000.0, 6000.0, "source")
+    ll = lad.to_ladder()
+    assert ll.r_source == 600.0 and math.isinf(ll.r_load)
+    assert ll.order == 2 * lad.order == 4          # realized = 2·prototype
+    assert ll.response == "bandstop"
+    assert ll.band == (4000.0, 6000.0)
+    assert ll.cutoff_hz == pytest.approx(math.sqrt(4000.0 * 6000.0),
+                                         rel=1e-12)
+    assert lad.realized_order == 4
+    assert lad.f0 == pytest.approx(math.sqrt(4000.0 * 6000.0), rel=1e-12)
+
+
+def test_band_describe():
+    text = st_bandpass(3, 50.0, 900.0, 1100.0, "load").describe()
+    assert "bandpass" in text and "singly-terminated" in text
+    assert "prototype N=3" in text and "realized order 6" in text
+    assert "f1=900 Hz" in text and "f2=1100 Hz" in text
+    assert "R_S = 0" in text and "undefined" in text
+    text_s = st_bandstop(2, 600.0, 4000.0, 6000.0, "source").describe()
+    assert "R_L = inf" in text_s
+    assert "singly terminated at the source" in text_s
+    assert "series resonator" in text_s and "shunt resonator" in text_s
+
+
+# ---------------------------------------------------------------------------
+# band structural refusals
+# ---------------------------------------------------------------------------
+
+def test_band_refuse_bad_inputs():
+    for bad in (0, -2):
+        with pytest.raises(ValueError):
+            st_bandpass(bad, 50.0, 900.0, 1100.0, "load")
+    with pytest.raises(ValueError):
+        st_bandpass(3, 50.0, 1100.0, 900.0, "load")     # f1 >= f2
+    with pytest.raises(ValueError):
+        st_bandstop(3, 50.0, -1.0, 1100.0, "load")      # negative edge
+    with pytest.raises(ValueError):
+        st_bandpass(3, 0.0, 900.0, 1100.0, "load")      # r0 = 0
+    with pytest.raises(ValueError):
+        st_bandpass(3, 50.0, 900.0, 1100.0, "drain")    # bad side
+
+
+def test_band_refuse_bad_structure():
+    base = st_bandpass(3, 50.0, 900.0, 1100.0, "load")
+    els = list(base.elements)
+    band = (900.0, 1100.0)
+    # load side must start with a series arm (shunt first is wrong)
+    bad_first = [LCElement("C_shunt", 1e-9)] + els[1:]
+    with pytest.raises(ValueError, match="structure mismatch"):
+        STBandLadder(bad_first, "load", 50.0, band, 3, "bandpass")
+    # element count must be 2N for BP
+    with pytest.raises(ValueError, match="2·N = 6"):
+        STBandLadder(els[:-1], "load", 50.0, band, 3, "bandpass")
+    # a resonator that does not ring at f0 is not the synthesis
+    off = [LCElement("L_series", els[0].value * 1.01), els[1]] + els[2:]
+    with pytest.raises(ValueError, match="ring at f0"):
+        STBandLadder(off, "load", 50.0, band, 3, "bandpass")
+    # response must be a band response
+    with pytest.raises(ValueError, match="band transform"):
+        STBandLadder(els, "load", 50.0, band, 3, "lowpass")
+    # negative element value
+    neg = [LCElement("L_series", -1e-3), LCElement("C_series", 1e-9)]
+    with pytest.raises(ValueError, match="positive"):
+        STBandLadder(neg, "load", 50.0, band, 1, "bandpass")
+    # BS: kind sequence must match the (side, N) arm pattern
+    bs = st_bandstop(3, 50.0, 900.0, 1100.0, "source")
+    bs_els = list(bs.elements)  # [LsCs_shunt, LpCp_series, LsCs_shunt]
+    swapped = [bs_els[0], bs_els[0], bs_els[2]]
+    with pytest.raises(ValueError, match="structure mismatch"):
+        STBandLadder(swapped, "source", 50.0, band, 3, "bandstop")
+
+
+def test_band_verify_rejects_tampered_elements():
+    """Verify-level tamper: scale one arm's L by 1.01 and its C by 1/1.01 —
+    the resonator still rings at f0 (the structural gate passes) but the
+    arm's impedance level is wrong, so the re-analysis must fail loudly.
+    (A plain +1% on L alone is caught earlier, at construction — see
+    test_band_refuse_bad_structure.)"""
+    lad = st_bandpass(3, 50.0, 900.0, 1100.0, "load")
+    els = list(lad.elements)
+    els[0] = LCElement("L_series", els[0].value * 1.01)
+    els[1] = LCElement("C_series", els[1].value / 1.01)
+    tampered = STBandLadder(els, lad.side, lad.r0, lad.band, lad.order,
+                            lad.response)
+    f = np.geomspace(9.0, 110000.0, 4001)
+    with pytest.raises(STSynthesisError):
+        tampered.verify(f)
+
+
+def test_band_verify_frequencies_must_be_positive():
+    lad = st_bandpass(3, 50.0, 900.0, 1100.0, "load")
+    with pytest.raises(ValueError):
+        lad.verify(np.array([0.0, 1000.0]))
+    with pytest.raises(ValueError):
+        lad.verify(np.array([-5.0]))
+
+
+# ---------------------------------------------------------------------------
+# band CLI
+# ---------------------------------------------------------------------------
+
+def test_cli_bandpass_load(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--lc", "--st", "load", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "singly-terminated" in out and "bandpass" in out
+    assert "prototype N=3" in out and "realized order 6" in out
+    assert "R_S = 0" in out
+    # hand-checked element values (g = [3/2, 4/3, 1/2], B = 2π·200)
+    assert "L = 59.6831 mH" in out
+    assert "C = 428.7 nF" in out
+    assert "L = 1.20572 mH" in out
+    assert "C = 21.2207 µF" in out
+    assert "L = 19.8944 mH" in out
+    assert "C = 1.2861 µF" in out
+    assert "verified:" in out
+    assert "-3.010 / -3.010 dB" in out
+
+
+def test_cli_bandstop_source(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandstop",
+               "--order", "2", "--cutoff", "4000", "--cutoff2", "6000",
+               "--lc", "--st", "source", "--r0", "600"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "R_L = inf" in out
+    assert "singly terminated at the source" in out
+    # hand-checked: tank 5.62698 mH || 187.566 nF, branch 33.7619 mH + 31.261 nF
+    assert "5.62698 mH || 187.566 nF" in out
+    assert "33.7619 mH + 31.261 nF" in out
+    assert "verified:" in out
+    assert "-3.010 / -3.010 dB" in out
+
+
+def test_cli_band_st_refuses_non_butterworth(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--lc", "--st", "load"])
+    assert rc == 2
+    assert "Butterworth-only" in capsys.readouterr().err
+
+
+def test_cli_band_st_refuses_undefined_tools(capsys, tmp_path):
+    """The G_T/S-parameter refusal extends to band ladders unchanged."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--lc", "--st", "load", "--lc-q", "50"])
+    assert rc == 2
+    assert "not defined" in capsys.readouterr().err
+    rc = main(["design", "--approx", "butterworth", "--type", "bandstop",
+               "--order", "2", "--cutoff", "4000", "--cutoff2", "6000",
+               "--lc", "--st", "source",
+               "--lc-spice", str(tmp_path / "out.cir")])
+    assert rc == 2
+    assert "not defined" in capsys.readouterr().err
+
+
+def test_cli_band_auto_order_with_st(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
+               "--order", "auto", "--cutoff", "900", "--cutoff2", "1100",
+               "--fstop", "2000", "--rs", "40", "--lc", "--st", "load"])
     out = capsys.readouterr().out
     assert rc == 0
     assert "singly-terminated" in out

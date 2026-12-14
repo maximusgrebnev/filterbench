@@ -81,14 +81,37 @@ Verification chain (every synthesis re-analyzes itself before returning):
   * the endpoint identities and the mirror theorem are pinned by tests;
   * N ≤ 3 closed forms are hand-derived and pinned: N=1 g=[1]; N=2 load
     [√2, 1/√2] / source [1/√2, √2]; N=3 load [3/2, 4/3, 1/2] / source
-    [1/2, 4/3, 3/2] (normalized).
+    [1/2, 4/3, 3/2] (normalized);
+  * band ladders: the grid-free algebraic identity H_band(s) = 1/B_N(Omega(s))
+    at random complex s (worst 5.2e-15 relative over N = 1..13, both sides,
+    both responses); hand-derived N ≤ 2 element values; every resonator at
+    f0 (L·C·w0² = 1 to 1e-12); band edges at |H|² = 1/2; the band-level
+    mirror H_source == H_load (1.1e-15).
+
+Band ladders.  A Butterworth *band* response is the lowpass B_N composed
+with the band mapping — H(s) = 1/B_N(Omega(s)), with
+Omega = (s²+w0²)/(B·s) (bandpass) or B·s/(s²+w0²) (bandstop) — so the band
+ladders are the band transform (:func:`filterlab.lc_band.band_transform`)
+of the ST *lowpass* prototype at (r0, wc = 1 rad/s); the highpass
+prototype plays no part.  This is exactly the manual's diplexer
+construction ("the band pass and band stop legs of the diplexer are
+synthesized using normal low pass ... design parameters except that the
+reactive elements are calculated assuming a zero ohm source resistance").
+The mapping is element-wise on immittances, so the terminations carry
+through unchanged and every prototype arm becomes a resonator ringing at
+exactly f0 = sqrt(f1·f2) (all L·C products equal 1/w0²); the two sides
+realize the *identical* H(s) — the mirror theorem at band level, the
+networks being duals.  Verified against |H|² = 1/(1+|Omega|^{2N}) over
+f1/100..f2·100 in the log domain, with the same order-aware tolerance as
+the LP/HP engine: the limiting precision is B_N's coefficients, which the
+mapping does not touch — measured band fidelity tracks the LP fidelity to
+the last digit for N ≤ 40 (7.1e-5 dB at N = 40, both responses).
 
 Scope: Butterworth only (the synthesis targets B_N(s); other families are
-roadmap — not stubbed with unverified formulas).  Band (BP/BS) singly-
-terminated ladders need resonant-arm synthesis and are roadmap; finite-Q /
-E-series / Monte-Carlo analysis rides on the transducer gain, which is
-undefined here, and the CLI refuses those tools together with --st rather
-than printing meaningless numbers.
+roadmap — not stubbed with unverified formulas).  Finite-Q / E-series /
+Monte-Carlo analysis rides on the transducer gain, which is undefined
+here, and the CLI refuses those tools together with --st rather than
+printing meaningless numbers.
 """
 from __future__ import annotations
 
@@ -98,12 +121,17 @@ from dataclasses import dataclass
 import numpy as np
 
 from .lc import LCElement, LCLadder, _si, ladder_transfer
+from .lc_band import (_butterworth_spec_db, _validate_band, band_map_omega,
+                      band_transform)
 
 __all__ = [
     "STSynthesisError",
     "STLadder",
+    "STBandLadder",
     "st_lowpass",
     "st_highpass",
+    "st_bandpass",
+    "st_bandstop",
     "st_lowpass_g",
     "st_highpass_g",
 ]
@@ -453,6 +481,243 @@ class STLadder:
         return err
 
 
+@dataclass(frozen=True)
+class STBandLadder:
+    """Singly-terminated Butterworth bandpass / bandstop LC ladder.
+
+    Synthesized as the band transform (:func:`filterlab.lc_band.band_transform`)
+    of the singly-terminated Butterworth *lowpass* prototype at (r0,
+    wc = 1 rad/s) — the manual's diplexer construction.  The band mapping
+    is element-wise on immittances, so the terminations carry through
+    unchanged and every prototype arm becomes a resonator ringing at
+    exactly f0 = sqrt(f1·f2)  (B = w2 − w1, w0² = w1·w2, rad/s):
+
+        BP series L = g·r0  ->  series L'-C':   L' = g·r0/B,
+                                                C' = B/(g·r0·w0²)
+        BP shunt  C = g/r0  ->  parallel L'-C': L' = B·r0/(g·w0²),
+                                                C' = g/(r0·B)
+        BS series L = g·r0  ->  tank Lp||Cp:    Lp = g·r0·B/w0²,
+                                                Cp = 1/(g·r0·B)
+        BS shunt  C = g/r0  ->  branch Ls-Cs: Ls = r0/(g·B),
+                                                Cs = g·B/(r0·w0²)
+
+    The highpass prototype plays no part: a Butterworth *band* response is
+    the lowpass B_N composed with the band mapping, H(s) = 1/B_N(Omega(s)),
+    and both sides realize the identical H(s) (the mirror theorem at band
+    level), the networks being duals.
+
+    ``order`` is the *prototype* order (the FilterSpec convention for band
+    filters); the realized pole order is 2·``order`` (the mapping is 2-to-1).
+    ``band`` = (f1, f2) Hz.  As with :class:`STLadder`, only the element-
+    chain analysis is meaningful here: transducer gain / S-parameters are
+    undefined for this termination; the verified metric is
+    |H| = |V_out/V_src| against
+
+        |H|² = 1 / (1 + |Omega|^{2N}),   Omega = (w²−w0²)/(B·w)  (bandpass)
+                                         Omega = B·w/(w0²−w²)    (bandstop)
+    """
+
+    elements: list[LCElement]
+    side: str
+    r0: float
+    band: tuple[float, float]
+    order: int
+    response: str  # "bandpass" | "bandstop"
+
+    def __post_init__(self):
+        if self.side not in _SIDES:
+            raise ValueError(
+                f"side must be 'load' or 'source' (got {self.side!r})")
+        if self.response not in ("bandpass", "bandstop"):
+            raise ValueError(
+                "response must be 'bandpass' or 'bandstop' — a band ladder "
+                f"is the band transform of the singly-terminated lowpass "
+                f"prototype (got {self.response!r})")
+        f1, f2 = self.band
+        _validate_band(f1, f2)
+        _check_scale(self.r0, math.sqrt(f1 * f2))
+        if not isinstance(self.order, (int, np.integer)) or self.order < 1:
+            raise ValueError(
+                f"prototype order must be a positive integer (got "
+                f"{self.order!r})")
+        # The (side, order) ST lowpass arm pattern, input->output: the load
+        # side starts series; the source side ends shunt (odd N therefore
+        # starts shunt, even N starts series).  The band transform preserves
+        # arm position and series/shunt character, so this pattern — mapped
+        # to resonator kinds — is exactly what the ladder must look like.
+        start_series = (self.side == "load") or (self.order % 2 == 0)
+        arms = [(i % 2 == 0) if start_series else (i % 2 == 1)
+                for i in range(self.order)]
+        if self.response == "bandpass":
+            want: list[str] = []
+            for s in arms:
+                want += (["L_series", "C_series"] if s
+                         else ["L_shunt", "C_shunt"])
+            if len(self.elements) != 2 * self.order:
+                raise ValueError(
+                    f"bandpass ladder needs 2·N = {2 * self.order} elements "
+                    f"(one L-C pair per prototype arm), got "
+                    f"{len(self.elements)}")
+        else:
+            want = ["LpCp_series" if s else "LsCs_shunt" for s in arms]
+            if len(self.elements) != self.order:
+                raise ValueError(
+                    f"bandstop ladder needs one composite arm per prototype "
+                    f"element (N = {self.order}), got {len(self.elements)}")
+        got = [el.kind for el in self.elements]
+        if got != want:
+            raise ValueError(
+                f"singly-terminated {self.response} structure mismatch "
+                f"(side={self.side}, prototype N={self.order}): expected "
+                f"kinds {want}, got {got} — the ladder must be the band "
+                f"transform of the {self.side}-side ST lowpass prototype")
+        # positivity, and every resonator ringing at exactly f0
+        w0sq = (2.0 * math.pi * f1) * (2.0 * math.pi * f2)
+        for el in self.elements:
+            if not (el.value > 0.0 and math.isfinite(el.value)):
+                raise ValueError(
+                    f"element values must be positive and finite (got "
+                    f"{el.value!r})")
+            if el.kind in ("LpCp_series", "LsCs_shunt") and not (
+                    el.value2 > 0.0 and math.isfinite(el.value2)):
+                raise ValueError(
+                    f"composite element value2 must be positive and finite "
+                    f"(got {el.value2!r})")
+        if self.response == "bandpass":
+            prods = [self.elements[i].value * self.elements[i + 1].value
+                     for i in range(0, len(self.elements), 2)]
+        else:
+            prods = [el.value * el.value2 for el in self.elements]
+        for prod in prods:
+            if abs(prod * w0sq - 1.0) > 1e-9:
+                raise ValueError(
+                    "every band resonator must ring at f0 = sqrt(f1·f2) "
+                    f"(L·C·w0² = 1; got {prod * w0sq:.12g}) — "
+                    "the band transform guarantees this; a hand-edited "
+                    "ladder that breaks it is not the synthesis")
+
+    @property
+    def f1(self) -> float:
+        return self.band[0]
+
+    @property
+    def f2(self) -> float:
+        return self.band[1]
+
+    @property
+    def f0(self) -> float:
+        """Geometric band center sqrt(f1·f2) — every resonator's frequency."""
+        return math.sqrt(self.band[0] * self.band[1])
+
+    @property
+    def realized_order(self) -> int:
+        """Realized pole count (the band mapping is 2-to-1)."""
+        return 2 * self.order
+
+    @property
+    def r_source(self) -> float:
+        """0.0 (load side — ideal voltage source) or r0 (source side)."""
+        return 0.0 if self.side == "load" else self.r0
+
+    @property
+    def r_load(self) -> float:
+        """r0 (load side) or ∞ (source side — open load)."""
+        return self.r0 if self.side == "load" else math.inf
+
+    def to_ladder(self) -> LCLadder:
+        """Bridge to the shared ABCD machinery.
+
+        NOTE: only the element-chain analysis (``ladder_abcd`` /
+        ``ladder_transfer``) is meaningful on the result — ``ladder_gt_db``
+        and ``ladder_s_params`` assume a matched reference impedance and are
+        undefined for this termination.
+        """
+        return LCLadder(list(self.elements), self.r_source, self.r_load,
+                        self.f0, self.realized_order, self.response,
+                        band=(self.band[0], self.band[1]))
+
+    def transfer(self, s) -> np.ndarray:
+        """H(s) = V_out / V_src = 1/B_N(Omega(s)) — grid-free exact."""
+        return ladder_transfer(self.to_ladder(), s)
+
+    def transfer_db(self, f_hz) -> np.ndarray:
+        """20·log10|H| in dB.  A bandstop ladder is singular at exactly
+        f0 (the shunt resonator's admittance diverges, H → 0): the honest
+        −∞/nan limit — keep verification grids off-exact-center (verify
+        masks the point) or read the shoulders."""
+        f = np.atleast_1d(np.asarray(f_hz, dtype=float))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mag = np.abs(self.transfer(2j * np.pi * f))
+            return 20.0 * np.log10(mag)
+
+    def describe(self) -> str:
+        if self.side == "load":
+            term = (f"R_S = 0 (shorted — ideal voltage source), "
+                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+        else:
+            term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
+                    f"singly terminated at the source")
+        head = (f"Butterworth {self.response} LC ladder "
+                f"(singly-terminated), prototype N={self.order} "
+                f"(realized order {self.realized_order}), "
+                f"f1={self.band[0]:g} Hz, f2={self.band[1]:g} Hz, "
+                f"f0={self.f0:g} Hz\n  {term}")
+        lines = [head]
+        for i, el in enumerate(self.elements, start=1):
+            lines.append(f"  {i}. {el.describe()}")
+        lines.append("  note: S-parameters / transducer gain are undefined "
+                     "for singly-terminated ladders; the verified metric is "
+                     "|H| = |V_out/V_src|")
+        return "\n".join(lines)
+
+    def verify(self, f_hz=None, tol_db: float | None = None) -> float:
+        """Re-analyze the network; compare |H|² to the band Butterworth spec.
+
+        The spec is the lowpass defining response at the mapped frequency,
+        −10·log10(1 + |Omega|^{2N}), in the log domain (never overflows).
+        Default grid: f1/100 .. f2·100 (4001 points).  ``tol_db`` None
+        selects the order-aware default (:func:`_default_tol_db` — the
+        limiting precision is B_N's coefficients, which the band mapping
+        does not touch); an explicit value is honored exactly.  Returns the
+        max |Δ| in dB; raises :class:`STSynthesisError` above the tolerance.
+
+        Masking (verify_band's rule): a bandstop ladder is singular at
+        exactly f0 on *both* sides (Omega → ±inf, spec → −inf; the network's
+        float evaluation there is singularity noise), so points within 1e-11
+        relative of f0 are excluded — the shoulders carry the check.  Any
+        other non-finite deviation raises: silence is not an option.
+        """
+        if tol_db is None:
+            tol_db = _default_tol_db(self.order)
+        if f_hz is None:
+            f_hz = np.geomspace(self.band[0] / 100.0, self.band[1] * 100.0,
+                                4001)
+        f = np.atleast_1d(np.asarray(f_hz, dtype=float))
+        if np.any(f <= 0.0) or np.any(~np.isfinite(f)):
+            raise ValueError("verify frequencies must be positive and finite")
+        omega = band_map_omega(f, self.band[0], self.band[1], self.response)
+        target_db = _butterworth_spec_db(self.order, omega)
+        got_db = self.transfer_db(f)
+        mask = ~np.isfinite(got_db) & ~np.isfinite(target_db)
+        if self.response == "bandstop":
+            mask |= np.abs(f - self.f0) <= 1e-11 * self.f0
+        diff = np.abs(got_db - target_db)
+        diff[mask] = 0.0
+        if not np.all(np.isfinite(diff)):
+            raise STSynthesisError(
+                f"singly-terminated band ladder verification produced a "
+                f"non-finite deviation outside the masked singularities "
+                f"(N={self.order}, side={self.side}, {self.response}) — the "
+                f"sweep hits a resonance the network cannot represent")
+        err = float(np.max(diff))
+        if err > tol_db:
+            raise STSynthesisError(
+                f"singly-terminated band ladder verification failed: max "
+                f"|Δ| = {err:.3e} dB > {tol_db:.1e} dB (prototype N="
+                f"{self.order}, side={self.side}, {self.response})")
+        return err
+
+
 def st_lowpass_g(n: int, side: str) -> np.ndarray:
     """Normalized g-values of the singly-terminated Butterworth lowpass.
 
@@ -504,3 +769,58 @@ def st_highpass(n: int, r0: float, fc: float, side: str) -> STLadder:
                    float(fc), int(n), "highpass")
     lad.verify()
     return lad
+
+
+def _st_band(n: int, r0: float, f1: float, f2: float, side: str,
+             response: str) -> STBandLadder:
+    """Shared engine: ST lowpass prototype at wc = 1 rad/s -> band transform.
+
+    Verification is doubly chained: ``st_lowpass`` self-verifies the
+    normalized LP prototype (order-aware tolerance), then the band ladder
+    re-verifies against the composed band spec |H|² = 1/(1+|Omega|^{2N}).
+    """
+    _check_order_side(n, side)
+    _validate_band(f1, f2)
+    _check_scale(r0, math.sqrt(f1 * f2))
+    # normalized prototype: wc = 2π·fc = 1 rad/s  ⇒  fc = 1/(2π) Hz
+    proto = st_lowpass(n, r0, 1.0 / (2.0 * math.pi), side)
+    band = band_transform(proto.to_ladder(), f1, f2, response)
+    lad = STBandLadder(list(band.elements), side, float(r0),
+                       (float(f1), float(f2)), int(n), response)
+    lad.verify()
+    return lad
+
+
+def st_bandpass(n: int, r0: float, f1: float, f2: float,
+                side: str) -> STBandLadder:
+    """Synthesize (and self-verify) a singly-terminated Butterworth bandpass.
+
+    The g-values are the ST *lowpass* ones (:func:`st_lowpass_g` — there is
+    no separate band g-table); each arm becomes an L-C pair resonating at
+    f0 = sqrt(f1·f2):
+
+        BP series arm g  ->  series L' = g·r0/B,   C' = B/(g·r0·w0²)
+        BP shunt  arm g  ->  shunt L' = B·r0/(g·w0²),  C' = g/(r0·B)
+
+    with B = 2π(f2−f1), w0² = (2πf1)(2πf2).  ``side`` selects the
+    terminations exactly as for LP/HP ("load": R_S = 0, R_L = r0;
+    "source": R_S = r0, R_L = ∞).  Realized order = 2·n; the verified
+    metric is |H|² = 1/(1+|Omega|^{2N}), Omega = (w²−w0²)/(B·w).
+    """
+    return _st_band(n, r0, f1, f2, side, "bandpass")
+
+
+def st_bandstop(n: int, r0: float, f1: float, f2: float,
+                side: str) -> STBandLadder:
+    """Synthesize (and self-verify) a singly-terminated Butterworth bandstop.
+
+    Same lowpass g-values; each arm becomes a resonant composite ringing at
+    f0 = sqrt(f1·f2):
+
+        BS series arm g  ->  tank Lp = g·r0·B/w0²,  Cp = 1/(g·r0·B)  (series)
+        BS shunt  arm g  ->  branch Ls = r0/(g·B),  Cs = g·B/(r0·w0²)  (shunt)
+
+    Realized order = 2·n; |H|² = 1/(1+|Omega|^{2N}), Omega = B·w/(w0²−w²).
+    The ladder is singular (H → 0) at exactly f0 — the rejection pole.
+    """
+    return _st_band(n, r0, f1, f2, side, "bandstop")

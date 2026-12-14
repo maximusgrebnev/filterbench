@@ -82,13 +82,14 @@ def _build_parser() -> argparse.ArgumentParser:
     d.add_argument("--lc", action="store_true",
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--st", default=None, choices=["load", "source"],
-                   help="singly-terminated LC ladder (Butterworth LP/HP): "
-                        "'load' = R_S 0 (ideal voltage source) + R_L = --r0; "
-                        "'source' = R_S = --r0 + open load (R_L = inf). "
-                        "Requires --lc.  S-parameters and transducer gain "
-                        "are undefined for singly-terminated ladders, so "
-                        "--lc-q / --lc-eseries / --lc-mc / --lc-s2p / "
-                        "--lc-spice are refused together with it")
+                   help="singly-terminated LC ladder (Butterworth "
+                         "LP/HP/BP/BS): "
+                         "'load' = R_S 0 (ideal voltage source) + R_L = --r0; "
+                         "'source' = R_S = --r0 + open load (R_L = inf). "
+                         "Requires --lc.  S-parameters and transducer gain "
+                         "are undefined for singly-terminated ladders, so "
+                         "--lc-q / --lc-eseries / --lc-mc / --lc-s2p / "
+                         "--lc-spice are refused together with it")
     d.add_argument("--r0", type=float, default=50.0,
                    help="source/load impedance in ohms for the LC ladder (default 50)")
     d.add_argument("--lc-q", type=float, default=None,
@@ -384,32 +385,55 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
 
 
 def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
-    """Print a singly-terminated Butterworth LP/HP ladder, self-verified.
+    """Print a singly-terminated Butterworth LP/HP/BP/BS ladder, self-verified.
 
     The verified metric is |H| = |V_out/V_src| — S-parameters and transducer
     gain are undefined for this termination (the CLI already refused the
-    G_T/S-based tools together with --st).
+    G_T/S-based tools together with --st).  Band ladders are the band
+    transform of the ST lowpass prototype (the manual's diplexer
+    construction); the spec is |H|² = 1/(1+|Omega|^{2N}) at the mapped
+    frequency.
     """
-    from .singly_terminated import STSynthesisError, st_highpass, st_lowpass
+    from .lc_band import BandTransformError
+    from .singly_terminated import (STSynthesisError, st_bandpass,
+                                    st_bandstop, st_highpass, st_lowpass)
     try:
         if spec.ftype is FilterType.LOWPASS:
             lad = st_lowpass(spec.order, r0, spec.cutoff_hz, side)
         elif spec.ftype is FilterType.HIGHPASS:
             lad = st_highpass(spec.order, r0, spec.cutoff_hz, side)
+        elif spec.ftype is FilterType.BANDPASS:
+            lad = st_bandpass(spec.order, r0, spec.cutoff_hz,
+                              spec.cutoff2_hz, side)
+        elif spec.ftype is FilterType.BANDSTOP:
+            lad = st_bandstop(spec.order, r0, spec.cutoff_hz,
+                              spec.cutoff2_hz, side)
         else:
-            print("  LC ladder: cannot get here (band specs refused --st)")
+            print("  LC ladder: cannot get here (unsupported --st type)")
             return
-    except STSynthesisError as e:
+    except (STSynthesisError, BandTransformError, ValueError) as e:
         print(f"  singly-terminated synthesis: {e}")
         return
     print(lad.describe())
-    f = np.logspace(np.log10(spec.cutoff_hz / 100),
-                    np.log10(spec.cutoff_hz * 100), 2000)
-    err = lad.verify(f)
-    gt = lad.transfer_db(np.array([spec.cutoff_hz]))[0]
-    print(f"  verified: ABCD re-analysis matches the Butterworth |H|^2 = "
-          f"1/(1+(f/fc)^2N) target to {err:.1e} dB over four decades "
-          f"(|H(fc)| = {gt:.3f} dB)")
+    if spec.is_band:
+        f1, f2 = spec.cutoff_hz, spec.cutoff2_hz
+        f = np.geomspace(f1 / 100, f2 * 100, 2000)
+        err = lad.verify(f)
+        edge = lad.transfer_db(np.array([f1, f2]))
+        omega = ("Omega = (f^2-f0^2)/(B*f)" if spec.ftype is FilterType.BANDPASS
+                 else "Omega = B*f/(f0^2-f^2)")
+        print(f"  verified: ABCD re-analysis matches the Butterworth band "
+              f"target |H|^2 = 1/(1+|Omega|^2N) with {omega} to {err:.1e} dB "
+              f"over f1/100..f2*100 (band edges: {edge[0]:.3f} / "
+              f"{edge[1]:.3f} dB)")
+    else:
+        f = np.logspace(np.log10(spec.cutoff_hz / 100),
+                        np.log10(spec.cutoff_hz * 100), 2000)
+        err = lad.verify(f)
+        gt = lad.transfer_db(np.array([spec.cutoff_hz]))[0]
+        print(f"  verified: ABCD re-analysis matches the Butterworth |H|^2 = "
+              f"1/(1+(f/fc)^2N) target to {err:.1e} dB over four decades "
+              f"(|H(fc)| = {gt:.3f} dB)")
 
 
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
@@ -427,6 +451,11 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               "--lc applies to frequency-symmetric designs only.")
         return
     if spec.is_band:
+        if st is not None:
+            # singly-terminated band ladder: the band transform of the ST
+            # lowpass prototype (the manual's diplexer construction)
+            _print_st_lc(spec, r0, st)
+            return
         from .lc_band import (butterworth_bandpass, butterworth_bandstop,
                               chebyshev_bandpass, chebyshev_bandstop,
                               verify_band)
@@ -663,11 +692,6 @@ def cmd_design(args: argparse.Namespace) -> int:
             return 2
 
     if args.st is not None:
-        if spec.is_band:
-            print("error: --st synthesizes Butterworth LP/HP ladders only — "
-                  "singly-terminated band ladders need resonant-arm "
-                  "synthesis (roadmap)", file=sys.stderr)
-            return 2
         if spec.approx is not Approximation.BUTTERWORTH:
             print("error: --st is Butterworth-only for now (the Cauer "
                   "continued-fraction synthesis targets B_N(s); other "
