@@ -114,7 +114,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | 1st-order RC / HP | ✅ |
 | Band-stop (SK LP + HP summed) | ✅ honest "notch = summed LP+HP" framing |
 | Cheb2/elliptic stage synthesis (notch stages) | 🟡 honest roadmap note printed; poles/zeros listed — Tier 2 |
-| Twin-T notch | ⬜ missing (Tier 2) |
+| Twin-T notch | ✅ passive balanced twin-T (6b57edd — R1=R2=R, R3=R/2, C1=C2=C, C3=2C; 3rd-order raw → 2nd-order via pole-zero cancellation at s=−ω₀, Q=¼ fixed; derived by 3-node KCL + Cramer, verified 2 independent ways ~1e-15; bootstrapped Q-enhancement Q=(1+R5/R4)/4 documented) |
 | Leapfrog (with Tx zeros) | ⬜ missing (Tier 2/3) |
 | GIC stages / ladders / bridged | ⬜ missing (Tier 3) |
 | Akerberg-Mossberg / Thomas biquad / Miller integrator | ⬜ missing (Tier 2 — published equations) |
@@ -195,8 +195,9 @@ defining property always (edge exactness, stability, symmetry, limits).
 12. **Asymmetrical bandpass**; **multi-band** (parallel responses).
 13. **Transmission-zero placement** (user jω zeros; active notch stages for
     cheb2/elliptic component synthesis).
-14. **Active topologies**: twin-T, Akerberg-Mossberg, Thomas biquad; stage
-    sensitivity/Monte-Carlo.
+14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
+     cancellation derivation); Akerberg-Mossberg, Thomas biquad ⬜; stage
+     sensitivity/Monte-Carlo ⬜.  Bootstrapped (Q-enhanced) twin-T ⬜.
 15. **Delay equalizers** (all-pass).
 16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
     element splitting; complex terminations.
@@ -336,3 +337,21 @@ Tank" / "Bridged T" resonant arms, and its 4th-order elliptic example has
 remaining half of #9), active topologies (twin-T, Akerberg-Mossberg, Thomas
 biquad), delay equalizers, ladder synthesis variants (Norton/π/T/Kuroda),
 Zmatch, Smith chart, asymmetrical bandpass / multi-band.
+
+### 2026-12-14 — Passive twin-T notch topology (roadmap #14)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #14 Twin-T notch | 6b57edd | `topology.py` — `twin_t_notch(ω₀, C)`: balanced passive twin-T RC notch (R1=R2=R=1/(ω₀C), R3=R/2, C1=C2=C, C3=2C).  The raw network holds three capacitors → its transfer function is **third order**; under the balance the numerator and denominator share the factor (s+ω₀) — a **pole-zero cancellation** — reducing H(s) to the classic second-order notch (s²+ω₀²)/(s²+4ω₀s+ω₀²): transmission zeros at ±jω₀, real (overdamped) poles, **Q=¼ fixed**.  Derived from first principles (3-node KCL + Cramer's rule with descending-coefficient polynomial arithmetic); `TwinTNotch` dataclass + ω₀/Q properties, `twin_t_notch_transfer` (H(jω) from component values), `_zeros`/`_poles` helpers.  Balance ratios confirmed against ADI MT-225 (Zumbahlen) and the published twin-T analyses.  **Pedagogical link to the #9 theorem**: a lossy passive *RC* network *can* place a finite transmission zero (this notch) where a lossless LC chain cannot — a concrete counterinstance of the same principle.  Q=¼ is intrinsic; the bootstrapped Q-enhancement (Q=(1+R5/R4)/4) and arbitrary-Q notches (`bandstop_pair`) are documented in the docstring.  Library topology (the GUI does no component synthesis; the CLI `--components` bandstop path keeps the Q-controllable active pair). | Two independent derivations (polynomial Cramer + direct nodal solve) match the closed-form target to **~1e-15** over four decades; notch \|H(jω₀)\|=6.6e-17; passband \|H\|→1 at both ends; zeros = {±jω₀, −ω₀}, poles = {−ω₀ (cancelled), effective pair}; the surviving pair satisfies product=ω₀², sum=−4ω₀ ⇒ Q=¼; balance ratios R1=R2, R3=R/2, C1=C2, C3=2C exact; ω₀=1/(RC); 8 new tests; suite **778 passed, 14 skipped, 0 warnings**. |
+
+Honesty note: the twin-T ships as a **library topology** — the GUI's Analog
+domain does no component synthesis, and the CLI `--components` bandstop path
+keeps the Q-controllable active Sallen-Key pair (the twin-T's Q is fixed at
+¼, so it is not a drop-in for a general band-stop).  The bootstrapped
+(active, Q-enhanced) twin-T and the Akerberg-Mossberg / Thomas biquads remain
+as #14 follow-ups.
+
+**Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
+bootstrapped twin-T, delay equalizers / all-pass (#15), resonant-arm
+elliptic/Cheb2 synthesis (the remaining half of #9), ladder synthesis variants
+(Norton/π/T/Kuroda), Zmatch, Smith chart, asymmetrical bandpass / multi-band.
