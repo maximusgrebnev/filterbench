@@ -39,6 +39,15 @@ That is why the even-order Chebyshev load theorem survives the mapping
 on the prototype's Omega = ±1 points (first −Rp for Chebyshev, −3.01 dB
 for Butterworth).
 
+**Resonant-arm prototypes** (elliptic / Chebyshev-II odd n — the π/T
+"Classic LC Tank" ladders of :mod:`filterlab.lc_elliptic`) are supported
+too: a prototype tank/slc arm tuned to w_z becomes a Foster-I pair of
+band resonators ringing at the two band images w± of w_z (p1·p2 = w0² —
+geometrically symmetric about the band center, interlacing it, so every
+Foster coefficient is positive and the ladder stays passive).  The public
+entry point is :func:`stopband_band_ladder`, engine-verified by the
+composition G_T,band(w) = G_T,prototype(Omega(w)) on a dense grid.
+
 Prototype order n realizes band order 2n — the same convention as
 FilterSpec (spec.order is the *prototype* order for band filters; the
 realized pole count doubles).
@@ -56,7 +65,7 @@ import math
 
 import numpy as np
 
-from .lc import LCLadder, LCElement, ladder_gt_db
+from .lc import LCLadder, LCElement, ladder_gt_db, ladder_s_params
 from .lc_chebyshev import LCSynthesisError, chebyshev_g, chebyshev_t_real
 
 __all__ = [
@@ -67,6 +76,7 @@ __all__ = [
     "butterworth_bandstop",
     "chebyshev_bandpass",
     "chebyshev_bandstop",
+    "stopband_band_ladder",
     "verify_band",
 ]
 
@@ -82,6 +92,64 @@ def _validate_band(f1: float, f2: float) -> None:
         raise ValueError("band edges must be finite")
     if f1 <= 0.0 or f2 <= f1:
         raise ValueError(f"need 0 < f1 < f2, got f1={f1:g}, f2={f2:g}")
+
+
+def _resonator_poles(L: float, C: float, w0sq: float, bw: float,
+                     response: str) -> tuple[float, float]:
+    """Squared resonant frequencies (p1² > p2²) of the two Foster-I
+    resonators that realize a band-transformed resonator arm.
+
+    Substituting the band mapping into a prototype tank ``Z = sL/(1+s²LC)``
+    (or slc ``Y = sC/(1+s²LC)``, whose dual has the same structure) turns
+    the arm into a 4th-order reactance
+
+        K·s·(s² + w0²) / [(s² + p1²)(s² + p2²)]
+
+    whose pole pair is the two band images w± of the prototype's
+    transmission zero w_z (with the tuning L·C = 1/w_z²:  p1·p2 = w0²,
+    the images are geometrically symmetric about the band center; and
+    (p1²−w0²)(p2²−w0²) = −w0²·bw²/(LC) for bandpass, −w0²·LC·bw² for
+    bandstop — strictly negative either way, so the poles interlace w0
+    and the Foster coefficients below are guaranteed positive).
+
+    Bandpass quartic (x = s²):  LC·x² + (2LC·w0² + B²)·x + LC·w0⁴ = 0.
+    Bandstop quartic:           x² + (2w0² + LC·B²)·x + w0⁴ = 0.
+    """
+    lc = L * C
+    if lc <= 0.0:
+        raise ValueError("resonator arm needs positive L and C")
+    if response == "bandpass":
+        b = 2.0 * lc * w0sq + bw * bw
+        root = bw * math.sqrt(bw * bw + 4.0 * lc * w0sq)
+        p1sq = (b + root) / (2.0 * lc)
+        p2sq = (b - root) / (2.0 * lc)
+    elif response == "bandstop":
+        b = 2.0 * w0sq + lc * bw * bw
+        root = bw * math.sqrt(lc) * math.sqrt(lc * bw * bw + 4.0 * w0sq)
+        p1sq = (b + root) / 2.0
+        p2sq = (b - root) / 2.0
+    else:
+        raise ValueError(f"response must be bandpass/bandstop, got "
+                         f"{response!r}")
+    if p2sq <= 0.0 or p1sq <= p2sq:
+        raise ValueError("band-transformed resonator poles are not real "
+                         "and distinct — refusing")
+    return p1sq, p2sq
+
+
+def _foster_pair(K: float, p1sq: float, p2sq: float,
+                 w0sq: float) -> tuple[float, float]:
+    """Foster-I coefficients (A, B) of  K·s·(s²+w0²)/[(s²+p1²)(s²+p2²)]
+    = A·s/(s²+p1²) + B·s/(s²+p2²).  Both positive by the interlacing
+    p2² < w0² < p1² (proved in :func:`_resonator_poles`)."""
+    d = p1sq - p2sq
+    A = K * (p1sq - w0sq) / d
+    B = K * (w0sq - p2sq) / d
+    if A <= 0.0 or B <= 0.0:
+        raise ValueError("Foster coefficients are not positive — the "
+                         "transformed arm is not realizable as a positive "
+                         "LC ladder section")
+    return A, B
 
 
 def band_map_omega(f_hz, f1: float, f2: float, response: str) -> np.ndarray:
@@ -117,20 +185,43 @@ def band_transform(proto: LCLadder, f1: float, f2: float,
                    response: str) -> LCLadder:
     """Map a lowpass prototype *proto* onto the band [f1, f2] (Hz).
 
-    *proto* must be a lowpass ladder of plain series-L / shunt-C elements
-    (the g-value ladders of :mod:`filterlab.lc` / :mod:`filterlab.lc_chebyshev`
-    qualify; an elliptic prototype will too once its extraction exists).
-    Terminations pass through unchanged.  Returns a new band ladder with
-    realized order 2·N_proto and ``band = (f1, f2)``.
+    *proto* must be a lowpass ladder at (R0, wc = 1 rad/s) whose arms are
+    series L / shunt C (the g-value ladders of :mod:`filterlab.lc` /
+    :mod:`filterlab.lc_chebyshev`) **or** resonant arms — a series
+    parallel-LC tank (``LpCp_series``) or a shunt series-LC branch
+    (``LsCs_shunt``), as the elliptic / Chebyshev-II odd-n π/T ladders of
+    :mod:`filterlab.lc_elliptic` carry.  Terminations pass through
+    unchanged.  Returns a new band ladder with realized order 2·N_proto
+    and ``band = (f1, f2)``.
+
+    Element-wise (B = w2−w1, w0² = w1·w2), each arm's immittance is the
+    prototype's evaluated at the band mapping:
+
+    * plain arms (resonating at w0): series L → series L'-C'; shunt C →
+      parallel L'-C'; (BS: series L → tank; shunt C → series-LC branch);
+    * **resonant arms** (Foster-I of the transformed 4th-order
+      reactance): a prototype tank/slc tuned to w_z becomes **two** band
+      resonators in series (tank) or in parallel (slc), resonating at the
+      two band images w± of w_z — p1·p2 = w0², interlacing w0 (see
+      :func:`_resonator_poles`).  A resonant-arm prototype (elliptic /
+      Chebyshev-II odd n, k resonator arms) therefore yields a band ladder
+      with 2·(n−k) + 4·k = 2n + 2k elements but a realized (pole) order of
+      2·proto.order = 2n — the mapping is 2-to-1 on poles, and the extra
+      tank reactances cancel pairwise (verified through the engine in the
+      test-suite: the band ladder reproduces the prototype response at
+      Omega(w) exactly).  Plain g-value prototypes keep the classic
+      bookkeeping: n arms → 2n elements → order 2n.
     """
     if proto.response != "lowpass":
         raise ValueError(
             f"band transform needs a lowpass prototype, got {proto.response!r}")
     for el in proto.elements:
-        if el.kind not in ("L_series", "C_shunt"):
+        if el.kind not in ("L_series", "C_shunt", "LpCp_series",
+                           "LsCs_shunt"):
             raise ValueError(
-                f"band transform expects plain L_series/C_shunt prototype "
-                f"elements, got {el.kind!r}")
+                f"band transform expects prototype arms L_series/C_shunt "
+                f"(plain) or LpCp_series/LsCs_shunt (resonant), got "
+                f"{el.kind!r}")
     if response not in ("bandpass", "bandstop"):
         raise ValueError(f"response must be bandpass/bandstop, got {response!r}")
     _validate_band(f1, f2)
@@ -142,7 +233,32 @@ def band_transform(proto: LCLadder, f1: float, f2: float,
     els: list[LCElement] = []
     for el in proto.elements:
         v = el.value  # prototype value at R0, wc = 1 rad/s
-        if response == "bandpass":
+        if el.kind == "LpCp_series" or el.kind == "LsCs_shunt":
+            # resonant arm: Foster-I into two band resonators at the images
+            # w± of the prototype zero.  K differs by arm kind and
+            # response; the impedance form (tank, series arm) maps each
+            # Foster term to a parallel LC (C = 1/A, L = A/p²); the
+            # admittance form (slc, shunt arm) to a series LC branch
+            # (L = 1/A, C = A/p²).
+            L, C = el.value, el.value2
+            p1sq, p2sq = _resonator_poles(L, C, w0sq, bw, response)
+            # K of  K·s·(s²+w0²)/[(s²+p1²)(s²+p2²)]  — the impedance
+            # (tank) / admittance (slc) duals:  Z: B/C (BP), L·B (BS);
+            # Y: B/L (BP), C·B (BS).  Derived by substituting the band
+            # mapping Ω(s) = (s²+w0²)/(B·s) [BP] / B·s/(s²+w0²) [BS]
+            # into the prototype arm immittance and clearing denominators.
+            if el.kind == "LpCp_series":
+                K = bw / C if response == "bandpass" else L * bw
+            else:
+                K = bw / L if response == "bandpass" else C * bw
+            A, B = _foster_pair(K, p1sq, p2sq, w0sq)
+            if el.kind == "LpCp_series":
+                els.append(LCElement("LpCp_series", A / p1sq, 0.0, 1.0 / A))
+                els.append(LCElement("LpCp_series", B / p2sq, 0.0, 1.0 / B))
+            else:
+                els.append(LCElement("LsCs_shunt", 1.0 / A, 0.0, A / p1sq))
+                els.append(LCElement("LsCs_shunt", 1.0 / B, 0.0, B / p2sq))
+        elif response == "bandpass":
             if el.kind == "L_series":
                 # series L -> series L'-C' branch (resonates at w0)
                 els.append(LCElement("L_series", v / bw))
@@ -163,8 +279,17 @@ def band_transform(proto: LCLadder, f1: float, f2: float,
                 els.append(LCElement("LsCs_shunt", 1.0 / (v * bw),
                                      value2=v * bw / w0sq))
     f0 = math.sqrt(f1 * f2)
+    # Realized order = realized pole count = 2·N_proto: the band mapping is
+    # 2-to-1 (each prototype pole s_p spawns the two roots of
+    # s² − B·s_p·s + w0² = 0), so every prototype pole doubles.  For plain
+    # g-value prototypes proto.order == len(proto.elements) (the historic
+    # 2·len formula); for resonant-arm prototypes (elliptic/Cheb2 odd n,
+    # k resonator arms) the ladder carries more elements than poles — the
+    # band ladder has 2·(n−k) + 4·k = 2n + 2k elements against 2n poles,
+    # the tank reactances cancelling pairwise.  proto.order is the spec
+    # (pole) order in both cases, which is what LCLadder.order documents.
     return LCLadder(els, proto.r_source, proto.r_load, f0,
-                    2 * len(proto.elements), response, band=(f1, f2))
+                    2 * proto.order, response, band=(f1, f2))
 
 
 def _prototype_lowpass(n: int, r0: float, approx: str,
@@ -215,6 +340,77 @@ def chebyshev_bandstop(n: int, r0: float, rp_db: float,
     """Chebyshev Type-I bandstop LC ladder (prototype order *n*, realized 2n)."""
     proto = _prototype_lowpass(n, r0, "chebyshev1", rp_db)
     return band_transform(proto, f1, f2, "bandstop")
+
+
+def stopband_band_ladder(n: int, approx: str, r0: float, f1: float,
+                         f2: float, response: str = "bandpass",
+                         rp_db: float = 0.5, rs_db: float = 40.0,
+                         topology: str = "pi", tol_db: float = 1e-8
+                         ) -> LCLadder:
+    """Elliptic / Chebyshev-II band ladder — the band form of roadmap #9.
+
+    The LP→BP/BS transform (:func:`band_transform`) applied to the
+    engine-verified odd-n stopband-zero π/T prototype of
+    :func:`filterlab.lc_elliptic.stopband_lc_ladder` (normalized cutoff,
+    impedance *r0*).  *approx*: "elliptic" / "chebyshev2"; *response*:
+    "bandpass" / "bandstop"; *topology*: "pi" / "t" (the Commercial Filter CAD
+    "Classic LC Tank" form and its impedance dual).
+
+    The band response is *defined* by the composition
+    G_T,band(w) = G_T,prototype(Omega(w)), and the result is verified
+    exactly that way: a dense grid (band + both stopbands) must reproduce
+    the prototype's re-analyzed response at the mapped frequency to
+    within *tol_db* (dB).  The transmission zeros ride along as deep dips
+    at the band images w± of the prototype zeros w_z — the Foster
+    resonators ring there exactly (p1·p2 = w0², geometric symmetry).
+    A mismatch raises :class:`BandTransformError`; a prototype the
+    elliptic module refuses (even n, order ≥ 7, order 1, ...) raises
+    :class:`filterlab.lc_elliptic.StopbandLCError` unchanged.
+
+    Realized order = 2·n (pole count: the mapping is 2-to-1).  Elements:
+    bandpass returns 2·n (every prototype arm becomes an L-C pair);
+    bandstop returns n + k composite arms (plain arms as single
+    composites, each resonator arm as a pair) — 2·(n + k) reactive
+    elements in both cases, k = number of resonator arms.
+    """
+    from .lc_elliptic import stopband_lc_ladder
+    if response not in ("bandpass", "bandstop"):
+        raise ValueError(f"response must be bandpass/bandstop, got "
+                         f"{response!r}")
+    # normalized prototype: wc = 2π·fc = 1 rad/s  ⇒  fc = 1/(2π) Hz
+    proto = stopband_lc_ladder(n, approx, "lowpass", r0, 1.0 / _W2PI,
+                               rp_db, rs_db, topology=topology)
+    band = band_transform(proto, f1, f2, response)
+
+    # composition verification: G_T,band(f) == G_T,proto(Omega(f))
+    f_arr = np.geomspace(f1 / 100.0, f2 * 100.0, 20001)
+    omega = band_map_omega(f_arr, f1, f2, response)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        _, s21p = ladder_s_params(proto, omega / _W2PI)
+        _, s21b = ladder_s_params(band, f_arr)
+    got = 10.0 * np.log10(np.abs(s21b) ** 2)
+    want = 10.0 * np.log10(np.abs(s21p) ** 2)
+    # exact singularities (bandstop center pole; any grid point landing on
+    # a transmission zero) are singular on both sides by construction —
+    # masked, with the neighbors carrying the check (verify_band's rule).
+    mask = ~np.isfinite(got) & ~np.isfinite(want)
+    if response == "bandstop":
+        f0 = math.sqrt(f1 * f2)
+        mask |= np.abs(f_arr - f0) <= 1e-11 * f0
+    diff = np.abs(got - want)
+    diff[mask] = 0.0
+    if not np.all(np.isfinite(diff)):
+        raise BandTransformError(
+            f"{approx} order-{n} {response} band ladder: composition "
+            f"verification hit a non-finite deviation outside the masked "
+            f"singularities — refusing to ship")
+    err = float(np.max(diff))
+    if err >= tol_db:
+        raise BandTransformError(
+            f"{approx} order-{n} {response} band ladder fails composition "
+            f"verification: max |G_T,band − G_T,proto(Omega)| = {err:.3e} "
+            f"dB ≥ {tol_db:.1e} dB")
+    return band
 
 
 # ---------------------------------------------------------------------------

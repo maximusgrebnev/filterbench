@@ -32,8 +32,8 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.lc import (LCElement, LCLadder, ladder_gt_db, lc_highpass,
-                          lc_lowpass, with_coil_q)
+from filterlab.lc import (LCElement, LCLadder, ladder_gt_db, ladder_s_params,
+                          lc_highpass, lc_lowpass, with_coil_q)
 from filterlab.lc_band import (
     BandTransformError,
     band_map_omega,
@@ -271,6 +271,223 @@ def test_bandpass_structure_is_branch_resonator_alternation():
 
 
 # ---------------------------------------------------------------------------
+# 4b. resonant-arm prototypes — elliptic / Chebyshev-II band forms (#9)
+# ---------------------------------------------------------------------------
+#
+# The odd-n stopband-zero π/T ladders of filterlab.lc_elliptic carry
+# resonator arms (tuned tank / tuned slc).  band_transform maps each such
+# arm to a Foster-I pair of band resonators ringing at the two band
+# images w± of the prototype zero w_z; stopband_band_ladder is the public
+# entry point and verifies the composition G_T,band(w) =
+# G_T,proto(Omega(w)) through the engine before shipping.  These tests
+# pin the structure, the image locations, the edge values and the
+# refusals — independently of the module's own gate.
+
+BF1, BF2 = 900.0, 1100.0          # band for the elliptic/Cheb2 forms
+BAND_PROTOS = [                    # (n, approx, topology)
+    (3, "elliptic", "pi"),
+    (3, "elliptic", "t"),
+    (3, "chebyshev2", "pi"),
+    (5, "elliptic", "pi"),
+    (5, "chebyshev2", "pi"),
+]
+_BAND_W2PI = 2.0 * math.pi
+
+
+def _band_images(wz: float, f1: float, f2: float,
+                 response: str) -> tuple[float, float]:
+    """Band images (rad/s) of a prototype zero at Omega = ±wz, from the
+    mapping solved for w — independent of the module's pole solver:
+
+    bandpass:  (w² − w0²)/(B·w) = ±wz  ⇒  w² ∓ B·wz·w − w0² = 0
+    bandstop:  B·w/(w0² − w²) = ±wz  ⇒  w² ± (B/wz)·w − w0² = 0
+    """
+    w1, w2 = _BAND_W2PI * f1, _BAND_W2PI * f2
+    w0sq, bw = w1 * w2, w2 - w1
+    if response == "bandpass":
+        root = math.sqrt(bw * bw * wz * wz + 4.0 * w0sq)
+        return ((bw * wz + root) / 2.0, (-bw * wz + root) / 2.0)
+    root = math.sqrt(bw * bw / (wz * wz) + 4.0 * w0sq)
+    return ((-bw / wz + root) / 2.0, (bw / wz + root) / 2.0)
+
+
+def _normalized_proto(n: int, approx: str, topology: str) -> LCLadder:
+    from filterlab.lc_elliptic import stopband_lc_ladder
+    return stopband_lc_ladder(n, approx, "lowpass", 1.0,
+                              1.0 / _BAND_W2PI, 0.5, 40.0,
+                              topology=topology)
+
+
+@pytest.mark.parametrize("resp", ["bandpass", "bandstop"])
+@pytest.mark.parametrize("n, approx, topo", BAND_PROTOS)
+def test_stopband_band_ladder_composes_and_is_lossless(n, approx, topo,
+                                                       resp):
+    """The public synthesis passes its own composition gate, and an
+    independent re-analysis confirms: unitarity (lossless), terminations
+    carried through, every element positive (passive)."""
+    from filterlab.lc_band import stopband_band_ladder
+    lad = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
+                               topology=topo)
+    assert lad.order == 2 * n
+    assert lad.band == (BF1, BF2)
+    assert lad.cutoff_hz == pytest.approx(math.sqrt(BF1 * BF2), rel=1e-15)
+    assert lad.r_source == R0 and lad.r_load == R0
+    for el in lad.elements:
+        assert el.value > 0.0
+        if el.kind in ("LpCp_series", "LsCs_shunt"):
+            assert el.value2 > 0.0
+    fs = np.geomspace(BF1 / 50.0, BF2 * 50.0, 20001)
+    s11, s21 = ladder_s_params(lad, fs)
+    u = np.isfinite(s11) & np.isfinite(s21)
+    assert u.sum() > 19000                      # not hiding behind masks
+    dev = np.abs(np.abs(s11[u]) ** 2 + np.abs(s21[u]) ** 2 - 1.0)
+    assert np.max(dev) < 1e-12
+
+
+@pytest.mark.parametrize("resp", ["bandpass", "bandstop"])
+@pytest.mark.parametrize("n, approx, topo", BAND_PROTOS)
+def test_stopband_band_structure(n, approx, topo, resp):
+    """Element census: k resonator arms → 2·k composite resonators;
+    plain arms → L-C pairs (BP) / single composites (BS).  π keeps tank
+    composites, T keeps slc composites; order doubles."""
+    from filterlab.lc_band import stopband_band_ladder
+    proto = _normalized_proto(n, approx, topo)
+    k = sum(1 for e in proto.elements
+            if e.kind in ("LpCp_series", "LsCs_shunt"))
+    assert k == (n - 1) // 2
+    comp_kind = ("LpCp_series" if topo == "pi" else "LsCs_shunt")
+    lad = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
+                               topology=topo)
+    kinds = [el.kind for el in lad.elements]
+    assert kinds.count(comp_kind) == 2 * k      # Foster pair per resonator
+    # exact alternation (π = shunt-first, T = series-first):
+    #   BP:  (plain L-C pair)(resonator pair)... ending in a plain pair
+    #   BS:  π: S (TT S)ᵏ      T: (T SS)ᵏ T
+    plain_pi = ["L_shunt", "C_shunt"] if resp == "bandpass" \
+        else ["LsCs_shunt"]
+    plain_t = ["L_series", "C_series"] if resp == "bandpass" \
+        else ["LpCp_series"]
+    plain = plain_pi if topo == "pi" else plain_t
+    res_pair = [comp_kind, comp_kind]
+    if resp == "bandpass":
+        assert kinds == (plain + res_pair) * k + plain
+    else:
+        if topo == "pi":
+            assert kinds == plain + (res_pair + plain) * k
+        else:
+            assert kinds == (plain + res_pair) * k + plain
+    assert lad.order == 2 * n
+    # every composite rings at a positive frequency
+    for el in lad.elements:
+        if el.kind in ("LpCp_series", "LsCs_shunt"):
+            assert el.value * el.value2 > 0.0
+
+
+@pytest.mark.parametrize("resp", ["bandpass", "bandstop"])
+@pytest.mark.parametrize("n, approx, topo", BAND_PROTOS)
+def test_band_images_are_the_transmission_zeros(n, approx, topo, resp):
+    """Three independent legs: (i) the prototype dips deeply at ±w_z;
+    (ii) the band ladder dips deeply at the mapping's images w±;
+    (iii) the composite resonators ring at exactly those images."""
+    from filterlab.lc_elliptic import stopband_target
+    from filterlab.lc_band import stopband_band_ladder
+    proto = _normalized_proto(n, approx, topo)
+    tgt = stopband_target(n, approx, 0.5, 40.0)
+    band = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
+                                topology=topo)
+    res = sorted(1.0 / math.sqrt(el.value * el.value2)
+                 for el in band.elements
+                 if el.kind in ("LpCp_series", "LsCs_shunt"))
+    # bandstop's *plain*-arm composites ring at w0 by design (the module's
+    # "every resonator resonates at f0" theorem for plain arms); the
+    # resonator-arm images never land on w0 (strict interlacing p2 < w0 <
+    # p1), so the w0 population is excluded from the image comparison.
+    w0 = _BAND_W2PI * math.sqrt(BF1 * BF2)
+    res_images = [r for r in res if abs(r / w0 - 1.0) > 1e-6]
+    images = []
+    # dip threshold: −80 dB.  The window minimum is floored by the zero's
+    # quadratic rise away from the singularity (residue-dependent — the
+    # exact image point is the engine's structural nan), measured worst
+    # case 2.5e-10; a ladder *without* the resonator at the predicted
+    # image shows the local stopband floor (≥1e-5) across the window, so
+    # 1e-8 separates the two by ~40× / ~1000×.  The sharp assertion is
+    # (iii) below.
+    for wz in tgt.wz:
+        wa, wb = _band_images(float(wz), BF1, BF2, resp)
+        assert wa > 0.0 and wb > 0.0
+        # (i) prototype dip at the zero itself
+        win = np.linspace(wz * 0.995, wz * 1.005, 2001) / _BAND_W2PI
+        _, s21 = ladder_s_params(proto, win)
+        assert np.nanmin(np.abs(s21) ** 2) < 1e-8
+        # (ii) band dip at the image
+        fwin = np.linspace(wa * 0.995, wa * 1.005, 2001) / _BAND_W2PI
+        _, s21 = ladder_s_params(band, fwin)
+        assert np.nanmin(np.abs(s21) ** 2) < 1e-8
+        fwin = np.linspace(wb * 0.995, wb * 1.005, 2001) / _BAND_W2PI
+        _, s21 = ladder_s_params(band, fwin)
+        assert np.nanmin(np.abs(s21) ** 2) < 1e-8
+        images += [wa, wb]
+    # (iii) resonator frequencies == image set (geometric symmetry:
+    # the two images of one zero multiply to w0²)
+    np.testing.assert_allclose(res_images, sorted(images), rtol=1e-9)
+    for wz in tgt.wz:
+        wa, wb = _band_images(float(wz), BF1, BF2, resp)
+        assert wa * wb == pytest.approx(w0 * w0, rel=1e-12)
+
+
+@pytest.mark.parametrize("resp", ["bandpass", "bandstop"])
+@pytest.mark.parametrize("n, approx, topo", BAND_PROTOS)
+def test_band_edges_are_the_first_minus_points(n, approx, topo, resp):
+    """f1/f2 land on the prototype's Omega = ±1 — the first −Rp (elliptic)
+    / −Rs (Chebyshev-II) points, the same edge convention as the LP forms:
+    G_T(edge) = 10^(−Rp/10) / 10^(−Rs/10).  Tolerance is in dB and sits
+    above the n=5 solver's engine floor (~8e-8 dB measured on the
+    Chebyshev-II targets) — still five-decimal-exact in dB."""
+    from filterlab.lc_band import stopband_band_ladder
+    lad = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
+                               topology=topo)
+    edge_db = -0.5 if approx == "elliptic" else -40.0
+    for f in (BF1, BF2):
+        _, s21 = ladder_s_params(lad, np.array([f]))
+        g_db = 10.0 * math.log10(abs(s21[0]) ** 2)
+        assert g_db == pytest.approx(edge_db, abs=1e-5)
+
+
+def test_stopband_band_refusals():
+    """Even n / order 1 / order ≥ 7 refuse through the elliptic module's
+    honest structural / budget text; bad response and reversed edges are
+    ValueError."""
+    from filterlab.lc_band import stopband_band_ladder
+    from filterlab.lc_elliptic import StopbandLCError
+    with pytest.raises(StopbandLCError, match="even"):
+        stopband_band_ladder(4, "elliptic", R0, BF1, BF2)
+    with pytest.raises(StopbandLCError):
+        stopband_band_ladder(1, "elliptic", R0, BF1, BF2)
+    with pytest.raises(StopbandLCError, match="7"):
+        stopband_band_ladder(7, "elliptic", R0, BF1, BF2)
+    with pytest.raises(ValueError, match="bandpass/bandstop"):
+        stopband_band_ladder(3, "elliptic", R0, BF1, BF2, "lowpass")
+    with pytest.raises(ValueError, match="f1 < f2"):
+        stopband_band_ladder(3, "elliptic", R0, BF2, BF1)
+
+
+@pytest.mark.parametrize("resp", ["bandpass", "bandstop"])
+def test_stopband_band_dc_and_infinity_behavior(resp):
+    """Bandstop passes DC and f→∞ (0 dB at both); bandpass blocks both
+    (deep rejection outside the band)."""
+    from filterlab.lc_band import stopband_band_ladder
+    lad = stopband_band_ladder(3, "elliptic", R0, BF1, BF2, resp)
+    if resp == "bandstop":
+        for f in (BF1 / 1000.0, BF2 * 1000.0):
+            _, s21 = ladder_s_params(lad, np.array([f]))
+            assert 10.0 * math.log10(abs(s21[0]) ** 2) > -0.01
+    else:
+        for f in (BF1 / 1000.0, BF2 * 1000.0):
+            _, s21 = ladder_s_params(lad, np.array([f]))
+            assert 10.0 * math.log10(abs(s21[0]) ** 2) < -40.0
+
+
+# ---------------------------------------------------------------------------
 # 5. mapping sanity + validation
 # ---------------------------------------------------------------------------
 
@@ -298,10 +515,12 @@ def test_input_validation():
         band_transform(hp, F1, F2, "bandpass")
     bs = butterworth_bandstop(3, R0, F1, F2)
     # (the response check fires first for a band ladder; to reach the
-    # element-kind check, hand a lowpass-labelled ladder a composite part)
-    fake = LCLadder([LCElement("LpCp_series", 1e-3, value2=1e-9)],
-                    R0, R0, 1e3, 2, "lowpass")
-    with pytest.raises(ValueError, match="plain L_series"):
+    # element-kind check, hand a lowpass-labelled ladder an unsupported
+    # part — plain BP/BS arms are L_series/C_shunt, resonant-arm
+    # prototypes (elliptic/Cheb2 odd n) add LpCp_series/LsCs_shunt, but a
+    # bare C_series/L_shunt prototype is neither and must be refused)
+    fake = LCLadder([LCElement("C_series", 1e-9)], R0, R0, 1e3, 2, "lowpass")
+    with pytest.raises(ValueError, match="band transform expects"):
         band_transform(fake, F1, F2, "bandpass")
     with pytest.raises(ValueError):
         verify_band(lc_lowpass(3, R0, 1e3), np.geomspace(10.0, 1e5, 50),
