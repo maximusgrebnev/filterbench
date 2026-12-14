@@ -81,6 +81,14 @@ def _build_parser() -> argparse.ArgumentParser:
                         "less passband intrusion)")
     d.add_argument("--lc", action="store_true",
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
+    d.add_argument("--st", default=None, choices=["load", "source"],
+                   help="singly-terminated LC ladder (Butterworth LP/HP): "
+                        "'load' = R_S 0 (ideal voltage source) + R_L = --r0; "
+                        "'source' = R_S = --r0 + open load (R_L = inf). "
+                        "Requires --lc.  S-parameters and transducer gain "
+                        "are undefined for singly-terminated ladders, so "
+                        "--lc-q / --lc-eseries / --lc-mc / --lc-s2p / "
+                        "--lc-spice are refused together with it")
     d.add_argument("--r0", type=float, default=50.0,
                    help="source/load impedance in ohms for the LC ladder (default 50)")
     d.add_argument("--lc-q", type=float, default=None,
@@ -375,10 +383,40 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
     return lad, f
 
 
+def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
+    """Print a singly-terminated Butterworth LP/HP ladder, self-verified.
+
+    The verified metric is |H| = |V_out/V_src| — S-parameters and transducer
+    gain are undefined for this termination (the CLI already refused the
+    G_T/S-based tools together with --st).
+    """
+    from .singly_terminated import STSynthesisError, st_highpass, st_lowpass
+    try:
+        if spec.ftype is FilterType.LOWPASS:
+            lad = st_lowpass(spec.order, r0, spec.cutoff_hz, side)
+        elif spec.ftype is FilterType.HIGHPASS:
+            lad = st_highpass(spec.order, r0, spec.cutoff_hz, side)
+        else:
+            print("  LC ladder: cannot get here (band specs refused --st)")
+            return
+    except STSynthesisError as e:
+        print(f"  singly-terminated synthesis: {e}")
+        return
+    print(lad.describe())
+    f = np.logspace(np.log10(spec.cutoff_hz / 100),
+                    np.log10(spec.cutoff_hz * 100), 2000)
+    err = lad.verify(f)
+    gt = lad.transfer_db(np.array([spec.cutoff_hz]))[0]
+    print(f"  verified: ABCD re-analysis matches the Butterworth |H|^2 = "
+          f"1/(1+(f/fc)^2N) target to {err:.1e} dB over four decades "
+          f"(|H(fc)| = {gt:.3f} dB)")
+
+
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               eseries: str | None = None, mc: int | None = None,
               mc_tol: float = 5.0, mc_seed: int | None = None,
-              s2p: str | None = None, spice: str | None = None) -> None:
+              s2p: str | None = None, spice: str | None = None,
+              st: str | None = None) -> None:
     """Print a passive LC ladder (Butterworth / Chebyshev I, LP/HP/BP/BS),
     self-verified by ABCD re-analysis against its defining response."""
     if spec.asymmetric:
@@ -468,6 +506,9 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                   f"{(math.sqrt(1 + eps * eps) + eps) ** 2 * r0:.6g} ohm "
                   f"(not R_S = {r0:g}); see the synthesis docstring.")
     elif spec.approx is Approximation.BUTTERWORTH:
+        if st is not None:
+            _print_st_lc(spec, r0, st)
+            return
         from .lc import lc_highpass, lc_lowpass, verify_butterworth
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
@@ -571,6 +612,27 @@ def cmd_design(args: argparse.Namespace) -> int:
             print(f"error: --notch-q must be > 0.5 (Sallen-Key limit; got "
                   f"{args.notch_q})", file=sys.stderr)
             return 2
+    if args.st is not None:
+        if not args.lc:
+            print("error: --st selects the LC ladder's terminations — use "
+                  "it together with --lc", file=sys.stderr)
+            return 2
+        blocked = [flag for flag, on in (
+            ("--lc-q", args.lc_q is not None),
+            ("--lc-eseries", args.lc_eseries is not None),
+            ("--lc-mc", args.lc_mc is not None),
+            ("--lc-s2p", args.lc_s2p is not None),
+            ("--lc-spice", args.lc_spice is not None),
+        ) if on]
+        if blocked:
+            print("error: " + ", ".join(blocked) + " analyze transducer "
+                  "gain / S-parameters, which are not defined for "
+                  "singly-terminated ladders (no matched reference "
+                  "impedance — the manual: 'S parameters are not defined "
+                  "for singly terminated filters'); the verified metric "
+                  "is |H| = |V_out/V_src|.  ST variants of those tools "
+                  "are roadmap.", file=sys.stderr)
+            return 2
     try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
@@ -598,6 +660,19 @@ def cmd_design(args: argparse.Namespace) -> int:
             spec.order = auto_order(spec)
         except (NotImplementedError, MaxOrderError, ValueError) as e:
             print(f"error: {e}", file=sys.stderr)
+            return 2
+
+    if args.st is not None:
+        if spec.is_band:
+            print("error: --st synthesizes Butterworth LP/HP ladders only — "
+                  "singly-terminated band ladders need resonant-arm "
+                  "synthesis (roadmap)", file=sys.stderr)
+            return 2
+        if spec.approx is not Approximation.BUTTERWORTH:
+            print("error: --st is Butterworth-only for now (the Cauer "
+                  "continued-fraction synthesis targets B_N(s); other "
+                  "families are roadmap — not stubbed with unverified "
+                  "formulas)", file=sys.stderr)
             return 2
 
     try:
@@ -670,7 +745,7 @@ def cmd_design(args: argparse.Namespace) -> int:
     if args.lc:
         _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries,
                   mc=args.lc_mc, mc_tol=args.lc_mc_tol, mc_seed=args.lc_seed,
-                  s2p=args.lc_s2p, spice=args.lc_spice)
+                  s2p=args.lc_s2p, spice=args.lc_spice, st=args.st)
 
     if args.csv:
         resp.to_csv(args.csv)

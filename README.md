@@ -30,6 +30,7 @@ export component values.
 uv sync --group gui              # create env + install deps (GUI extra)
 uv run filterlab design --approx elliptic --type lowpass --order 6 --cutoff 1000 --components
 uv run filterlab design --approx butterworth --type lowpass --order 5 --cutoff 1e6 --lc --r0 50
+uv run filterlab design --approx butterworth --type lowpass --order 3 --cutoff 1000 --lc --st load --r0 50
 uv run filterlab iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000
 uv run filterlab fir --taps 65 --cutoff 2000 --fs 48000 --window hamming
 uv run filterlab gui             # desktop app
