@@ -265,6 +265,20 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
         print(f"wrote {p} (SPICE netlist with .ac sweep)")
 
 
+def _refuse_stopband_lc(spec: FilterSpec) -> None:
+    """Print the theorem-backed refusal for a transmission-zero LC ladder
+    (elliptic / Chebyshev-II): no pure L/C chain can realize finite stopband
+    zeros — they need resonant (tank) arms.  See :mod:`filterlab.lc_elliptic`."""
+    from .lc_elliptic import elliptic_lc_refusal
+    if spec.approx is Approximation.CHEBYSHEV2:
+        fam = "Chebyshev II"
+    elif spec.approx is Approximation.ELLIPTIC:
+        fam = "Elliptic"
+    else:
+        fam = spec.approx.value
+    print(elliptic_lc_refusal(spec.order, spec.ftype.value, approx=fam))
+
+
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               eseries: str | None = None, mc: int | None = None,
               mc_tol: float = 5.0, mc_seed: int | None = None,
@@ -313,11 +327,15 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                       "ladders, or --components for cascaded active stages "
                       "(both families are all-pole and stage-synthesizable).")
             else:
-                print("  LC ladder: only Butterworth and Chebyshev Type-I "
-                      "g-values are implemented and verified.  Chebyshev "
-                      "Type-II/elliptic LC ladders need transmission-zero "
-                      "extraction (roadmap) — not stubbed with unverified "
-                      "formulas.")
+                if spec.approx in (Approximation.CHEBYSHEV2,
+                                   Approximation.ELLIPTIC):
+                    _refuse_stopband_lc(spec)
+                else:
+                    print("  LC ladder: Bessel g-value synthesis is "
+                          "unimplemented (all-pole, hence chain-realizable in "
+                          "principle — roadmap); not stubbed with unverified "
+                          "formulas.  Use Butterworth / Chebyshev-I, or design "
+                          "digitally.")
             return
     elif spec.approx is Approximation.CHEBYSHEV1:
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
@@ -373,10 +391,14 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                   "ladders, or --components for cascaded active stages "
                   "(both families are all-pole and stage-synthesizable).")
         else:
-            print("  LC ladder: only Butterworth and Chebyshev Type-I g-values "
-                  "are implemented and verified.  Chebyshev Type-II/elliptic LC "
-                  "ladders need transmission-zero extraction (roadmap) — not "
-                  "stubbed with unverified formulas.")
+            if spec.approx in (Approximation.CHEBYSHEV2,
+                               Approximation.ELLIPTIC):
+                _refuse_stopband_lc(spec)
+            else:
+                print("  LC ladder: Bessel g-value synthesis is unimplemented "
+                      "(all-pole, hence chain-realizable in principle — "
+                      "roadmap); not stubbed with unverified formulas.  Use "
+                      "Butterworth / Chebyshev-I, or design digitally.")
         return
 
     if q is not None:
