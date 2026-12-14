@@ -487,6 +487,27 @@ def test_stopband_band_dc_and_infinity_behavior(resp):
             assert 10.0 * math.log10(abs(s21[0]) ** 2) < -40.0
 
 
+@pytest.mark.parametrize("resp", ["bandpass", "bandstop"])
+@pytest.mark.parametrize("approx", ["elliptic", "chebyshev2"])
+def test_verify_stopband_band_spec_and_tamper(resp, approx):
+    """The public spec check (target formula composed with the mapping)
+    passes on the synthesized ladder and fails loudly on a tampered one —
+    the CLI's 'verified:' line is a real measurement, not a label."""
+    from filterlab.lc_band import (BandTransformError, stopband_band_ladder,
+                                   verify_stopband_band)
+    lad = stopband_band_ladder(3, approx, R0, BF1, BF2, resp)
+    f = np.geomspace(BF1 / 100.0, BF2 * 100.0, 3000)
+    err = verify_stopband_band(lad, f, approx, 0.5, 40.0)
+    assert err < 1e-5
+    els = list(lad.elements)
+    e = els[0]
+    els[0] = LCElement(e.kind, e.value * 1.01, value2=e.value2)
+    tampered = LCLadder(els, lad.r_source, lad.r_load, lad.cutoff_hz,
+                        lad.order, lad.response, band=lad.band)
+    with pytest.raises(BandTransformError):
+        verify_stopband_band(tampered, f, approx, 0.5, 40.0)
+
+
 # ---------------------------------------------------------------------------
 # 5. mapping sanity + validation
 # ---------------------------------------------------------------------------

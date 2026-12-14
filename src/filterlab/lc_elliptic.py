@@ -185,11 +185,12 @@ class StopbandLCError(ValueError):
     """A stopband-zero LC ladder cannot be synthesized for this request.
 
     Raised for even orders (structural impossibility — see the module
-    theorem), for band responses (LP→BP transformation of the π/T ladder is
-    roadmap), for order 1 (degenerate), for order ≥ 7 (the deterministic
+    theorem), for order 1 (degenerate), for order ≥ 7 (the deterministic
     solver does not converge within its start budget — an open question,
-    not a proof), and when the order-5 solver's budget is exhausted for a
-    particular spec.
+    not a proof), when the order-5 solver's budget is exhausted for a
+    particular spec, and for band responses asked of *this* lowpass/
+    highpass API (band forms ship in :mod:`filterlab.lc_band` —
+    :func:`filterlab.lc_band.stopband_band_ladder` — for odd n ≤ 5).
     """
 
 
@@ -897,14 +898,14 @@ def _refusal_text(n: int, response: str, approx: str, rp_db: float,
                 "digitally (fully supported).")
     if response in ("bandpass", "bandstop"):
         return (
-            f"{approx} order-{n} {response}: band forms need the LP→BP "
-            "transformation of the verified odd-n π/T ladder (each element "
-            "becomes a resonator; the order doubles: the 4-element order-3 "
-            "π maps to an 8-element band ladder).  That transformation is "
-            "roadmap — not stubbed with unverified formulas.  Use the "
-            "order-3 / order-5 lowpass/highpass --lc (exact, "
-            "engine-verified), or design the band filter digitally "
-            "(fully supported).")
+            f"{approx} order-{n} {response}: band forms are shipped for odd "
+            "n ≤ 5 — filterlab.lc_band.stopband_band_ladder applies the "
+            "LP→BP/BS transformation to the verified π/T ladder (each "
+            "resonator arm becomes a Foster pair of band resonators ringing "
+            "at the images w± of the transmission zeros; the pole order "
+            "doubles).  This function (:func:`stopband_lc_ladder`) is the "
+            "lowpass/highpass API — call stopband_band_ladder (or the CLI "
+            "with --type bandpass/bandstop --lc) for band responses.")
     if n == 5:
         return (
             f"{approx} order-{n}: shipped — the 5-arm tuned-resonator π / T "
@@ -939,8 +940,11 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
     ill-conditioned Chebyshev-II targets), ``ftype`` lowpass/highpass,
     ``approx`` elliptic / Chebyshev-II, ``topology`` "pi" (default — the
     Commercial Filter CAD "Classic LC Tank" form) or "t" (its impedance dual).
-    Everything else raises :class:`StopbandLCError` with the structural /
-    roadmap reason (even n, band responses, order 1, order ≥ 7).
+    Band responses are *not* this API's: odd-n ≤ 5 band ladders ship
+    through :func:`filterlab.lc_band.stopband_band_ladder` (the LP→BP/BS
+    transform of exactly this ladder).  Everything else raises
+    :class:`StopbandLCError` with the structural / budget reason (even n,
+    order 1, order ≥ 7, band requests).
 
     The returned ladder passes this module's own engine gate
     (:func:`verify_stopband_lc`, dense grid, < 1e-6 relative) before it is
@@ -1099,14 +1103,17 @@ def elliptic_lc_refusal(n: int, response: str,
                         approx: str = "Elliptic", rp_db: float = 0.5,
                         rs_db: float = 40.0) -> str:
     """The honest refusal message for a stopband-zero LC ladder request that
-    :func:`stopband_lc_ladder` cannot synthesize (even orders, band
-    responses, order 1, order ≥ 7).
+    :func:`stopband_lc_ladder` cannot synthesize (even orders, order 1,
+    order ≥ 7 — and band responses, which point at the shipped
+    :func:`filterlab.lc_band.stopband_band_ladder`).
 
     *response* is the FilterType value (``"lowpass"`` / ``"highpass"`` /
     ``"bandpass"`` / ``"bandstop"``); the reason text adapts to it.  Odd-n
     lowpass/highpass orders 3 and 5 are *not* refused — order 3 by exact
     closed form, order 5 by the deterministic numeric solver (see
-    :func:`stopband_lc_ladder`).  The text is shared with the exception
+    :func:`stopband_lc_ladder`); odd-n band orders 3 and 5 ship through
+    :mod:`filterlab.lc_band` (the refusal text for a band request names
+    that entry point).  The text is shared with the exception
     (:func:`_refusal_text`), so message and behavior cannot diverge.
     """
     n = int(n)

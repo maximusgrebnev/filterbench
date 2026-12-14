@@ -325,22 +325,6 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
         print(f"wrote {p} (SPICE netlist with .ac sweep)")
 
 
-def _refuse_stopband_lc(spec: FilterSpec) -> None:
-    """Print the honest refusal for a *band* elliptic / Chebyshev-II LC
-    request: the band forms need the LP→BP transformation of the verified
-    odd-n π/T ladder (roadmap), and even orders are structurally impossible
-    at any response.  See :mod:`filterlab.lc_elliptic`."""
-    from .lc_elliptic import elliptic_lc_refusal
-    if spec.approx is Approximation.CHEBYSHEV2:
-        fam = "Chebyshev II"
-    elif spec.approx is Approximation.ELLIPTIC:
-        fam = "Elliptic"
-    else:
-        fam = spec.approx.value
-    print(elliptic_lc_refusal(spec.order, spec.ftype.value, approx=fam,
-                              rp_db=spec.rp_db, rs_db=spec.rs_db))
-
-
 def _stopband_lc(spec: FilterSpec, r0: float):
     """Synthesize and print the odd-n (order 3 / 5) stopband-zero LC ladder
     (elliptic / Chebyshev-II — the Commercial Filter CAD "Classic LC Tank" form),
@@ -375,6 +359,51 @@ def _stopband_lc(spec: FilterSpec, r0: float):
     print(f"  note: tuned tank arms resonate at the transmission zeros "
           f"({zs} Hz) — \"Classic LC Tank\" topology (π gate); the T dual "
           "is available from the library API (topology='t').")
+    return lad, f
+
+
+def _stopband_band_lc(spec: FilterSpec, r0: float):
+    """Synthesize and print the odd-n (order 3 / 5) elliptic / Chebyshev-II
+    **band** ladder — the LP→BP/BS transform of the stopband-zero π/T
+    ladder — self-verified by ABCD re-analysis against the defining band
+    spec; or print the honest refusal.
+
+    Returns ``(ladder, freqs)`` on success so the caller can fall through to
+    the finite-Q / E-series / MC / export block, ``None`` on refusal.
+    """
+    from .lc_band import stopband_band_ladder, verify_stopband_band
+    from .lc_elliptic import StopbandLCError
+    if spec.approx is Approximation.CHEBYSHEV2:
+        approx, lib = "Chebyshev II", "chebyshev2"
+    else:
+        approx, lib = "Elliptic", "elliptic"
+    f1, f2 = spec.cutoff_hz, spec.cutoff2_hz
+    f = np.logspace(np.log10(f1 / 100), np.log10(f2 * 100), 3000)
+    try:
+        lad = stopband_band_ladder(spec.order, lib, r0, f1, f2,
+                                   spec.ftype.value, spec.rp_db, spec.rs_db)
+    except StopbandLCError as exc:
+        print(f"  LC ladder: {exc}")
+        return None
+    print(lad.describe(approx=approx))
+    err = verify_stopband_band(lad, f, lib, spec.rp_db, spec.rs_db)
+    edge_db = -spec.rp_db if spec.approx is Approximation.ELLIPTIC \
+        else -spec.rs_db
+    print(f"  verified: ABCD re-analysis matches the {approx} band spec "
+          f"|gain·N_R/D_T|²(Omega) to {err:.1e} dB (band edges f1/f2 at "
+          f"{edge_db:g} dB — the first minus points)")
+    f0 = math.sqrt(f1 * f2)
+    res_hz = sorted(1.0 / math.sqrt(el.value * el.value2) / (2.0 * math.pi)
+                    for el in lad.elements
+                    if el.kind in ("LpCp_series", "LsCs_shunt"))
+    # bandstop's plain-arm composites ring at f0 by design; the zero
+    # images never land there (strict interlacing) — list only those.
+    img_hz = [x for x in res_hz if abs(x / f0 - 1.0) > 1e-6]
+    zs = ", ".join(f"{x:.6g}" for x in img_hz)
+    print(f"  note: the Foster resonator pairs ring at the band images of "
+          f"the transmission zeros ({zs} Hz) — \"Classic LC Tank\" topology "
+          f"(π gate); the T dual is available from the library API "
+          f"(topology='t').")
     return lad, f
 
 
@@ -432,17 +461,19 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                       "formulas.  Use Butterworth / Chebyshev-I for LC "
                       "ladders, or --components for cascaded active stages "
                       "(both families are all-pole and stage-synthesizable).")
+            elif spec.approx in (Approximation.CHEBYSHEV2,
+                                 Approximation.ELLIPTIC):
+                result = _stopband_band_lc(spec, r0)
+                if result is None:
+                    return
+                lad, f = result
             else:
-                if spec.approx in (Approximation.CHEBYSHEV2,
-                                   Approximation.ELLIPTIC):
-                    _refuse_stopband_lc(spec)
-                else:
-                    print("  LC ladder: Bessel g-value synthesis is "
-                          "unimplemented (all-pole, hence chain-realizable in "
-                          "principle — roadmap); not stubbed with unverified "
-                          "formulas.  Use Butterworth / Chebyshev-I, or design "
-                          "digitally.")
-            return
+                print("  LC ladder: Bessel g-value synthesis is "
+                      "unimplemented (all-pole, hence chain-realizable in "
+                      "principle — roadmap); not stubbed with unverified "
+                      "formulas.  Use Butterworth / Chebyshev-I, or design "
+                      "digitally.")
+                return
     elif spec.approx is Approximation.CHEBYSHEV1:
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
                                    verify_chebyshev)

@@ -78,6 +78,7 @@ __all__ = [
     "chebyshev_bandstop",
     "stopband_band_ladder",
     "verify_band",
+    "verify_stopband_band",
 ]
 
 _W2PI = 2.0 * math.pi
@@ -524,4 +525,71 @@ def verify_band(ladder: LCLadder, f_hz, approx: str = "butterworth",
         raise BandTransformError(
             f"band ladder verification failed: max G_T deviation {err:.3e} "
             f"dB > {tol_db:g} dB ({ladder.response}, prototype N={n_proto})")
+    return err
+
+
+def verify_stopband_band(ladder: LCLadder, f_hz, approx: str = "elliptic",
+                         rp_db: float = 0.5, rs_db: float = 40.0,
+                         tol_db: float = 1e-5) -> float:
+    """Max |G_T(ladder) − defining band spec| (dB); raises above *tol_db*.
+
+    The spec is the odd-n stopband target |gain·N_R(Ω)/D_T(Ω)|² of
+    :func:`filterlab.lc_elliptic.stopband_target` (pure target data — no
+    ladder synthesis) evaluated at the mapped frequency Ω(f): the band
+    response *is* the prototype's at Ω, and the target *is* the prototype's
+    defining response.  The prototype order is inferred from
+    ``ladder.order // 2`` (the mapping doubles the pole count).
+
+    Masking (verify_band's rule, extended): the bandstop center pole
+    (Ω → ±inf, both sides singular), and every point where the **spec** is
+    non-finite — at an exact transmission-zero image the spec is
+    mathematically −inf while the network's float evaluation there is
+    singularity noise (the engine's structural nan, or the −3000 dB
+    clamp), so exact-zero points carry no comparison signal; the neighbors
+    do (a misplaced resonator leaves them off-spec and fails loudly), and
+    the zero *locations* are pinned exactly by the image/resonator tests
+    in the suite.  *tol_db* = 1e-5 dB sits above the order-5 solver's
+    engine floor (~2.5e-7 dB measured on the Chebyshev-II targets, whose
+    LP ladders match their targets to ~6e-8 relative).
+    """
+    if not ladder.is_band or ladder.band is None:
+        raise ValueError("verify_stopband_band needs a band ladder "
+                         "(band=(f1, f2))")
+    from .lc_elliptic import stopband_target
+    n_proto = ladder.order // 2
+    tgt = stopband_target(n_proto, approx, rp_db, rs_db)
+    f1, f2 = ladder.band
+    omega = band_map_omega(f_hz, f1, f2, ladder.response)
+    s = 1j * omega
+    f_arr = np.asarray(f_hz, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        num = np.polyval(tgt.n_r, s)
+        den = np.polyval(tgt.den, s)
+        # |gain·N_R/D_T|² in dB: the gain is *squared* inside the
+        # magnitude-squared → 20·log10(gain), not 10·log10(gain)
+        # (verify_stopband_lc compares the linear form |n_r·gain/den|²).
+        spec = (20.0 * math.log10(tgt.gain)
+                + 20.0 * np.log10(np.abs(num))
+                - 20.0 * np.log10(np.abs(den)))
+    got = ladder_gt_db(ladder, f_hz)
+    mask = ~np.isfinite(spec) | ~np.isfinite(got)
+    if ladder.response == "bandstop":
+        f0 = ladder.cutoff_hz
+        mask |= np.abs(f_arr - f0) <= 1e-11 * f0
+    diff = np.abs(got - spec)
+    diff[mask] = 0.0
+    if not np.all(np.isfinite(diff)):
+        bad = np.nonzero(~np.isfinite(diff))[0]
+        k = int(bad[0])
+        raise BandTransformError(
+            f"stopband band verification produced a non-finite deviation "
+            f"at f = {float(f_arr[k]):g} Hz (G_T = {got[k]}, "
+            f"spec = {spec[k]}) — the sweep hits a resonance the network "
+            "cannot represent")
+    err = float(np.max(diff))
+    if err > tol_db:
+        raise BandTransformError(
+            f"stopband band ladder verification failed: max G_T deviation "
+            f"{err:.3e} dB > {tol_db:g} dB ({ladder.response}, "
+            f"prototype N={n_proto})")
     return err

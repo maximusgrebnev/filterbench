@@ -410,8 +410,8 @@ def test_lp_t_denormalization():
     (6, "lowpass", "Elliptic", RP, RS, "DC"),
     (4, "lowpass", "Chebyshev II", RP, RS, "0.01"),       # HF obstruction
     (6, "bandstop", "Chebyshev II", RP, RS, "high-frequency"),
-    (3, "bandpass", "Elliptic", RP, RS, "LP→BP"),         # band roadmap
-    (3, "bandstop", "Elliptic", RP, RS, "roadmap"),
+    (3, "bandpass", "Elliptic", RP, RS, "LP→BP"),         # band → lc_band
+    (3, "bandstop", "Elliptic", RP, RS, "stopband_band_ladder"),
     (7, "lowpass", "Elliptic", RP, RS, "does not converge"),   # n≥7 budget
     (7, "highpass", "Chebyshev II", RP, RS, "roadmap"),
     (1, "lowpass", "Elliptic", RP, RS, "degenerate"),
@@ -732,15 +732,50 @@ def test_cli_even_order_lc_refusal(capsys):
     assert "not realizable" not in out       # old wording is gone
 
 
-def test_cli_bandstop_lc_refusal(capsys):
+def test_cli_bandstop_lc_synthesizes(capsys):
+    """The band forms left the roadmap: --lc on an odd-n chebyshev2
+    bandstop synthesizes the LP→BS transform of the π ladder."""
     from filterlab.cli import main
     rc = main(["design", "--approx", "chebyshev2", "--type", "bandstop",
                "--order", "3", "--cutoff", "500", "--cutoff2", "2000",
                "--rs", "40", "--lc", "--no-plot-file"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "LP→BP" in out
-    assert "roadmap" in out
+    assert "Chebyshev II bandstop LC ladder, prototype N=3" in out
+    assert "realized order 6" in out
+    assert "verified" in out
+    assert "-40 dB" in out                  # edge anchor
+    assert "Foster resonator pairs ring at the band images" in out
+    assert "roadmap" not in out
+
+
+def test_cli_bandpass_lc_order5_synthesizes(capsys):
+    """Order-5 elliptic bandpass end-to-end: the numeric-solver prototype
+    mapped to the band, verified against the band spec."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "elliptic", "--type", "bandpass",
+               "--order", "5", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--rs", "40", "--lc", "--no-plot-file"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Elliptic bandpass LC ladder, prototype N=5" in out
+    assert "realized order 10" in out
+    assert "verified" in out
+    assert "-0.5 dB" in out                 # edge anchor
+    assert "roadmap" not in out
+
+
+def test_cli_even_band_lc_refusal(capsys):
+    """Even prototype order stays structurally impossible at any response —
+    the band request refuses with the DC/HF obstruction text."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "elliptic", "--type", "bandpass",
+               "--order", "4", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--rs", "40", "--lc", "--no-plot-file"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "0.944061" in out                # the structural DC number
+    assert "LC ladder:" in out
 
 
 def test_cli_order5_lc_synthesizes(capsys):
