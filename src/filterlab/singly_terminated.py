@@ -1,4 +1,5 @@
-"""Singly-terminated Butterworth LC ladders (R_S = 0, R_S = ∞, or R_L = ∞).
+"""Singly-terminated Butterworth / Chebyshev-I LC ladders
+(R_S = 0, R_S = ∞, or R_L = ∞).
 
 Commercial Filter CAD manual, "Singly and Doubly Terminated Filters": doubly
 terminated filters have a finite nonzero termination at both ends; singly
@@ -39,6 +40,13 @@ Butterworth target is
     |H(jw)|^2 = (w/wc)^(2N) / (1 + (w/wc)^(2N))       (highpass, dual)
     |Z_t(jw)|^2 = r0^2 / (1 + (w/wc)^(2N))            (lowpass, current)
     |Z_t(jw)|^2 = r0^2 (w/wc)^(2N) / (1 + (w/wc)^(2N))  (highpass, current)
+
+and the Chebyshev-I target (eps = sqrt(10^(rp/10) − 1), T_n the Chebyshev
+polynomial) is
+
+    |H(jw)|^2  = 1 / (1 + eps^2·T_N(w/wc)^2)          (lowpass)
+    |H(jw)|^2  = 1 / (1 + eps^2·T_N(wc/w)^2)          (highpass, dual)
+    |Z_t(jw)|^2 = r0^2 · the same, per side.
 
 Derivation (Cauer method I).  With the element-chain ABCD = [[A, B], [C, D]]
 (thevenin-source form H = 1/[(A + R_S·C) + (B + R_S·D)/R_L]):
@@ -94,6 +102,37 @@ no simpler closed form; they come out of the continued fraction exactly.
 Highpass ladders are the element-wise duals of the lowpass solutions
 (series L ↔ series C = 1/(g·r0·wc), shunt C ↔ shunt L = r0/(g·wc)), whose
 transfer is the complementary Butterworth response.
+
+Chebyshev-I (odd order only — the DC theorem).  The synthesis above never
+used what B_N *is*: any characteristic polynomial P(s) with P(0) = 1 whose
+LHP spectral factor yields positive Cauer quotients works the same way —
+the requirements A + B = P (load), A + C = P (source), C + D = P (current)
+read off the identical continued fraction.  For Chebyshev-I, P is the LHP
+spectral factor of 1 + eps²·T_N(s/j)², built from the ellipse pole locus
+p_k = −sinh(β)·sin(θ_k) + j·cosh(β)·cos(θ_k), β = asinh(1/eps)/N,
+θ_k = (2k−1)π/(2N) (all N roots LHP by construction: sin θ > 0 on (0, π)).
+The parity that makes the split exact is the same — but only for ODD N:
+
+  * T_N(0) = 0 for odd N, so spec(0) = 1 and P(0) = 1 — compatible with the
+    ladder's forced DC limit.
+  * For EVEN N, T_N(0) = ±1, so the exact spec demands
+    |H(0)|² = 1/(1 + eps²) < 1 — while EVERY lossless LC ladder has
+    ABCD(0) = I (series L → 0 ohm, shunt C → open at DC), hence
+    |H(0)| = 1 and |Z_t(0)| = r0 exactly.  The even-N spec is therefore
+    unreachable in all three ST modes; the refusal names the theorem.
+    (The Cauer fraction still extracts positive g-values for even N — they
+    realize the spec shifted up by rp dB with H(0) = 1, measured to
+    2.8e-14 dB — a different filter, refused rather than silently shipped.)
+
+Precision ceiling (measured, not assumed): the monomial-basis expansion
+prod(1 − s/p_k) is the limiting step — the direct product form reproduces
+|P(jw)|² to 2.3e-13 at every order, while the expanded coefficients drift
+(closed-form re-check: 2.8e-9 dB at N=15, 6.7e-9 at N=17, 2.9e-6 at N=21,
+1.0e-4 at N=25, 9.0e-3 at N=29 for rp=0.5).  ST Chebyshev-I is therefore
+verified for odd N ≤ 17 with a ≥ 25× tolerance margin, and higher orders
+are refused with the measured numbers — root-rescaling and longdouble were
+tried and do not fix the basis representation (longdouble is also
+platform-dependent: 64-bit on the target Windows builds).
 
 Verification chain (every synthesis re-analyzes itself before returning):
   * the Cauer quotients reconstruct A + B (load) / A + C (source) = B_N;
@@ -153,11 +192,13 @@ grid-free over N = 1..13, both responses; the cross-identity against the
 load-side engine holds to 1.2e-15), verified in dB-ohm with the same
 order-aware tolerance.
 
-Scope: Butterworth only (the synthesis targets B_N(s); other families are
-roadmap — not stubbed with unverified formulas).  Finite-Q / E-series /
-Monte-Carlo analysis rides on the transducer gain, which is undefined
-here, and the CLI refuses those tools together with --st rather than
-printing meaningless numbers.
+Scope: Butterworth (all orders, all sides, all four responses) and
+Chebyshev-I (odd order ≤ 17, LP/HP, all three sides; bands are roadmap —
+the band transform of the ST Chebyshev prototype is verified at 5.7e-14 dB
+for N=3 but not yet wired).  Other families are roadmap — not stubbed with
+unverified formulas.  Finite-Q / E-series / Monte-Carlo analysis rides on
+the transducer gain, which is undefined here, and the CLI refuses those
+tools together with --st rather than printing meaningless numbers.
 """
 from __future__ import annotations
 
@@ -167,8 +208,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from .lc import LCElement, LCLadder, _si, ladder_abcd, ladder_transfer
-from .lc_band import (_butterworth_spec_db, _validate_band, band_map_omega,
-                      band_transform)
+from .lc_band import (_butterworth_spec_db, _chebyshev_spec_db,
+                      _validate_band, band_map_omega, band_transform)
 
 __all__ = [
     "STSynthesisError",
@@ -185,6 +226,8 @@ __all__ = [
 _SIDES = ("load", "source", "current")
 _SERIES_KINDS = ("L_series", "C_series")
 _SHUNT_KINDS = ("C_shunt", "L_shunt")
+_APPROX = ("butterworth", "chebyshev1")
+_ST_CHEB_MAX_ORDER = 17
 
 
 class STSynthesisError(ValueError):
@@ -285,14 +328,110 @@ def _default_tol_db(n: int) -> float:
     return 1e-9 * max(1.0, scale / 1e4)
 
 
-def _cauer_g_values(n: int, side: str) -> tuple[list[float], list[str]]:
+def _chebyshev1_eps(rp_db: float) -> float:
+    """Ripple factor eps = sqrt(10^(rp/10) − 1) (the codebase-wide
+    Chebyshev-I convention, same as core.prototype)."""
+    return math.sqrt(10.0 ** (rp_db / 10.0) - 1.0)
+
+
+def _chebyshev1_poly(n: int, eps: float) -> np.ndarray:
+    """LHP spectral factor P of 1 + eps²·T_n(s/j)² — ascending coefficients,
+    P(0) = 1 (n odd: T_n(0) = 0, so spec(0) = 1 exactly).
+
+    Poles on the ellipse locus p_k = −sinh(β)·sin(θ_k) + j·cosh(β)·cos(θ_k),
+    β = asinh(1/eps)/n, θ_k = (2k−1)π/(2n) — the same construction the core's
+    doubly-terminated `_chebyshev1_lp` uses, kept local so the ST engine's
+    precision story lives in one file.  θ_k ∈ (0, π) ⇒ sin θ_k > 0 ⇒ every
+    root has a negative real part by construction (the LHP half needs no
+    root-finding).
+
+    Precision: the monomial-basis expansion prod(1 − s/p_k) is the limiting
+    step (measured in the module docstring — ceiling odd n ≤ 17, enforced by
+    `_check_st_family`).  The Cauer fraction needs coefficients, so the
+    (accurate) direct-product form plays no part in synthesis.
+    """
+    if n % 2 == 0:
+        raise STSynthesisError(
+            f"internal: Chebyshev-I spectral factor built for even order "
+            f"{n} — the DC theorem refuses it upstream (_check_st_family)")
+    if not (eps > 0.0 and math.isfinite(eps)):
+        raise ValueError(f"eps must be positive and finite (got {eps!r})")
+    beta = math.asinh(1.0 / eps) / n
+    k = np.arange(1, n + 1)
+    theta = (2 * k - 1) * np.pi / (2 * n)
+    roots = -np.sinh(beta) * np.sin(theta) + 1j * np.cosh(beta) * np.cos(theta)
+    # np.poly gives the monic prod(s - p_k); the ascending reversal scaled
+    # by its constant term is prod(1 - s/p_k), whose P(0) = 1 is exact for
+    # odd n (spec(0) = 1 + eps^2 T_n(0)^2 = 1).  The roots are LHP by
+    # construction (sin θ > 0 on (0, π)) — no runtime half-selection to get
+    # wrong; the ladder's own verify() re-checks the spec end to end.
+    P = np.real(np.poly(roots)[::-1])
+    return P / P[0]
+
+
+def _chebyshev1_tol_db(n: int, eps: float) -> float:
+    """Order-aware verification tolerance for ST Chebyshev-I.
+
+    Same shape as the Butterworth law but a 1e3 divisor: the Chebyshev
+    spectral factor's coefficients grow faster with n (the ellipse poles
+    spread over |p| ∈ [sinh β, cosh β]), and the measured fidelity degrades
+    accordingly (2.8e-9 dB at n=15, 6.7e-9 at n=17 for rp=0.5).  The
+    divisor keeps ≥ 25× margin over the measured error across the verified
+    odd-n ≤ 17 ceiling for rp ∈ [0.1, 3] dB; a genuine synthesis bug errs
+    by O(rp..100) dB and is caught with wide margin at every order.
+    """
+    scale = float(np.max(np.abs(_chebyshev1_poly(n, eps))))
+    return 1e-9 * max(1.0, scale / 1e3)
+
+
+def _check_st_family(approx: str, n: int,
+                     rp_db: float | None = None) -> None:
+    """Family validation + the Chebyshev-I DC theorem and the measured
+    conditioning ceiling (raised before any synthesis happens)."""
+    if approx not in _APPROX:
+        raise ValueError(
+            f"singly-terminated approximations: butterworth and chebyshev1 "
+            f"(got {approx!r}) — other families are roadmap; their Cauer "
+            "targets are not derived/verified here")
+    if approx != "chebyshev1":
+        return
+    if rp_db is None or not (rp_db > 0.0 and math.isfinite(rp_db)):
+        raise ValueError(
+            f"chebyshev1 needs rp_db > 0 (got {rp_db!r})")
+    if n % 2 == 0:
+        raise ValueError(
+            "singly-terminated Chebyshev-I is realizable for ODD order only "
+            "(the DC theorem): every lossless LC ladder has ABCD(0) = I — "
+            "series L → 0 ohm, shunt C → open at DC — so |H(0)| = 1 "
+            "(load/source sides) or |Z_t(0)| = r0 (current side), while the "
+            "exact Chebyshev-I spec has |H(0)| = 1/sqrt(1 + eps²·T_n(0)²) = "
+            "1/sqrt(1 + eps²) < 1 for even n (T_n(0) = ±1) and = 1 for odd "
+            "n (T_n(0) = 0).  Use odd order (n−1 / n+1), or the "
+            "doubly-terminated Chebyshev path (no --st) for even-N ripple "
+            "specs.")
+    if n > _ST_CHEB_MAX_ORDER:
+        raise ValueError(
+            f"singly-terminated Chebyshev-I is verified for odd order ≤ "
+            f"{_ST_CHEB_MAX_ORDER} (measured re-analysis fidelity ≤ 6.7e-9 "
+            f"dB there); beyond, the monomial-basis spectral factor loses "
+            f"double-precision digits (measured closed-form re-check at "
+            f"rp=0.5: 2.9e-6 dB at n=21, 1.0e-4 dB at n=25, 9.0e-3 dB at "
+            f"n=29) and the Cauer quotients inherit it — use odd order ≤ "
+            f"{_ST_CHEB_MAX_ORDER}, or Butterworth ST (verified to N=30).")
+
+
+def _cauer_g_values(n: int, side: str,
+                    poly: np.ndarray | None = None) -> tuple[list[float], list[str]]:
     """Cauer method-I continued fraction -> (g-values, kinds), input->output.
 
-    Normalized (R = 1 ohm, wc = 1 rad/s).  The load side expands
-    Z_out = odd(B_N)/even(B_N) — the impedance seen from the load port with
+    Normalized (R = 1 ohm, wc = 1 rad/s).  ``poly`` is the characteristic
+    polynomial (ascending coefficients, P(0) = 1) whose spectral split drives
+    the fraction — B_N(s) by default, the Chebyshev-I spectral factor when
+    ``approx="chebyshev1"``.  The load side expands
+    Z_out = odd(poly)/even(poly) — the impedance seen from the load port with
     the source shorted — whose quotients come out load-end first, so the
     result is reversed at the end.  The source side expands
-    Z_in = even(B_N)/odd(B_N) — seen from the source with the load open —
+    Z_in = even(poly)/odd(poly) — seen from the source with the load open —
     already in input->output order.  When deg(num) < deg(den) the expansion
     starts by inverting (F(∞) = 0): the ladder for that immittance then
     begins with a shunt element, which is exactly the structural rule for
@@ -301,20 +440,21 @@ def _cauer_g_values(n: int, side: str) -> tuple[list[float], list[str]]:
     The current side (R_S = ∞, ideal current source) is the J-dual of the
     load side: dualizing every kind in place conjugates the chain ABCD by
     J = [[0,1],[1,0]] (M_current = J·M_load·J, swapping A<->D, B<->C), so
-    its transimpedance requirement C + D = B_N reads off the *same*
+    its transimpedance requirement C + D = poly reads off the *same*
     continued fraction — the g-table is shared and the kinds are dualized
     (the ladder starts shunt: input series elements are unobservable in
     Z_t = 1/(C + D/r0) because they carry the full source current).
     """
     if side == "current":
         # J-dual of the load side: same continued fraction, kinds dualized
-        gvals, kinds = _cauer_g_values(n, "load")
+        gvals, kinds = _cauer_g_values(n, "load", poly)
         return gvals, ["shunt" if k == "series" else "series" for k in kinds]
-    bn = _butterworth_poly(n)
+    if poly is None:
+        poly = _butterworth_poly(n)
     even = np.zeros(n + 1)
-    even[0::2] = bn[0::2]
+    even[0::2] = poly[0::2]
     odd = np.zeros(n + 1)
-    odd[1::2] = bn[1::2]
+    odd[1::2] = poly[1::2]
     if side == "load":
         num, den = odd, even
         reverse = True
@@ -336,8 +476,8 @@ def _cauer_g_values(n: int, side: str) -> tuple[list[float], list[str]]:
                 or abs(qt[0]) > 1e-9 * qt[1]):
             raise STSynthesisError(
                 f"Cauer quotient is not a positive reactance (n={n}, "
-                f"side={side}, quotient={q!r}) — the Butterworth split did "
-                f"not produce a positive-element ladder")
+                f"side={side}, quotient={q!r}) — the characteristic-polynomial "
+                f"split did not produce a positive-element ladder")
         gvals.append(float(qt[1]))
         kinds.append(kind)
         rb = _trim(r)
@@ -380,13 +520,16 @@ def _hp_elements(gvals: list[float], kinds: list[str],
 
 @dataclass(frozen=True)
 class STLadder:
-    """Singly-terminated Butterworth LC ladder.
+    """Singly-terminated Butterworth / Chebyshev-I LC ladder.
 
     ``side`` is "load" (R_S = 0 ideal voltage source, R_L = r0), "current"
     (R_S = ∞ ideal current source, R_L = r0), or "source" (R_S = r0,
     R_L = ∞ open load).  ``order`` is the element count = realized pole
     order (LP/HP — no band doubling exists here).  ``response`` is
-    "lowpass" or "highpass".
+    "lowpass" or "highpass".  ``approx`` is "butterworth" or "chebyshev1"
+    (the latter odd-order-only — the DC theorem — and capped at the
+    measured conditioning ceiling, see the module docstring); ``rp_db`` is
+    the Chebyshev-I passband ripple.
 
     Only the element-chain analysis is meaningful on this class: transducer
     gain and S-parameters are undefined for singly-terminated filters (see
@@ -395,7 +538,7 @@ class STLadder:
     side="current" the defined metric is the transimpedance
     :meth:`transfer_zt` Z_t = V_out / I_src (= r0·H of the J-dual load-side
     ladder).  :meth:`verify` re-analyzes the network against the defining
-    Butterworth target in whichever metric the side defines.
+    target in whichever metric the side defines.
     """
 
     elements: list[LCElement]
@@ -404,6 +547,8 @@ class STLadder:
     cutoff_hz: float
     order: int
     response: str  # "lowpass" | "highpass"
+    approx: str = "butterworth"
+    rp_db: float | None = None
 
     def __post_init__(self):
         if self.side not in _SIDES:
@@ -414,6 +559,7 @@ class STLadder:
             raise ValueError(
                 "response must be 'lowpass' or 'highpass' — singly-terminated "
                 f"band ladders are roadmap (got {self.response!r})")
+        _check_st_family(self.approx, self.order, self.rp_db)
         _check_scale(self.r0, self.cutoff_hz)
         if self.order != len(self.elements) or self.order < 1:
             raise ValueError(
@@ -547,7 +693,9 @@ class STLadder:
         else:
             term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
                     f"singly terminated at the source")
-        head = (f"Butterworth {self.response} LC ladder "
+        family = ("Butterworth" if self.approx == "butterworth"
+                  else f"Chebyshev-I (rp = {self.rp_db:g} dB)")
+        head = (f"{family} {self.response} LC ladder "
                 f"(singly-terminated), N={self.order}, "
                 f"fc={self.cutoff_hz:g} Hz\n  {term}")
         lines = [head]
@@ -565,19 +713,24 @@ class STLadder:
 
     def verify(self, f_hz=None, tol_db: float | None = None) -> float:
         """Re-analyze the network; compare the side's metric² to the
-        Butterworth target.
+        defining target.
 
-        Voltage-driven sides: |H|² vs 1/(1+(w/wc)^2N) (LP) or its
-        highpass dual.  Current-driven: |Z_t|² vs r0²/(1+(w/wc)^2N) —
-        i.e. the same target offset by 20·log10(r0) dB-ohm.  Default grid:
-        four decades around fc (2001 points).  ``tol_db`` None selects the
-        order-aware default (:func:`_default_tol_db`); an explicit value is
-        honored exactly.  Returns the max |Δ| in dB; raises
-        :class:`STSynthesisError` above the tolerance — a wrong g-formula
-        or denormalization fails loudly instead of printing bad coils.
+        Butterworth — voltage-driven sides: |H|² vs 1/(1+(w/wc)^2N) (LP) or
+        its highpass dual; Chebyshev-I — 1/(1+eps²·T_N(w/wc)²) (LP) or
+        1/(1+eps²·T_N(wc/w)²) (HP).  Current-driven: the same target offset
+        by 20·log10(r0) dB-ohm.  Default grid: four decades around fc
+        (2001 points).  ``tol_db`` None selects the family's order-aware
+        default (:func:`_default_tol_db` / :func:`_chebyshev1_tol_db`); an
+        explicit value is honored exactly.  Returns the max |Δ| in dB; raises
+        :class:`STSynthesisError` above the tolerance — a wrong g-formula or
+        denormalization fails loudly instead of printing bad coils.
         """
         if tol_db is None:
-            tol_db = _default_tol_db(self.order)
+            if self.approx == "butterworth":
+                tol_db = _default_tol_db(self.order)
+            else:
+                tol_db = _chebyshev1_tol_db(
+                    self.order, _chebyshev1_eps(self.rp_db))
         if f_hz is None:
             f_hz = np.logspace(math.log10(self.cutoff_hz / 100.0),
                                math.log10(self.cutoff_hz * 100.0), 2001)
@@ -585,10 +738,17 @@ class STLadder:
         if np.any(f <= 0.0) or np.any(~np.isfinite(f)):
             raise ValueError("verify frequencies must be positive and finite")
         wn = (2.0 * np.pi * f) / self.cutoff_rad
-        if self.response == "lowpass":
-            target_db = -10.0 * np.log10(1.0 + wn ** (2 * self.order))
+        if self.approx == "butterworth":
+            if self.response == "lowpass":
+                target_db = -10.0 * np.log10(1.0 + wn ** (2 * self.order))
+            else:
+                target_db = -10.0 * np.log10(1.0 + wn ** (-2 * self.order))
         else:
-            target_db = -10.0 * np.log10(1.0 + wn ** (-2 * self.order))
+            eps = _chebyshev1_eps(self.rp_db)
+            if self.response == "lowpass":
+                target_db = _chebyshev_spec_db(self.order, eps, wn)
+            else:
+                target_db = _chebyshev_spec_db(self.order, eps, 1.0 / wn)
         if self.side == "current":
             target_db = target_db + 20.0 * math.log10(self.r0)  # dB-ohm
         got_db = self.transfer_db(f)
@@ -887,65 +1047,91 @@ class STBandLadder:
         return err
 
 
-def st_lowpass_g(n: int, side: str) -> np.ndarray:
-    """Normalized g-values of the singly-terminated Butterworth lowpass.
+def _st_char_poly(approx: str, n: int,
+                  rp_db: float | None) -> np.ndarray | None:
+    """The family's characteristic polynomial (ascending, P(0) = 1);
+    None selects the B_N default inside `_cauer_g_values`."""
+    if approx == "chebyshev1":
+        return _chebyshev1_poly(n, _chebyshev1_eps(rp_db))
+    return None
+
+
+def st_lowpass_g(n: int, side: str, approx: str = "butterworth",
+                 rp_db: float | None = None) -> np.ndarray:
+    """Normalized g-values of the singly-terminated lowpass.
 
     R = 1 ohm, wc = 1 rad/s, input->output order.  Denormalize: series
-    L_k = g_k·r0/wc, shunt C_k = g_k/(r0·wc).  Endpoint identities (exact):
-    the element nearest the termination has g = sin(π/2N), the input-end
-    element g = N·sin(π/2N) — mirrored on the source side.
+    L_k = g_k·r0/wc, shunt C_k = g_k/(r0·wc).  Butterworth endpoint
+    identities (exact): the element nearest the termination has
+    g = sin(π/2N), the input-end element g = N·sin(π/2N) — mirrored on the
+    source side.
 
     side="current" shares the "load" g-table (J-dual: the transimpedance
-    requirement C + D = B_N reads off the same continued fraction); its
-    kinds are the load-side kinds dualized in place, so the ladder starts
-    shunt.
+    requirement C + D reads off the same continued fraction); its kinds are
+    the load-side kinds dualized in place, so the ladder starts shunt.
+    ``approx`` "chebyshev1" (odd order ≤ 17) swaps B_N for the Chebyshev-I
+    spectral factor — same continued fraction, same side rules.
     """
     _check_order_side(n, side)
-    gvals, _ = _cauer_g_values(n, side)
+    _check_st_family(approx, n, rp_db)
+    gvals, _ = _cauer_g_values(n, side, _st_char_poly(approx, n, rp_db))
     return np.array(gvals)
 
 
-def st_highpass_g(n: int, side: str) -> np.ndarray:
-    """Normalized g-values of the singly-terminated Butterworth highpass.
+def st_highpass_g(n: int, side: str, approx: str = "butterworth",
+                  rp_db: float | None = None) -> np.ndarray:
+    """Normalized g-values of the singly-terminated highpass.
 
     Same Cauer solution as the lowpass (the dual map is applied at
     denormalization): series C_k = 1/(g_k·r0·wc), shunt L_k = r0/(g_k·wc).
     side="current" shares the "load" table as above.
     """
     _check_order_side(n, side)
-    gvals, _ = _cauer_g_values(n, side)
+    _check_st_family(approx, n, rp_db)
+    gvals, _ = _cauer_g_values(n, side, _st_char_poly(approx, n, rp_db))
     return np.array(gvals)
 
 
-def st_lowpass(n: int, r0: float, fc: float, side: str) -> STLadder:
-    """Synthesize (and self-verify) a singly-terminated Butterworth lowpass.
+def st_lowpass(n: int, r0: float, fc: float, side: str,
+               approx: str = "butterworth",
+               rp_db: float | None = None) -> STLadder:
+    """Synthesize (and self-verify) a singly-terminated lowpass.
 
     ``side`` "load": R_S = 0 (ideal voltage source), R_L = r0.
     ``side`` "current": R_S = ∞ (ideal current source), R_L = r0 — the
     manual's "open current source" mode; the verified metric is the
-    transimpedance Z_t = V_out/I_src = r0/B_N(s/wc) (dB-ohm).
+    transimpedance Z_t = V_out/I_src (dB-ohm).
     ``side`` "source": R_S = r0, R_L = ∞ (open load).
+    ``approx`` "butterworth": target 1/(1+(w/wc)^2N); "chebyshev1"
+    (odd order ≤ 17, ``rp_db`` ripple): 1/(1+eps²·T_N(w/wc)²) — the DC
+    theorem refuses even orders, see the module docstring.
     """
     _check_order_side(n, side)
     _check_scale(r0, fc)
-    gvals, kinds = _cauer_g_values(n, side)
+    _check_st_family(approx, n, rp_db)
+    gvals, kinds = _cauer_g_values(n, side, _st_char_poly(approx, n, rp_db))
     wc = 2.0 * math.pi * fc
     lad = STLadder(_lp_elements(gvals, kinds, r0, wc), side, float(r0),
-                   float(fc), int(n), "lowpass")
+                   float(fc), int(n), "lowpass", approx=approx, rp_db=rp_db)
     lad.verify()
     return lad
 
 
-def st_highpass(n: int, r0: float, fc: float, side: str) -> STLadder:
-    """Synthesize (and self-verify) a singly-terminated Butterworth highpass
+def st_highpass(n: int, r0: float, fc: float, side: str,
+                approx: str = "butterworth",
+                rp_db: float | None = None) -> STLadder:
+    """Synthesize (and self-verify) a singly-terminated highpass
     (element-wise dual of :func:`st_lowpass`; ``side`` "current" verified
-    via transimpedance Z_t = r0·(s/wc)^N/B_N(s/wc), dB-ohm)."""
+    via the transimpedance, dB-ohm).  ``approx``/``rp_db`` select the
+    Butterworth / Chebyshev-I target exactly as for the lowpass — the
+    highpass target is the lowpass response composed with wc/w."""
     _check_order_side(n, side)
     _check_scale(r0, fc)
-    gvals, kinds = _cauer_g_values(n, side)
+    _check_st_family(approx, n, rp_db)
+    gvals, kinds = _cauer_g_values(n, side, _st_char_poly(approx, n, rp_db))
     wc = 2.0 * math.pi * fc
     lad = STLadder(_hp_elements(gvals, kinds, r0, wc), side, float(r0),
-                   float(fc), int(n), "highpass")
+                   float(fc), int(n), "highpass", approx=approx, rp_db=rp_db)
     lad.verify()
     return lad
 

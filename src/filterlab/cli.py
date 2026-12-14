@@ -82,8 +82,10 @@ def _build_parser() -> argparse.ArgumentParser:
     d.add_argument("--lc", action="store_true",
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--st", default=None, choices=["load", "source", "current"],
-                   help="singly-terminated LC ladder (Butterworth "
-                         "LP/HP/BP/BS): "
+                   help="singly-terminated LC ladder (Butterworth LP/HP/"
+                         "BP/BS + Chebyshev-I LP/HP, odd order <= 17 — even "
+                         "order is impossible: the DC theorem; see the "
+                         "singly_terminated docstring): "
                          "'load' = R_S 0 (shorted — ideal voltage source) "
                          "+ R_L = --r0; "
                          "'source' = R_S = --r0 + open load (R_L = inf); "
@@ -389,7 +391,8 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
 
 
 def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
-    """Print a singly-terminated Butterworth LP/HP/BP/BS ladder, self-verified.
+    """Print a singly-terminated Butterworth / Chebyshev-I LP/HP/BP/BS
+    ladder, self-verified.
 
     The verified metric is |H| = |V_out/V_src| (voltage-driven sides) or the
     transimpedance |Z_t| = |V_out/I_src| in dB-ohm (side="current") —
@@ -397,16 +400,24 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
     CLI already refused the G_T/S-based tools together with --st).  Band
     ladders are the band transform of the ST lowpass prototype (the manual's
     diplexer construction); the spec is |H|² = 1/(1+|Omega|^{2N}) at the
-    mapped frequency.
+    mapped frequency (Butterworth only — ST Chebyshev bands are roadmap,
+    refused upstream).  Chebyshev-I LP/HP verify against
+    1/(1+eps²·T_N(w/wc)²) (or its wc/w highpass dual), odd order ≤ 17 —
+    the DC theorem refuses even orders (cmd_design gates it with rc 2).
     """
     from .lc_band import BandTransformError
     from .singly_terminated import (STSynthesisError, st_bandpass,
                                     st_bandstop, st_highpass, st_lowpass)
+    approx = ("chebyshev1" if spec.approx is Approximation.CHEBYSHEV1
+              else "butterworth")
+    rp = spec.rp_db if approx == "chebyshev1" else None
     try:
         if spec.ftype is FilterType.LOWPASS:
-            lad = st_lowpass(spec.order, r0, spec.cutoff_hz, side)
+            lad = st_lowpass(spec.order, r0, spec.cutoff_hz, side,
+                             approx=approx, rp_db=rp)
         elif spec.ftype is FilterType.HIGHPASS:
-            lad = st_highpass(spec.order, r0, spec.cutoff_hz, side)
+            lad = st_highpass(spec.order, r0, spec.cutoff_hz, side,
+                              approx=approx, rp_db=rp)
         elif spec.ftype is FilterType.BANDPASS:
             lad = st_bandpass(spec.order, r0, spec.cutoff_hz,
                               spec.cutoff2_hz, side)
@@ -442,7 +453,22 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
                         np.log10(spec.cutoff_hz * 100), 2000)
         err = lad.verify(f)
         at_fc = lad.transfer_db(np.array([spec.cutoff_hz]))[0]
-        if side == "current":
+        if approx == "chebyshev1":
+            tn = ("T_N(f/fc)" if spec.ftype is FilterType.LOWPASS
+                  else "T_N(fc/f)")
+            if side == "current":
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"Chebyshev-I transimpedance |Z_t|^2 = "
+                      f"r0^2/(1+eps^2·{tn}^2) to {err:.1e} dB-ohm over "
+                      f"four decades (|Z_t(fc)| = {at_fc:.3f} dB-ohm = "
+                      f"20·log10(r0) − {spec.rp_db:g})")
+            else:
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"Chebyshev-I target 1/(1+eps^2·{tn}^2) to "
+                      f"{err:.1e} dB over four decades (|H(fc)| = "
+                      f"{at_fc:.3f} dB = −{spec.rp_db:g} at the band "
+                      f"edge)")
+        elif side == "current":
             print(f"  verified: ABCD re-analysis matches the Butterworth "
                   f"transimpedance |Z_t|^2 = r0^2/(1+(f/fc)^2N) target to "
                   f"{err:.1e} dB-ohm over four decades "
@@ -527,6 +553,9 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                       "digitally.")
                 return
     elif spec.approx is Approximation.CHEBYSHEV1:
+        if st is not None:
+            _print_st_lc(spec, r0, st)
+            return
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
                                    verify_chebyshev)
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
@@ -711,7 +740,24 @@ def cmd_design(args: argparse.Namespace) -> int:
             return 2
 
     if args.st is not None:
-        if spec.approx is not Approximation.BUTTERWORTH:
+        if spec.approx is Approximation.CHEBYSHEV1:
+            if spec.is_band:
+                print("error: --st Chebyshev-I covers LP/HP — ST Chebyshev "
+                      "band ladders are roadmap (the band transform of the "
+                      "ST Chebyshev prototype is verified but not yet "
+                      "wired; --st bands are Butterworth-only for now)",
+                      file=sys.stderr)
+                return 2
+            # the engine refuses even orders (DC theorem) and orders beyond
+            # the measured conditioning ceiling; surface those as clean CLI
+            # errors here too, with the full theorem text
+            from .singly_terminated import _check_st_family
+            try:
+                _check_st_family("chebyshev1", spec.order, spec.rp_db)
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
+        elif spec.approx is not Approximation.BUTTERWORTH:
             print("error: --st is Butterworth-only for now (the Cauer "
                   "continued-fraction synthesis targets B_N(s); other "
                   "families are roadmap — not stubbed with unverified "

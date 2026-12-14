@@ -35,6 +35,22 @@ against the *shipped load-side engine*; hand-derived N ≤ 3 values;
 Z_t(0)/Z_t(∞)/|Z_t(wc)| anchors; the shunt-first structural gate (input
 series elements are unobservable in Z_t); and the order-aware dB fidelity
 carried over digit-for-digit.
+
+Chebyshev-I (odd order only — the DC theorem): every lossless LC ladder has
+ABCD(0) = I, so |H(0)| = 1 (load/source) or |Z_t(0)| = r0 (current), while
+the exact Chebyshev-I spec has |H(0)| = 1/sqrt(1+eps²) < 1 for EVEN order —
+unreachable in all three ST modes; odd order has T_N(0) = 0 and is
+realizable.  The even-N refusal is pinned numerically too: the Cauer
+fraction still extracts positive g-values for even N, and they realize the
+spec shifted up by exactly rp dB with H(0) = 1 (a different filter —
+refused, never silently shipped).  Odd-N anchors: hand-derived N=1 (g = eps)
+and N=3 values; the spectral factor cross-built independently via np.roots
+spectral factorization (the engine uses the explicit ellipse pole formula);
+the exact spec 1/(1+eps²·T_N²) on a four-decade grid for all sides × both
+responses (≤ 1.1e-12 dB for N ≤ 9); the grid-free identity H = 1/P(s); the
+cross-identities Z_t = r0·H(load), H(source) = H(load), and the mirror
+g_source = reverse(g_load); the measured conditioning ceiling (odd N ≤ 17,
+6.7e-9 dB worst — N=19 refused with the measured numbers).
 """
 from __future__ import annotations
 
@@ -43,12 +59,17 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.lc import LCElement, ladder_abcd, ladder_transfer
+from filterlab.lc import LCLadder, LCElement, ladder_abcd, ladder_transfer
+from filterlab.lc_band import _chebyshev_spec_db
 from filterlab.singly_terminated import (
     STBandLadder,
     STSynthesisError,
     STLadder,
     _butterworth_poly,
+    _cauer_g_values,
+    _chebyshev1_eps,
+    _chebyshev1_poly,
+    _chebyshev1_tol_db,
     _polydiv,
     _trim,
     st_bandpass,
@@ -438,8 +459,8 @@ def test_cli_st_requires_lc(capsys):
 
 def test_cli_st_refuses_non_butterworth(capsys):
     from filterlab.cli import main
-    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
-               "--order", "3", "--cutoff", "1000", "--rp", "0.5",
+    rc = main(["design", "--approx", "bessel", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000",
                "--lc", "--st", "load"])
     assert rc == 2
     assert "Butterworth-only" in capsys.readouterr().err
@@ -865,7 +886,9 @@ def test_cli_band_st_refuses_non_butterworth(capsys):
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load"])
     assert rc == 2
-    assert "Butterworth-only" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "ST Chebyshev band ladders are roadmap" in err
+    assert "Butterworth-only" in err
 
 
 def test_cli_band_st_refuses_undefined_tools(capsys, tmp_path):
@@ -1226,9 +1249,9 @@ def test_cli_current_refuses_undefined_tools(flag, capsys, tmp_path):
 
 def test_cli_current_refuses_non_butterworth(capsys):
     from filterlab.cli import main
-    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
-               "--order", "3", "--cutoff", "1000", "--rp", "0.5",
-               "--lc", "--st", "current"])
+    rc = main(["design", "--approx", "bessel", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000", "--lc", "--st",
+               "current"])
     assert rc == 2
     assert "Butterworth-only" in capsys.readouterr().err
 
@@ -1450,3 +1473,398 @@ def test_cli_current_band_refuses_undefined_tools(capsys):
     err = capsys.readouterr().err
     assert "not defined" in err
     assert "|Z_t| = |V_out/I_src|" in err
+
+
+# ---------------------------------------------------------------------------
+# Chebyshev-I — odd order only (the DC theorem), measured ceiling N <= 17.
+#
+# The synthesis is the SAME Cauer continued fraction with the Chebyshev-I
+# spectral factor P of 1 + eps^2 T_N(s/j)^2 in place of B_N (P(0) = 1 for
+# odd N — T_N(0) = 0 — which is exactly the compatibility condition the DC
+# theorem identifies: every lossless LC ladder has ABCD(0) = I, so
+# |H(0)| = 1 / |Z_t(0)| = r0 always, while the even-N spec demands
+# |H(0)| = 1/sqrt(1+eps^2) < 1 — unreachable, refused with the theorem).
+# ---------------------------------------------------------------------------
+
+def _cheb_P_independent(n: int, rp_db: float) -> np.ndarray:
+    """LHP spectral factor of 1 + eps^2·T_n(s/j)^2 built INDEPENDENTLY of
+    the engine: T_n expanded by recurrence, spec polynomial assembled, LHP
+    roots via np.roots, P normalized to P(0) = 1 (ascending).  The engine
+    instead uses the explicit ellipse pole formula — two constructions that
+    share no code or algorithm."""
+    eps = math.sqrt(10.0 ** (rp_db / 10.0) - 1.0)
+    T = [np.array([1.0]), np.array([0.0, 1.0])]
+    for k in range(2, n + 1):
+        t2 = np.zeros(k + 1)
+        t2[1:] = 2 * T[k - 1]
+        t1 = np.zeros(k + 1)
+        t1[:k - 1] = T[k - 2]
+        T.append(t2 - t1)
+    Q = T[n] * np.array([(-1j) ** k for k in range(n + 1)])
+    Q2 = np.convolve(Q, Q)
+    spec = np.zeros(2 * n + 1, dtype=complex)
+    spec[:len(Q2)] += eps ** 2 * Q2
+    spec[0] += 1.0
+    r = np.roots(spec[::-1])
+    lhp = r[np.real(r) < -1e-9]
+    assert len(lhp) == n, (n, rp_db, len(lhp))
+    P = np.real(np.poly(lhp)[::-1])
+    return P / P[0]
+
+
+def _cheb_g_independent(n: int, rp_db: float, side: str):
+    """(g, kinds) from the independent spectral factor through the engine's
+    Cauer fraction — the root construction is independent; the fraction
+    itself is the shared (heavily pinned) machinery.  side="current" is
+    dualized inside `_cauer_g_values` (do not dualize again)."""
+    P = _cheb_P_independent(n, rp_db)
+    return _cauer_g_values(n, side, P)
+
+
+def test_chebyshev1_hand_derived_values():
+    # N=1: P = 1 + eps·s (T_1 = w) — the single element IS eps:
+    # load/source/current g = eps;  |H|^2 = 1/(1 + eps^2 w^2) = the spec.
+    eps = _chebyshev1_eps(0.5)
+    for side in ("load", "source", "current"):
+        g = st_lowpass_g(1, side, "chebyshev1", 0.5)
+        assert len(g) == 1 and abs(g[0] - eps) < 1e-15, (side, g)
+    r0, fc, wc = 50.0, 1000.0, 2.0 * math.pi * 1000.0
+    lp = st_lowpass(1, r0, fc, "load", "chebyshev1", 0.5)
+    assert lp.elements[0].kind == "L_series"
+    assert lp.elements[0].value == pytest.approx(eps * r0 / wc, rel=1e-12)
+    hp = st_highpass(1, r0, fc, "load", "chebyshev1", 0.5)
+    assert hp.elements[0].kind == "C_series"
+    assert hp.elements[0].value == pytest.approx(1.0 / (eps * r0 * wc),
+                                                 rel=1e-12)
+    # |H(fc)|^2 = 1/(1+eps^2) = the spec at the band edge — exactly -rp dB
+    h_fc = abs(complex(lp.transfer(2j * math.pi * fc).item()))
+    assert 20.0 * math.log10(h_fc) == pytest.approx(-0.5, abs=1e-12)
+
+    # N=3, rp=0.5 (probe-pinned; the two independent P constructions agree
+    # to ~1e-12 here): g = [1.3464859, 1.30014517, 0.79814003]
+    g_ref = [1.3464859, 1.30014517, 0.79814003]
+    g = st_lowpass_g(3, "load", "chebyshev1", 0.5)
+    assert g == pytest.approx(g_ref, rel=1e-8)
+    g_ind, _ = _cheb_g_independent(3, 0.5, "load")
+    assert np.array(g_ind) == pytest.approx(g_ref, rel=1e-8)
+    # denormalized at (50, 1000): L1 = 10.715 mH, C2 = 4.13849 uF,
+    # L3 = 6.3514 mH (the CLI pins below)
+    lad = st_lowpass(3, r0, fc, "load", "chebyshev1", 0.5)
+    assert [e.value for e in lad.elements] == pytest.approx(
+        [g_ref[0] * r0 / wc, g_ref[1] / (r0 * wc), g_ref[2] * r0 / wc],
+        rel=1e-8)
+
+
+def test_chebyshev1_exact_spec_all_sides():
+    """All sides x both responses x N <= 9 x rp in {0.1, 0.5, 3}: the ABCD
+    re-analysis matches 1/(1+eps^2 T_N^2) (measured worst 1.1e-12 dB)."""
+    r0, fc = 50.0, 1000.0
+    f = np.logspace(math.log10(fc / 100.0), math.log10(fc * 100.0), 4001)
+    for rp_db in (0.1, 0.5, 3.0):
+        eps = _chebyshev1_eps(rp_db)
+        for n in (1, 3, 5, 9):
+            wn = f / fc
+            for side in ("load", "source", "current"):
+                for response in ("lowpass", "highpass"):
+                    ctor = st_lowpass if response == "lowpass" else st_highpass
+                    lad = ctor(n, r0, fc, side, "chebyshev1", rp_db)
+                    arg = wn if response == "lowpass" else 1.0 / wn
+                    tgt = _chebyshev_spec_db(n, eps, arg)
+                    if side == "current":
+                        tgt = tgt + 20.0 * math.log10(r0)
+                    got = lad.transfer_db(f)
+                    err = float(np.max(np.abs(got - tgt)))
+                    assert err <= 1e-9, (side, response, n, rp_db, err)
+                    assert lad.verify() <= 1e-9
+
+
+def test_chebyshev1_grid_free_identity():
+    """H(s) = 1/P(s) at random complex s, P cross-built via np.roots
+    spectral factorization (independent of the ellipse formula).  Tolerance
+    1e-7: the np.roots coefficient conditioning dominates (worst 1.19e-9
+    absolute coefficient difference for N <= 9, measured)."""
+    rng = np.random.default_rng(5)
+    r0, fc, wc = 50.0, 1000.0, 2.0 * math.pi * 1000.0
+    for n in (1, 3, 5, 9):
+        for rp_db in (0.5, 3.0):
+            P = _cheb_P_independent(n, rp_db)
+            for side in ("load", "source", "current"):
+                lad = st_lowpass(n, r0, fc, side, "chebyshev1", rp_db)
+                for _ in range(25):
+                    s = complex(rng.uniform(-5, 5) * wc,
+                                rng.uniform(0.3, 30.0) * wc)
+                    want = 1.0 / np.polyval(P[::-1], s / wc)
+                    if side == "current":
+                        got = complex(lad.transfer_zt(s).item()) / r0
+                    else:
+                        got = complex(lad.transfer(s).item())
+                    assert abs(got - want) / max(abs(want), 1e-300) < 1e-7
+
+
+def test_chebyshev1_cross_identities():
+    """The side identities carry over from Butterworth digit-for-digit:
+    Z_t(current) = r0·H(load) (measured 6.9e-16), H(source) = H(load),
+    g_source = reverse(g_load), g_current = g_load (shared table)."""
+    rng = np.random.default_rng(7)
+    r0, fc, wc = 50.0, 1000.0, 2.0 * math.pi * 1000.0
+    n, rp_db = 5, 0.5
+    load = st_lowpass(n, r0, fc, "load", "chebyshev1", rp_db)
+    src = st_lowpass(n, r0, fc, "source", "chebyshev1", rp_db)
+    cur = st_lowpass(n, r0, fc, "current", "chebyshev1", rp_db)
+    g_load = st_lowpass_g(n, "load", "chebyshev1", rp_db)
+    g_src = st_lowpass_g(n, "source", "chebyshev1", rp_db)
+    g_cur = st_lowpass_g(n, "current", "chebyshev1", rp_db)
+    assert np.array_equal(g_src, g_load[::-1])
+    assert np.array_equal(g_cur, g_load)
+    for _ in range(30):
+        s = complex(rng.uniform(-4, 4) * wc, rng.uniform(0.5, 20.0) * wc)
+        h_load = complex(load.transfer(s).item())
+        h_src = complex(src.transfer(s).item())
+        zt = complex(cur.transfer_zt(s).item())
+        assert abs(h_src - h_load) / abs(h_load) < 1e-12
+        assert abs(zt - r0 * h_load) / abs(r0 * h_load) < 1e-12
+    # band-edge anchor: |H(fc)| = -rp dB and |Z_t(fc)| = 20log10(r0) - rp
+    h_fc = abs(complex(load.transfer(2j * math.pi * fc).item()))
+    assert 20.0 * math.log10(h_fc) == pytest.approx(-rp_db, abs=1e-12)
+    zt_fc = abs(complex(cur.transfer_zt(2j * math.pi * fc).item()))
+    assert (20.0 * math.log10(zt_fc)
+            == pytest.approx(20.0 * math.log10(r0) - rp_db, abs=1e-12))
+
+
+def test_chebyshev1_dc_theorem_even_order():
+    """The refusal names the theorem, and the theorem's numbers are pinned:
+    (a) even-N Chebyshev ST is refused at synthesis AND at the class;
+    (b) the Cauer fraction still extracts positive g for even N, and the
+    resulting ladder realizes the spec shifted up by exactly rp dB with
+    H(0) = 1 — a different filter, which is why it is refused rather than
+    silently shipped."""
+    eps = _chebyshev1_eps(0.5)
+    for n in (2, 4):
+        with pytest.raises(ValueError, match="ODD order only"):
+            st_lowpass(n, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+        with pytest.raises(ValueError, match="DC theorem"):
+            st_highpass(n, 50.0, 1000.0, "current", "chebyshev1", 0.5)
+    msg = ""
+    try:
+        st_lowpass(2, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    except ValueError as e:
+        msg = str(e)
+    assert "ABCD(0) = I" in msg          # the structural fact
+    assert "1/sqrt(1 + eps" in msg       # the unreachable DC value
+    assert "doubly-terminated" in msg    # the actionable alternative
+    # class-level enforcement (hand-built even-N ladder)
+    g_even, kinds_even = _cheb_g_independent(2, 0.5, "load")
+    els = [LCElement("L_series" if k == "series" else "C_shunt", gv)
+           for k, gv in zip(kinds_even, g_even)]
+    with pytest.raises(ValueError, match="ODD order only"):
+        STLadder(els, "load", 1.0, 1.0 / (2 * math.pi), 2, "lowpass",
+                 approx="chebyshev1", rp_db=0.5)
+    # (b) the realized response of the even-N ladder: exact + rp dB
+    r0, fc, wc = 50.0, 1000.0, 2.0 * math.pi * 1000.0
+    els = [LCElement("L_series" if k == "series" else "C_shunt",
+                     gv * r0 / wc if k == "series" else gv / (r0 * wc))
+           for k, gv in zip(kinds_even, g_even)]
+    lad = LCLadder(els, 0.0, r0, fc, 2, "lowpass")
+    f = np.logspace(math.log10(fc / 100.0), math.log10(fc * 100.0), 4001)
+    wn = f / fc
+    exact = _chebyshev_spec_db(2, eps, wn)
+    got = ladder_transfer(lad, 1j * 2.0 * math.pi * f)
+    got_db = 20.0 * np.log10(np.abs(got))
+    shift = 10.0 * math.log10(1.0 + eps ** 2)   # = rp dB
+    assert np.max(np.abs(got_db - (exact + shift))) <= 1e-9
+    assert np.max(np.abs(got_db - exact)) > shift / 2.0   # NOT the spec
+    h0 = abs(ladder_transfer(lad, np.array([1e-13j])))[0]
+    assert h0 == pytest.approx(1.0, abs=1e-12)   # the forced DC limit
+
+
+def test_chebyshev1_order_cap():
+    """Odd N <= 17 verified (measured worst 6.7e-9 dB at N=17 rp=0.5,
+    1.8e-8 at N=17 rp=3); N=19 refused with the measured numbers."""
+    for rp_db in (0.5, 3.0):
+        lad = st_lowpass(17, 50.0, 1000.0, "load", "chebyshev1", rp_db)
+        assert lad.verify() <= 1e-7
+    hp = st_highpass(17, 75.0, 500.0, "current", "chebyshev1", 0.5)
+    assert hp.verify() <= 1e-7
+    with pytest.raises(ValueError, match=r"verified for odd order ≤ 17"):
+        st_lowpass(19, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    msg = ""
+    try:
+        st_lowpass(19, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    except ValueError as e:
+        msg = str(e)
+    assert "2.9e-6" in msg and "1.0e-4" in msg   # the measured degradation
+    # the tolerance law keeps >= 25x margin over the measured worst error
+    # (6.7e-9 dB at N=17 rp=0.5 -> tol 2.4e-7)
+    assert _chebyshev1_tol_db(17, _chebyshev1_eps(0.5)) >= 1e-7
+
+
+def test_chebyshev1_high_order_fidelity():
+    """The fidelity law across the ceiling (measured: 5.9e-12 @ N=11,
+    2.8e-9 @ N=15, 6.7e-9 @ N=17 for rp=0.5; same shape at rp=3)."""
+    r0, fc = 50.0, 1000.0
+    for rp_db in (0.5, 3.0):
+        for n in (11, 13, 15, 17):
+            for side in ("load", "current"):
+                lad = st_lowpass(n, r0, fc, side, "chebyshev1", rp_db)
+                assert lad.verify() <= 1e-7
+
+
+def test_chebyshev1_family_and_rp_gates():
+    for bad in ("chebyshev2", "bessel", "elliptic", "legendre", "gaussian"):
+        with pytest.raises(ValueError, match="butterworth and chebyshev1"):
+            st_lowpass(3, 50.0, 1000.0, "load", bad, 0.5)
+    with pytest.raises(ValueError, match="rp_db > 0"):
+        st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1")
+    with pytest.raises(ValueError, match="rp_db > 0"):
+        st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1", 0.0)
+    els = st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1", 0.5).elements
+    with pytest.raises(ValueError, match="rp_db > 0"):
+        STLadder(els, "load", 50.0, 1000.0, 3, "lowpass",
+                 approx="chebyshev1")
+    # the ellipse-formula spectral factor itself: odd-only internal guard
+    with pytest.raises(STSynthesisError, match="even order"):
+        _chebyshev1_poly(4, _chebyshev1_eps(0.5))
+    with pytest.raises(ValueError, match="positive and finite"):
+        _chebyshev1_poly(3, -0.5)
+
+
+def test_chebyshev1_structural_gates():
+    """Odd-N arm patterns per side (the parity structure is the same as
+    Butterworth: load series-first/series-last, source shunt-first/shunt-
+    last, current shunt-first), HP dual kinds, and the reversal gate."""
+    load = st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    kinds = [e.kind for e in load.elements]
+    assert kinds == ["L_series", "C_shunt", "L_series"]
+    src = st_lowpass(3, 50.0, 1000.0, "source", "chebyshev1", 0.5)
+    assert [e.kind for e in src.elements] == ["C_shunt", "L_series",
+                                              "C_shunt"]
+    cur = st_lowpass(3, 50.0, 1000.0, "current", "chebyshev1", 0.5)
+    assert [e.kind for e in cur.elements][0] == "C_shunt"
+    hp = st_highpass(5, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    assert [e.kind for e in hp.elements] == ["C_series", "L_shunt",
+                                             "C_series", "L_shunt",
+                                             "C_series"]
+    # a reversed load-side ladder is a different network (the g-table
+    # reverses too) — the current gate refuses it (series-first)
+    with pytest.raises(ValueError, match="start with a shunt"):
+        STLadder(list(load.elements)[::-1], "current", 50.0, 1000.0, 3,
+                 "lowpass", approx="chebyshev1", rp_db=0.5)
+    # N=5 load: series-first AND series-last (odd order)
+    load5 = st_lowpass(5, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    assert load5.elements[0].kind == "L_series"
+    assert load5.elements[-1].kind == "L_series"
+
+
+def test_chebyshev1_verify_rejects_tampered_elements():
+    """Resonance-style tamper (L x1.01, C /1.01) passes the structural
+    gates but breaks the Chebyshev re-analysis — caught loudly."""
+    lad = st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+    els = list(lad.elements)
+    els[0] = LCElement("L_series", els[0].value * 1.01)
+    els[1] = LCElement("C_shunt", els[1].value / 1.01)
+    tampered = STLadder(els, "load", 50.0, 1000.0, 3, "lowpass",
+                        approx="chebyshev1", rp_db=0.5)
+    f = np.logspace(math.log10(10.0), math.log10(100000.0), 4001)
+    with pytest.raises(STSynthesisError):
+        tampered.verify(f)
+
+
+def test_chebyshev1_describe():
+    text = st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1", 0.5).describe()
+    assert "Chebyshev-I (rp = 0.5 dB) lowpass LC ladder" in text
+    assert "R_S = 0 (shorted — ideal voltage source)" in text
+    assert "|H| = |V_out/V_src|" in text
+    text_c = st_highpass(3, 50.0, 1000.0, "current", "chebyshev1",
+                         1.0).describe()
+    assert "Chebyshev-I (rp = 1 dB) highpass LC ladder" in text_c
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in text_c
+    # the Butterworth describe is unchanged
+    assert st_lowpass(3, 50.0, 1000.0, "load").describe().startswith(
+        "Butterworth lowpass LC ladder")
+
+
+def test_cli_chebyshev_st_lowpass_load(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000", "--rp", "0.5",
+               "--lc", "--st", "load", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Chebyshev-I (rp = 0.5 dB) lowpass LC ladder" in out
+    assert "L1 = 10.715 mH" in out
+    assert "C2 = 4.13849 µF" in out
+    assert "L3 = 6.3514 mH" in out
+    assert "1/(1+eps^2·T_N(f/fc)^2)" in out
+    assert "|H(fc)| = -0.500 dB = −0.5 at the band edge" in out
+    assert "verified:" in out
+
+
+def test_cli_chebyshev_st_lowpass_current(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000", "--rp", "0.5",
+               "--lc", "--st", "current", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in out
+    assert "|Z_t(fc)| = 33.479 dB-ohm = 20·log10(r0) − 0.5" in out
+    assert "verified:" in out
+
+
+def test_cli_chebyshev_st_highpass_source(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "highpass",
+               "--order", "5", "--cutoff", "500", "--rp", "1.0",
+               "--lc", "--st", "source", "--r0", "75"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "R_S = 75 ohm, R_L = inf (open load)" in out
+    assert "T_N(fc/f)" in out
+    assert "|H(fc)| = -1.000 dB = −1 at the band edge" in out
+    assert "verified:" in out
+
+
+def test_cli_chebyshev_even_order_refused(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "4", "--cutoff", "1000", "--rp", "0.5",
+               "--lc", "--st", "load", "--r0", "50"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "ODD order only" in err
+    assert "DC theorem" in err
+
+
+def test_cli_chebyshev_cap_refused(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "19", "--cutoff", "1000", "--rp", "0.5",
+               "--lc", "--st", "load", "--r0", "50"])
+    assert rc == 2
+    assert r"verified for odd order ≤ 17" in capsys.readouterr().err
+
+
+def test_cli_chebyshev_auto_order_refuses_even(capsys):
+    """Auto order resolves the DOUBLY-terminated prototype's order (even
+    here) — the ST Chebyshev refusal fires with the theorem and the
+    actionable guidance instead of silently altering the order."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "auto", "--cutoff", "1000", "--rp", "0.5",
+               "--rs", "40", "--fstop", "3000", "--lc", "--st", "load",
+               "--r0", "50"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "ODD order only" in err
+    assert "n−1 / n+1" in err
+
+
+def test_cli_chebyshev_st_refuses_undefined_tools(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000", "--rp", "0.5",
+               "--lc", "--st", "load", "--lc-eseries", "E24", "--r0", "50"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "--lc-eseries" in err
+    assert "not defined" in err
