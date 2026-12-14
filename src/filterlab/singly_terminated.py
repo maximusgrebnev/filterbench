@@ -1,15 +1,24 @@
-"""Singly-terminated Butterworth LC ladders (R_S = 0 or R_L = ∞).
+"""Singly-terminated Butterworth LC ladders (R_S = 0, R_S = ∞, or R_L = ∞).
 
 Commercial Filter CAD manual, "Singly and Doubly Terminated Filters": doubly
 terminated filters have a finite nonzero termination at both ends; singly
 terminated filters have a finite nonzero termination at one end and an open
-or shorted termination at the other.  This module synthesizes the two
-voltage-driven singly-terminated Butterworth lowpass / highpass ladders:
+or shorted termination at the other — "singly terminated filters are
+supported for shorted voltage sources, open current sources, and open
+loads".  This module synthesizes all three modes:
 
   side="load"    R_S = 0 (ideal voltage source — the manual's "Source Res 0
-                 / Voltage source" entry), R_L = r0 finite.  The shorted
-                 source absorbs any shunt element at the input, so the
-                 ladder must START with a series element.
+                 / Voltage source" entry, the *shorted voltage source*),
+                 R_L = r0 finite.  The shorted source absorbs any shunt
+                 element at the input, so the ladder must START with a
+                 series element.
+
+  side="current" R_S = ∞ (ideal current source — the manual's "Source Res
+                 Inf / Current source" entry, the *open current source*),
+                 R_L = r0 finite.  The open source absorbs any series
+                 element at the input (it carries the full source current,
+                 so it is unobservable in the transimpedance), hence the
+                 ladder must START with a shunt element.
 
   side="source"  R_S = r0 finite, R_L = ∞ (open load — the manual's
                  "Load Res Inf" entry, "useful for designs with ... no
@@ -22,17 +31,21 @@ Transfer definition.  For singly-terminated filters S-parameters and the
 transducer gain are NOT defined — there is no matched reference impedance;
 the manual says exactly this ("S parameters are not available because S
 parameters are not defined for singly terminated filters").  The meaningful
-quantity is the voltage transfer H = V_out / V_src, and the Butterworth
-target is
+quantity is the voltage transfer H = V_out / V_src (voltage-driven modes)
+or the transimpedance Z_t = V_out / I_src (current-driven mode), and the
+Butterworth target is
 
     |H(jw)|^2 = 1 / (1 + (w/wc)^(2N))                 (lowpass)
     |H(jw)|^2 = (w/wc)^(2N) / (1 + (w/wc)^(2N))       (highpass, dual)
+    |Z_t(jw)|^2 = r0^2 / (1 + (w/wc)^(2N))            (lowpass, current)
+    |Z_t(jw)|^2 = r0^2 (w/wc)^(2N) / (1 + (w/wc)^(2N))  (highpass, current)
 
 Derivation (Cauer method I).  With the element-chain ABCD = [[A, B], [C, D]]
 (thevenin-source form H = 1/[(A + R_S·C) + (B + R_S·D)/R_L]):
 
     side="load":    H = 1 / (A + B/r0)    →   A + B = B_N(s)   (normalized)
     side="source":  H = 1 / (A + r0·C)    →   A + C = B_N(s)   (normalized)
+    side="current": Z_t = 1 / (C + D/r0)  →   C + D = B_N(s)   (normalized)
 
 where B_N(s) is the N-th order Butterworth polynomial (B_N(0) = 1).  That
 the denominator polynomial *is* B_N follows from |P(jw)|^2 = 1 + w^(2N)
@@ -56,6 +69,22 @@ the sign fixed by P(0) = 1.  Two structural facts make the synthesis exact:
      pure positive multiple of s).  Z_out = odd/even and Z_in = even/odd are
      exact reciprocals of one another, which is why the two solutions are
      ladder mirrors: g_source(n) == reverse(g_load(n)) for every n.
+
+The current-driven mode is the J-dual of the load side — no new synthesis.
+Dualizing every element kind in place (same g-values, same order) conjugates
+the chain ABCD by J = [[0, 1], [1, 0]] (series Z ↔ shunt Y = Z in
+normalized units), so M_current = J·M_load·J: the dual ladder's C + D equals
+the load ladder's A + B.  The transimpedance requirement C + D = B_N is
+therefore read off the *same* continued fraction, the g-table is shared
+(g_current == g_load, endpoint identities included), and
+
+    Z_t(current ladder) = r0 · H(load-side ladder)   (identical networks,
+                                                      dual terminations)
+
+holds exactly — measured to 4e-13 relative over N = 1..13, both responses,
+at random complex s.  Structurally: the ideal current source absorbs input
+*series* elements (mirror image of the shorted voltage source absorbing
+input shunts), so the current-side ladder starts shunt.
 
 Endpoint identities (exact, verified for N = 1..14 to 1e-12): the element
 nearest the termination is g = sin(π/2N), and the input-end element is
@@ -86,7 +115,14 @@ Verification chain (every synthesis re-analyzes itself before returning):
     at random complex s (worst 5.2e-15 relative over N = 1..13, both sides,
     both responses); hand-derived N ≤ 2 element values; every resonator at
     f0 (L·C·w0² = 1 to 1e-12); band edges at |H|² = 1/2; the band-level
-    mirror H_source == H_load (1.1e-15).
+    mirror H_source == H_load (1.1e-15);
+  * the current-driven mode: the grid-free transimpedance identity
+    Z_t(s) = r0/B_N(s/wc) (LP) / r0·(s/wc)^N/B_N(s/wc) (HP) at random
+    complex s (worst 4.0e-13 relative over N = 1..13); the cross-identity
+    Z_t(current) == r0·H(load-side) tying it to the voltage-driven engine;
+    hand-derived N ≤ 3 element values; Z_t(0) = r0 (LP) / 0 (HP),
+    Z_t(∞) = 0 (LP) / r0 (HP), |Z_t(wc)|² = r0²/2; the order-aware dB
+    fidelity carries over digit-for-digit (3.1e-8 dB at N = 30, same as LP).
 
 Band ladders.  A Butterworth *band* response is the lowpass B_N composed
 with the band mapping — H(s) = 1/B_N(Omega(s)), with
@@ -106,6 +142,10 @@ f1/100..f2·100 in the log domain, with the same order-aware tolerance as
 the LP/HP engine: the limiting precision is B_N's coefficients, which the
 mapping does not touch — measured band fidelity tracks the LP fidelity to
 the last digit for N ≤ 40 (7.1e-5 dB at N = 40, both responses).
+Current-driven band ladders are roadmap: the band engine's verified metric
+is |H| = V_out/V_src, undefined for current drive (a transimpedance verify,
+Z_t = r0/B_N(Omega), must be derived and pinned first) — the band
+synthesizers refuse side="current" rather than verify nothing.
 
 Scope: Butterworth only (the synthesis targets B_N(s); other families are
 roadmap — not stubbed with unverified formulas).  Finite-Q / E-series /
@@ -120,7 +160,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .lc import LCElement, LCLadder, _si, ladder_transfer
+from .lc import LCElement, LCLadder, _si, ladder_abcd, ladder_transfer
 from .lc_band import (_butterworth_spec_db, _validate_band, band_map_omega,
                       band_transform)
 
@@ -136,7 +176,7 @@ __all__ = [
     "st_highpass_g",
 ]
 
-_SIDES = ("load", "source")
+_SIDES = ("load", "source", "current")
 _SERIES_KINDS = ("L_series", "C_series")
 _SHUNT_KINDS = ("C_shunt", "L_shunt")
 
@@ -149,7 +189,8 @@ def _check_order_side(n: int, side: str) -> None:
     if not isinstance(n, (int, np.integer)) or n < 1:
         raise ValueError(f"order must be a positive integer (got {n!r})")
     if side not in _SIDES:
-        raise ValueError(f"side must be 'load' or 'source' (got {side!r})")
+        raise ValueError(
+            f"side must be 'load', 'source', or 'current' (got {side!r})")
 
 
 def _check_scale(r0: float, fc: float) -> None:
@@ -250,7 +291,19 @@ def _cauer_g_values(n: int, side: str) -> tuple[list[float], list[str]]:
     starts by inverting (F(∞) = 0): the ladder for that immittance then
     begins with a shunt element, which is exactly the structural rule for
     each side (load: start series; source: end shunt).
+
+    The current side (R_S = ∞, ideal current source) is the J-dual of the
+    load side: dualizing every kind in place conjugates the chain ABCD by
+    J = [[0,1],[1,0]] (M_current = J·M_load·J, swapping A<->D, B<->C), so
+    its transimpedance requirement C + D = B_N reads off the *same*
+    continued fraction — the g-table is shared and the kinds are dualized
+    (the ladder starts shunt: input series elements are unobservable in
+    Z_t = 1/(C + D/r0) because they carry the full source current).
     """
+    if side == "current":
+        # J-dual of the load side: same continued fraction, kinds dualized
+        gvals, kinds = _cauer_g_values(n, "load")
+        return gvals, ["shunt" if k == "series" else "series" for k in kinds]
     bn = _butterworth_poly(n)
     even = np.zeros(n + 1)
     even[0::2] = bn[0::2]
@@ -323,16 +376,20 @@ def _hp_elements(gvals: list[float], kinds: list[str],
 class STLadder:
     """Singly-terminated Butterworth LC ladder.
 
-    ``side`` is "load" (R_S = 0 ideal voltage source, R_L = r0) or "source"
-    (R_S = r0, R_L = ∞ open load).  ``order`` is the element count = realized
-    pole order (LP/HP — no band doubling exists here).  ``response`` is
+    ``side`` is "load" (R_S = 0 ideal voltage source, R_L = r0), "current"
+    (R_S = ∞ ideal current source, R_L = r0), or "source" (R_S = r0,
+    R_L = ∞ open load).  ``order`` is the element count = realized pole
+    order (LP/HP — no band doubling exists here).  ``response`` is
     "lowpass" or "highpass".
 
     Only the element-chain analysis is meaningful on this class: transducer
     gain and S-parameters are undefined for singly-terminated filters (see
     the module docstring).  :meth:`transfer` / :meth:`transfer_db` give the
-    voltage transfer H = V_out / V_src; :meth:`verify` re-analyzes the
-    network against the defining Butterworth target.
+    voltage transfer H = V_out / V_src (voltage-driven sides); for
+    side="current" the defined metric is the transimpedance
+    :meth:`transfer_zt` Z_t = V_out / I_src (= r0·H of the J-dual load-side
+    ladder).  :meth:`verify` re-analyzes the network against the defining
+    Butterworth target in whichever metric the side defines.
     """
 
     elements: list[LCElement]
@@ -345,7 +402,8 @@ class STLadder:
     def __post_init__(self):
         if self.side not in _SIDES:
             raise ValueError(
-                f"side must be 'load' or 'source' (got {self.side!r})")
+                f"side must be 'load', 'source', or 'current' "
+                f"(got {self.side!r})")
         if self.response not in ("lowpass", "highpass"):
             raise ValueError(
                 "response must be 'lowpass' or 'highpass' — singly-terminated "
@@ -368,6 +426,12 @@ class STLadder:
             raise ValueError(
                 "load-side ladder must start with a series element — an "
                 "input shunt is absorbed by the shorted (ideal voltage) source")
+        if self.side == "current" and not shunt[0]:
+            raise ValueError(
+                "current-side ladder must start with a shunt element — an "
+                "input series element is absorbed by the open (ideal "
+                "current) source: it carries the full source current and is "
+                "unobservable in Z_t = V_out/I_src")
         if self.side == "source" and not shunt[-1]:
             raise ValueError(
                 "source-side ladder must end with a shunt element — an "
@@ -392,44 +456,87 @@ class STLadder:
 
     @property
     def r_source(self) -> float:
-        """0.0 (load side — ideal voltage source) or r0 (source side)."""
-        return 0.0 if self.side == "load" else self.r0
+        """0.0 (load — ideal voltage source), ∞ (current — ideal current
+        source), or r0 (source side)."""
+        if self.side == "load":
+            return 0.0
+        return math.inf if self.side == "current" else self.r0
 
     @property
     def r_load(self) -> float:
-        """r0 (load side) or ∞ (source side — open load)."""
-        return self.r0 if self.side == "load" else math.inf
+        """r0 (load / current sides) or ∞ (source side — open load)."""
+        return math.inf if self.side == "source" else self.r0
 
     def to_ladder(self) -> LCLadder:
         """Bridge to the shared ABCD machinery.
 
-        NOTE: only the element-chain analysis (``ladder_abcd`` /
-        ``ladder_transfer``) is meaningful on the result — ``ladder_gt_db``
-        and ``ladder_s_params`` assume a matched reference impedance and are
-        undefined for this termination.
+        NOTE: only the element-chain analysis (``ladder_abcd``) is
+        meaningful on the result — ``ladder_transfer`` assumes a thevenin
+        source (its R_S·C term diverges at R_S = ∞), and ``ladder_gt_db`` /
+        ``ladder_s_params`` assume a matched reference impedance; both are
+        undefined for this termination.  For side="current" use
+        :meth:`transfer_zt`, which reads the ABCD directly.
         """
         return LCLadder(list(self.elements), self.r_source, self.r_load,
                         self.cutoff_hz, self.order, self.response)
 
     def transfer(self, s) -> np.ndarray:
-        """H(s) = V_out / V_src — the only transfer meaningful here.
+        """H(s) = V_out / V_src — the voltage-driven sides' metric.
 
         Load side: 1/(A + B/r0);  source side: 1/(A + r0·C).  Both are the
         IEEE limits of the shared thevenin-form ``ladder_transfer``.
+        Undefined for side="current" (an ideal current source has no EMF) —
+        use :meth:`transfer_zt` there.
         """
+        if self.side == "current":
+            raise ValueError(
+                "voltage transfer H = V_out/V_src is undefined for current "
+                "drive (R_S = ∞ — the ideal current source has no EMF); the "
+                "defined metric is the transimpedance Z_t = V_out/I_src, "
+                "see transfer_zt()")
         return ladder_transfer(self.to_ladder(), s)
 
+    def transfer_zt(self, s) -> np.ndarray:
+        """Z_t(s) = V_out / I_src — the transimpedance (side="current").
+
+        With the ideal current source at the input, I_in = I_src and
+        I_out = V_out/r0, so the ABCD gives I_src = V_out·(C + D/r0) and
+
+            Z_t = 1/(C + D/r0) = r0/B_N(s/wc)          (lowpass)
+            Z_t = r0·(s/wc)^N/B_N(s/wc)                (highpass)
+
+        Equivalently Z_t = r0·H of the J-dual load-side ladder (the dual
+        ABCD swaps A<->D, B<->C, so C + D reads the same B_N).  Units: ohm.
+        """
+        if self.side != "current":
+            raise ValueError(
+                f"transimpedance is the defined metric for side='current' "
+                f"(got side={self.side!r}); the 'load'/'source' sides are "
+                "voltage-driven — use transfer() for H = V_out/V_src")
+        total = ladder_abcd(self.to_ladder(), s)
+        c, d = total[..., 1, 0], total[..., 1, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return 1.0 / (c + d / self.r_load)
+
     def transfer_db(self, f_hz) -> np.ndarray:
-        """20·log10|H| in dB.  For highpass, f = 0 is the honest −∞ limit
-        (element impedances diverge); keep sweeps strictly above 0."""
+        """20·log10 of the side's metric: |H| in dB (voltage-driven) or
+        |Z_t| in dB-ohm (current-driven).  For highpass, f = 0 is the
+        honest −∞ limit (element impedances diverge); keep sweeps strictly
+        above 0."""
         f = np.atleast_1d(np.asarray(f_hz, dtype=float))
         with np.errstate(divide="ignore", invalid="ignore"):
-            mag = np.abs(self.transfer(2j * np.pi * f))
+            if self.side == "current":
+                mag = np.abs(self.transfer_zt(2j * np.pi * f))
+            else:
+                mag = np.abs(self.transfer(2j * np.pi * f))
             return 20.0 * np.log10(mag)
 
     def describe(self) -> str:
         if self.side == "load":
             term = (f"R_S = 0 (shorted — ideal voltage source), "
+                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+        elif self.side == "current":
+            term = (f"R_S = inf (open — ideal current source), "
                     f"R_L = {self.r0:g} ohm — singly terminated at the load")
         else:
             term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
@@ -443,20 +550,25 @@ class STLadder:
             pos = "series" if "series" in el.kind else "shunt"
             lines.append(f"  {el.kind[0]}{i} = {_si(el.value, unit)}"
                          f"  ({pos})")
+        metric = ("|Z_t| = |V_out/I_src| (dB-ohm)"
+                  if self.side == "current" else "|H| = |V_out/V_src|")
         lines.append("  note: S-parameters / transducer gain are undefined "
-                     "for singly-terminated ladders; the verified metric is "
-                     "|H| = |V_out/V_src|")
+                     f"for singly-terminated ladders; the verified metric is "
+                     f"{metric}")
         return "\n".join(lines)
 
     def verify(self, f_hz=None, tol_db: float | None = None) -> float:
-        """Re-analyze the network; compare |H|² to the Butterworth target.
+        """Re-analyze the network; compare the side's metric² to the
+        Butterworth target.
 
-        Default grid: four decades around fc (2001 points).  ``tol_db``
-        None selects the order-aware default (:func:`_default_tol_db`);
-        an explicit value is honored exactly.  Returns the max |Δ| in dB;
-        raises :class:`STSynthesisError` above the tolerance — a wrong
-        g-formula or denormalization fails loudly instead of printing bad
-        coils.
+        Voltage-driven sides: |H|² vs 1/(1+(w/wc)^2N) (LP) or its
+        highpass dual.  Current-driven: |Z_t|² vs r0²/(1+(w/wc)^2N) —
+        i.e. the same target offset by 20·log10(r0) dB-ohm.  Default grid:
+        four decades around fc (2001 points).  ``tol_db`` None selects the
+        order-aware default (:func:`_default_tol_db`); an explicit value is
+        honored exactly.  Returns the max |Δ| in dB; raises
+        :class:`STSynthesisError` above the tolerance — a wrong g-formula
+        or denormalization fails loudly instead of printing bad coils.
         """
         if tol_db is None:
             tol_db = _default_tol_db(self.order)
@@ -471,6 +583,8 @@ class STLadder:
             target_db = -10.0 * np.log10(1.0 + wn ** (2 * self.order))
         else:
             target_db = -10.0 * np.log10(1.0 + wn ** (-2 * self.order))
+        if self.side == "current":
+            target_db = target_db + 20.0 * math.log10(self.r0)  # dB-ohm
         got_db = self.transfer_db(f)
         err = float(np.max(np.abs(got_db - target_db)))
         if not math.isfinite(err) or err > tol_db:
@@ -527,7 +641,14 @@ class STBandLadder:
     def __post_init__(self):
         if self.side not in _SIDES:
             raise ValueError(
-                f"side must be 'load' or 'source' (got {self.side!r})")
+                f"side must be 'load', 'source', or 'current' "
+                f"(got {self.side!r})")
+        if self.side == "current":
+            raise ValueError(
+                "current-driven (R_S = inf) band ladders are roadmap — the "
+                "band engine's verified metric is |H| = V_out/V_src, "
+                "undefined for current drive; a transimpedance verify "
+                "(Z_t = r0/B_N(Omega)) must be derived and pinned first")
         if self.response not in ("bandpass", "bandstop"):
             raise ValueError(
                 "response must be 'bandpass' or 'bandstop' — a band ladder "
@@ -725,6 +846,11 @@ def st_lowpass_g(n: int, side: str) -> np.ndarray:
     L_k = g_k·r0/wc, shunt C_k = g_k/(r0·wc).  Endpoint identities (exact):
     the element nearest the termination has g = sin(π/2N), the input-end
     element g = N·sin(π/2N) — mirrored on the source side.
+
+    side="current" shares the "load" g-table (J-dual: the transimpedance
+    requirement C + D = B_N reads off the same continued fraction); its
+    kinds are the load-side kinds dualized in place, so the ladder starts
+    shunt.
     """
     _check_order_side(n, side)
     gvals, _ = _cauer_g_values(n, side)
@@ -736,6 +862,7 @@ def st_highpass_g(n: int, side: str) -> np.ndarray:
 
     Same Cauer solution as the lowpass (the dual map is applied at
     denormalization): series C_k = 1/(g_k·r0·wc), shunt L_k = r0/(g_k·wc).
+    side="current" shares the "load" table as above.
     """
     _check_order_side(n, side)
     gvals, _ = _cauer_g_values(n, side)
@@ -746,6 +873,9 @@ def st_lowpass(n: int, r0: float, fc: float, side: str) -> STLadder:
     """Synthesize (and self-verify) a singly-terminated Butterworth lowpass.
 
     ``side`` "load": R_S = 0 (ideal voltage source), R_L = r0.
+    ``side`` "current": R_S = ∞ (ideal current source), R_L = r0 — the
+    manual's "open current source" mode; the verified metric is the
+    transimpedance Z_t = V_out/I_src = r0/B_N(s/wc) (dB-ohm).
     ``side`` "source": R_S = r0, R_L = ∞ (open load).
     """
     _check_order_side(n, side)
@@ -760,7 +890,8 @@ def st_lowpass(n: int, r0: float, fc: float, side: str) -> STLadder:
 
 def st_highpass(n: int, r0: float, fc: float, side: str) -> STLadder:
     """Synthesize (and self-verify) a singly-terminated Butterworth highpass
-    (element-wise dual of :func:`st_lowpass`)."""
+    (element-wise dual of :func:`st_lowpass`; ``side`` "current" verified
+    via transimpedance Z_t = r0·(s/wc)^N/B_N(s/wc), dB-ohm)."""
     _check_order_side(n, side)
     _check_scale(r0, fc)
     gvals, kinds = _cauer_g_values(n, side)
@@ -780,6 +911,12 @@ def _st_band(n: int, r0: float, f1: float, f2: float, side: str,
     re-verifies against the composed band spec |H|² = 1/(1+|Omega|^{2N}).
     """
     _check_order_side(n, side)
+    if side == "current":
+        raise ValueError(
+            "current-driven (R_S = inf) band ladders are roadmap — the "
+            "band engine's verified metric is |H| = V_out/V_src, undefined "
+            "for current drive; a transimpedance verify "
+            "(Z_t = r0/B_N(Omega)) must be derived and pinned first")
     _validate_band(f1, f2)
     _check_scale(r0, math.sqrt(f1 * f2))
     # normalized prototype: wc = 2π·fc = 1 rad/s  ⇒  fc = 1/(2π) Hz

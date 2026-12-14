@@ -81,11 +81,15 @@ def _build_parser() -> argparse.ArgumentParser:
                         "less passband intrusion)")
     d.add_argument("--lc", action="store_true",
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
-    d.add_argument("--st", default=None, choices=["load", "source"],
+    d.add_argument("--st", default=None, choices=["load", "source", "current"],
                    help="singly-terminated LC ladder (Butterworth "
-                         "LP/HP/BP/BS): "
-                         "'load' = R_S 0 (ideal voltage source) + R_L = --r0; "
-                         "'source' = R_S = --r0 + open load (R_L = inf). "
+                         "LP/HP/BP/BS; 'current' LP/HP only): "
+                         "'load' = R_S 0 (shorted — ideal voltage source) "
+                         "+ R_L = --r0; "
+                         "'source' = R_S = --r0 + open load (R_L = inf); "
+                         "'current' = R_S inf (open — ideal current source) "
+                         "+ R_L = --r0, verified via transimpedance "
+                         "Z_t = V_out/I_src. "
                          "Requires --lc.  S-parameters and transducer gain "
                          "are undefined for singly-terminated ladders, so "
                          "--lc-q / --lc-eseries / --lc-mc / --lc-s2p / "
@@ -387,12 +391,13 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
 def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
     """Print a singly-terminated Butterworth LP/HP/BP/BS ladder, self-verified.
 
-    The verified metric is |H| = |V_out/V_src| — S-parameters and transducer
-    gain are undefined for this termination (the CLI already refused the
-    G_T/S-based tools together with --st).  Band ladders are the band
-    transform of the ST lowpass prototype (the manual's diplexer
-    construction); the spec is |H|² = 1/(1+|Omega|^{2N}) at the mapped
-    frequency.
+    The verified metric is |H| = |V_out/V_src| (voltage-driven sides) or the
+    transimpedance |Z_t| = |V_out/I_src| in dB-ohm (side="current") —
+    S-parameters and transducer gain are undefined for this termination (the
+    CLI already refused the G_T/S-based tools together with --st).  Band
+    ladders are the band transform of the ST lowpass prototype (the manual's
+    diplexer construction); the spec is |H|² = 1/(1+|Omega|^{2N}) at the
+    mapped frequency.
     """
     from .lc_band import BandTransformError
     from .singly_terminated import (STSynthesisError, st_bandpass,
@@ -430,10 +435,16 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
         err = lad.verify(f)
-        gt = lad.transfer_db(np.array([spec.cutoff_hz]))[0]
-        print(f"  verified: ABCD re-analysis matches the Butterworth |H|^2 = "
-              f"1/(1+(f/fc)^2N) target to {err:.1e} dB over four decades "
-              f"(|H(fc)| = {gt:.3f} dB)")
+        at_fc = lad.transfer_db(np.array([spec.cutoff_hz]))[0]
+        if side == "current":
+            print(f"  verified: ABCD re-analysis matches the Butterworth "
+                  f"transimpedance |Z_t|^2 = r0^2/(1+(f/fc)^2N) target to "
+                  f"{err:.1e} dB-ohm over four decades "
+                  f"(|Z_t(fc)| = {at_fc:.3f} dB-ohm = 20·log10(r0) − 3.010)")
+        else:
+            print(f"  verified: ABCD re-analysis matches the Butterworth "
+                  f"|H|^2 = 1/(1+(f/fc)^2N) target to {err:.1e} dB over four "
+                  f"decades (|H(fc)| = {at_fc:.3f} dB)")
 
 
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
@@ -646,6 +657,14 @@ def cmd_design(args: argparse.Namespace) -> int:
             print("error: --st selects the LC ladder's terminations — use "
                   "it together with --lc", file=sys.stderr)
             return 2
+        if args.st == "current" and args.type in ("bandpass", "bandstop"):
+            print("error: --st current (open current source) covers LP/HP "
+                  "ladders — current-driven band ladders are roadmap (the "
+                  "band engine's verified metric |H| = V_out/V_src is "
+                  "undefined for current drive; a transimpedance verify "
+                  "Z_t = r0/B_N(Omega) must be derived and pinned first)",
+                  file=sys.stderr)
+            return 2
         blocked = [flag for flag, on in (
             ("--lc-q", args.lc_q is not None),
             ("--lc-eseries", args.lc_eseries is not None),
@@ -654,12 +673,14 @@ def cmd_design(args: argparse.Namespace) -> int:
             ("--lc-spice", args.lc_spice is not None),
         ) if on]
         if blocked:
+            metric = ("|Z_t| = |V_out/I_src| (dB-ohm)"
+                      if args.st == "current" else "|H| = |V_out/V_src|")
             print("error: " + ", ".join(blocked) + " analyze transducer "
                   "gain / S-parameters, which are not defined for "
                   "singly-terminated ladders (no matched reference "
                   "impedance — the manual: 'S parameters are not defined "
                   "for singly terminated filters'); the verified metric "
-                  "is |H| = |V_out/V_src|.  ST variants of those tools "
+                  f"is {metric}.  ST variants of those tools "
                   "are roadmap.", file=sys.stderr)
             return 2
     try:

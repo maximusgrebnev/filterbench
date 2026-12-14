@@ -24,6 +24,17 @@ ringing at exactly f0 = sqrt(f1·f2) (L·C·w0² = 1); the grid-free algebraic
 identity H_band(s) = 1/B_N(Omega(s)) at random complex s; band edges at
 |H|² = 1/2; the bandstop center null; the BP geometric symmetry
 |H(w0²/w)| = |H(w)|; and the band-level mirror H_source == H_load.
+
+The current-driven mode (side="current": R_S = ∞ ideal current source,
+R_L = r0 — the manual's "open current source") is the J-dual of the load
+side: dualizing every element kind in place conjugates the chain ABCD by
+J = [[0,1],[1,0]], so Z_t = V_out/I_src = r0·H of the load-side ladder and
+the g-table is shared.  Anchors: the grid-free identity
+Z_t(s) = r0/B_N(s/wc) (LP) / r0·(s/wc)^N/B_N(s/wc) (HP); the cross-identity
+against the *shipped load-side engine*; hand-derived N ≤ 3 values;
+Z_t(0)/Z_t(∞)/|Z_t(wc)| anchors; the shunt-first structural gate (input
+series elements are unobservable in Z_t); and the order-aware dB fidelity
+carried over digit-for-digit.
 """
 from __future__ import annotations
 
@@ -878,6 +889,318 @@ def test_cli_band_auto_order_with_st(capsys):
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "auto", "--cutoff", "900", "--cutoff2", "1100",
                "--fstop", "2000", "--rs", "40", "--lc", "--st", "load"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "singly-terminated" in out
+    assert "verified:" in out
+
+
+# ---------------------------------------------------------------------------
+# the current-driven mode — the manual's "open current source"
+# (R_S = inf ideal current source, R_L = r0): the J-dual of the load side.
+# Dualizing every kind in place conjugates the chain ABCD by J = [[0,1],[1,0]],
+# so Z_t = V_out/I_src = r0·H(load-side ladder) and the g-table is shared.
+# ---------------------------------------------------------------------------
+
+def test_current_hand_derived_values():
+    """Hand-derived element values for N = 1..3, both responses — the
+    load-side g-values with dualized kinds (shunt-first), denormalized by
+    the same LP/HP formulas."""
+    r0, fc = 50.0, 1000.0
+    wc = 2 * math.pi * fc
+    S2 = math.sqrt(2.0)
+
+    # N=1: g=[1] (load side starts series) -> current side [shunt]
+    lp1 = st_lowpass(1, r0, fc, "current")
+    assert lp1.elements[0].kind == "C_shunt"
+    assert lp1.elements[0].value == pytest.approx(1.0 / (r0 * wc), rel=1e-12)
+    hp1 = st_highpass(1, r0, fc, "current")
+    assert hp1.elements[0].kind == "L_shunt"
+    assert hp1.elements[0].value == pytest.approx(r0 / wc, rel=1e-12)
+
+    # N=2: load g = [sqrt2 (S), 1/sqrt2 (h)] -> current [h C sqrt2, S L 1/sqrt2]
+    lp2 = st_lowpass(2, r0, fc, "current")
+    assert [e.kind for e in lp2.elements] == ["C_shunt", "L_series"]
+    assert [e.value for e in lp2.elements] == pytest.approx(
+        [S2 / (r0 * wc), r0 / (S2 * wc)], rel=1e-12)
+    hp2 = st_highpass(2, r0, fc, "current")
+    assert [e.kind for e in hp2.elements] == ["L_shunt", "C_series"]
+    assert [e.value for e in hp2.elements] == pytest.approx(
+        [r0 / (S2 * wc), S2 / (r0 * wc)], rel=1e-12)
+
+    # N=3: load g = [3/2, 4/3, 1/2], kinds [S,h,S] -> current [h,S,h]
+    lp3 = st_lowpass(3, r0, fc, "current")
+    assert [e.kind for e in lp3.elements] == ["C_shunt", "L_series",
+                                              "C_shunt"]
+    assert [e.value for e in lp3.elements] == pytest.approx(
+        [1.5 / (r0 * wc), (4 / 3) * r0 / wc, 0.5 / (r0 * wc)], rel=1e-12)
+    hp3 = st_highpass(3, r0, fc, "current")
+    assert [e.kind for e in hp3.elements] == ["L_shunt", "C_series",
+                                              "L_shunt"]
+    assert [e.value for e in hp3.elements] == pytest.approx(
+        [(2 / 3) * r0 / wc, 3 / (4 * r0 * wc), 2 * r0 / wc], rel=1e-12)
+
+
+def test_current_g_table_shared_with_load():
+    """The J-dual reads off the same continued fraction: the g-table is
+    identical to the load side, endpoint identities included (input end
+    g = N·sin(pi/2N), termination end g = sin(pi/2N))."""
+    for n in range(1, 11):
+        assert st_lowpass_g(n, "current") == pytest.approx(
+            st_lowpass_g(n, "load"), rel=1e-14)
+        assert st_highpass_g(n, "current") == pytest.approx(
+            st_highpass_g(n, "load"), rel=1e-14)
+        g = st_lowpass_g(n, "current")
+        tol = 1e-10 * max(1.0, float(np.max(np.abs(_butterworth_poly(n)))) / 1e4)
+        assert abs(g[0] - n * math.sin(math.pi / (2 * n))) < max(tol, 1e-10)
+        assert abs(g[-1] - math.sin(math.pi / (2 * n))) < 1e-11
+
+
+def test_current_identity_grid_free():
+    """Grid-free: Z_t(s) = r0/B_N(s/wc) (LP) / r0·(s/wc)^N/B_N(s/wc) (HP)
+    at random complex s — the whole synthesis claim in one line."""
+    rng = np.random.default_rng(7)
+    r0, fc = 50.0, 1000.0
+    wc = 2 * math.pi * fc
+    for n in (1, 2, 3, 5, 8):
+        bn = _butterworth_poly(n)
+        for response in ("lowpass", "highpass"):
+            fn = st_lowpass if response == "lowpass" else st_highpass
+            lad = fn(n, r0, fc, "current")
+            for _ in range(25):
+                sn = complex(rng.uniform(-5.0, 5.0), rng.uniform(0.3, 30.0))
+                if response == "lowpass":
+                    want = r0 / np.polyval(bn, sn)
+                else:
+                    want = r0 * sn ** n / np.polyval(bn, sn)
+                got = complex(lad.transfer_zt(sn * wc).item())
+                assert abs(got - want) / max(abs(want), 1e-300) < 1e-10
+
+
+def test_current_cross_identity_load_side():
+    """Z_t(current ladder) == r0 · H(load-side ladder) — mode 2 tied
+    pointwise to the *shipped, independently verified* voltage-driven
+    engine (the J-duality: dual ABCD swaps A<->D, B<->C)."""
+    rng = np.random.default_rng(11)
+    r0, fc = 600.0, 2500.0
+    wc = 2 * math.pi * fc
+    for n in (1, 2, 3, 4, 5, 8):
+        for response in ("lowpass", "highpass"):
+            fn = st_lowpass if response == "lowpass" else st_highpass
+            cur = fn(n, r0, fc, "current")
+            volt = fn(n, r0, fc, "load")
+            for _ in range(20):
+                s = complex(rng.uniform(-4.0, 4.0), rng.uniform(0.5, 20.0)) * wc
+                zt = complex(cur.transfer_zt(s).item())
+                h = complex(volt.transfer(s).item())
+                assert abs(zt - r0 * h) / max(abs(r0 * h), 1e-300) < 1e-12
+
+
+@pytest.mark.parametrize("response", ["lowpass", "highpass"])
+@pytest.mark.parametrize("n", [1, 3, 5])
+def test_current_anchors(response, n):
+    """Z_t(0) = r0 (LP) / 0 (HP);  Z_t(inf) = 0 (LP) / r0 (HP);
+    |Z_t(wc)|^2 = r0^2/2 — the transimpedance analog of the |H| anchors."""
+    r0, fc = 50.0, 1000.0
+    wc = 2 * math.pi * fc
+    fn = st_lowpass if response == "lowpass" else st_highpass
+    lad = fn(n, r0, fc, "current")
+    z0 = complex(lad.transfer_zt(1e-13 * 1j * wc).item())
+    zinf = complex(lad.transfer_zt(1j * wc * 1e7).item())
+    zwc = complex(lad.transfer_zt(1j * wc).item())
+    if response == "lowpass":
+        assert abs(z0 - r0) < 1e-6 * r0
+        assert abs(zinf) < 1e-6 * r0
+    else:
+        assert abs(z0) < 1e-6 * r0
+        assert abs(zinf - r0) < 1e-3 * r0
+    assert abs(abs(zwc) ** 2 - r0 ** 2 / 2) < 1e-9 * r0 ** 2
+
+
+@pytest.mark.parametrize("n", [1, 3, 5, 8])
+@pytest.mark.parametrize("r0", [50.0, 600.0])
+@pytest.mark.parametrize("response", ["lowpass", "highpass"])
+def test_current_verify_sweep(n, r0, response):
+    """|Z_t| re-analysis (dB-ohm) vs the r0-offset Butterworth target —
+    same order-aware tolerance law as the voltage-driven sides."""
+    fn = st_lowpass if response == "lowpass" else st_highpass
+    lad = fn(n, r0, 1000.0, "current")
+    assert lad.verify() <= 1e-9
+
+
+@pytest.mark.parametrize("n", [20, 24, 30])
+@pytest.mark.parametrize("response", ["lowpass", "highpass"])
+def test_current_high_order(n, response):
+    """The fidelity is B_N-coefficient-limited exactly as the LP engine —
+    measured: 4.8e-12 dB @ N=16, 2.6e-10 @ N=24, 3.1e-8 @ N=30 (dB-ohm)."""
+    fn = st_lowpass if response == "lowpass" else st_highpass
+    lad = fn(n, 50.0, 1000.0, "current")
+    lim = {20: 1e-9, 24: 1e-8, 30: 1e-6}[n]
+    assert lad.verify() <= lim
+
+
+def test_current_describe():
+    text = st_lowpass(3, 50.0, 1000.0, "current").describe()
+    assert "R_S = inf (open — ideal current source)" in text
+    assert "R_L = 50 ohm" in text
+    assert "singly terminated at the load" in text
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in text
+    assert "undefined" in text
+
+
+def test_current_to_ladder_bridge():
+    lad = st_lowpass(3, 50.0, 1000.0, "current")
+    ll = lad.to_ladder()
+    assert ll.r_source == math.inf
+    assert ll.r_load == 50.0
+    assert ll.order == 3 and ll.response == "lowpass"
+    assert lad.r_source == math.inf and lad.r_load == 50.0
+
+
+def test_current_metric_strictness():
+    """Each metric is only defined on its drive: transfer() refuses
+    side='current' (no EMF), transfer_zt() refuses the voltage-driven
+    sides — no silently meaningless numbers."""
+    cur = st_lowpass(3, 50.0, 1000.0, "current")
+    volt = st_lowpass(3, 50.0, 1000.0, "load")
+    with pytest.raises(ValueError, match="undefined for current drive"):
+        cur.transfer(2j)
+    with pytest.raises(ValueError, match=r"side='current'"):
+        volt.transfer_zt(2j)
+    src = st_lowpass(3, 50.0, 1000.0, "source")
+    with pytest.raises(ValueError, match=r"side='current'"):
+        src.transfer_zt(2j)
+
+
+def test_current_structural_gates():
+    # series-first current ladder: the input series element is unobservable
+    # in Z_t (it carries the full source current) — not the synthesis
+    with pytest.raises(ValueError, match="start with a shunt"):
+        STLadder([LCElement("L_series", 1e-3), LCElement("C_shunt", 1e-6)],
+                 "current", 50.0, 1000.0, 2, "lowpass")
+    # bad side value mentions all three modes
+    with pytest.raises(ValueError, match="load.*source.*current"):
+        st_lowpass(3, 50.0, 1000.0, "drain")
+    # band ladders refuse the current drive (the |H| band metric is
+    # undefined for current — honest refusal, not a stub)
+    with pytest.raises(ValueError, match="roadmap"):
+        st_bandpass(3, 50.0, 900.0, 1100.0, "current")
+    with pytest.raises(ValueError, match="roadmap"):
+        st_bandstop(2, 50.0, 900.0, 1100.0, "current")
+    with pytest.raises(ValueError, match="roadmap"):
+        STBandLadder([LCElement("L_series", 1e-3), LCElement("C_series", 1e-9)],
+                     "current", 50.0, (900.0, 1100.0), 1, "bandpass")
+
+
+def test_current_verify_rejects_tampered_elements():
+    """A +1% element edit must fail the Z_t re-analysis loudly."""
+    lad = st_lowpass(3, 50.0, 1000.0, "current")
+    els = list(lad.elements)
+    els[0] = LCElement("C_shunt", els[0].value * 1.01)
+    tampered = STLadder(els, "current", 50.0, 1000.0, 3, "lowpass")
+    with pytest.raises(STSynthesisError):
+        tampered.verify(np.logspace(2, 6, 501))
+
+
+def test_current_verify_frequencies_must_be_positive():
+    lad = st_lowpass(3, 50.0, 1000.0, "current")
+    with pytest.raises(ValueError):
+        lad.verify(np.array([0.0, 1000.0]))
+    with pytest.raises(ValueError):
+        lad.verify(np.array([-5.0]))
+
+
+# ---------------------------------------------------------------------------
+# current-mode CLI
+# ---------------------------------------------------------------------------
+
+def test_cli_current_lowpass(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000", "--lc", "--st", "current",
+               "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "R_S = inf (open — ideal current source)" in out
+    assert "singly terminated at the load" in out
+    # hand-checked: g = [3/2, 4/3, 1/2] dualized -> [shunt C, series L, shunt C]
+    assert "C1 = 4.77465 µF" in out     # 1.5/(50·2π·1000)
+    assert "L2 = 10.6103 mH" in out     # (4/3)·50/(2π·1000)
+    assert "C3 = 1.59155 µF" in out     # 0.5/(50·2π·1000)
+    assert "verified:" in out
+    # |Z_t(fc)| = r0/sqrt(2) -> 20·log10(50) − 3.010 = 30.969 dB-ohm
+    assert "30.969 dB-ohm" in out
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in out
+
+
+def test_cli_current_highpass(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "highpass",
+               "--order", "3", "--cutoff", "1000", "--lc", "--st", "current",
+               "--r0", "75"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    # hand-checked dual denormalization at r0 = 75:
+    assert "L1 = 7.95775 mH" in out     # 75/(1.5·2π·1000)
+    assert "C2 = 1.59155 µF" in out     # 1/((4/3)·75·2π·1000)
+    assert "L3 = 23.8732 mH" in out     # 75/(0.5·2π·1000)
+    # |Z_t(fc)| = 20·log10(75) − 3.010 = 34.491 dB-ohm
+    assert "34.491 dB-ohm" in out
+    assert "verified:" in out
+
+
+def test_cli_current_refuses_band(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--lc", "--st", "current"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "roadmap" in err and "LP/HP" in err
+    rc = main(["design", "--approx", "butterworth", "--type", "bandstop",
+               "--order", "2", "--cutoff", "4000", "--cutoff2", "6000",
+               "--lc", "--st", "current"])
+    assert rc == 2
+    assert "roadmap" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--lc-q", "--lc-eseries", "--lc-mc",
+                                   "--lc-s2p", "--lc-spice"])
+def test_cli_current_refuses_undefined_tools(flag, capsys, tmp_path):
+    """The G_T/S-parameter refusal extends to the current mode, and its
+    message names the transimpedance metric."""
+    from filterlab.cli import main
+    argv = ["design", "--approx", "butterworth", "--type", "lowpass",
+            "--order", "3", "--cutoff", "1000", "--lc", "--st", "current"]
+    if flag == "--lc-eseries":
+        argv += [flag, "E24"]
+    elif flag == "--lc-mc":
+        argv += [flag, "200"]
+    elif flag in ("--lc-s2p", "--lc-spice"):
+        argv += [flag, str(tmp_path / ("out" + (".s2p" if flag == "--lc-s2p"
+                                                else ".cir")))]
+    else:
+        argv += [flag, "50"]
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert "not defined" in err
+    assert "|Z_t| = |V_out/I_src|" in err
+
+
+def test_cli_current_refuses_non_butterworth(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000", "--rp", "0.5",
+               "--lc", "--st", "current"])
+    assert rc == 2
+    assert "Butterworth-only" in capsys.readouterr().err
+
+
+def test_cli_current_auto_order(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
+               "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
+               "--rs", "40", "--lc", "--st", "current"])
     out = capsys.readouterr().out
     assert rc == 0
     assert "singly-terminated" in out
