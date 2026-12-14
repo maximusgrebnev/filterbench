@@ -178,6 +178,11 @@ def auto_order(spec: FilterSpec) -> int:
     ``MaxOrderError`` if nothing up to the internal cap passes.
     """
     _not_supported(spec.approx)
+    if spec.asymmetric:
+        raise NotImplementedError(
+            "asymmetric bandpass: auto order needs a joint search over the "
+            "(LP leg × HP leg) order pair — future work; give explicit "
+            "order/order_hi")
     for n in range(1, _MAX_ORDER + 1):
         ok, reason = meets_spec(spec, n)
         if ok:

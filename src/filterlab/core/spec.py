@@ -65,6 +65,14 @@ class FilterSpec:
     z_transform:
         Optional name of a discrete-time mapping to apply after analog
         design (``"bilinear"``, ``"impulse"``).  ``None`` keeps it analog.
+    asymmetric:
+        Frequency-asymmetrical bandpass (bandpass only): the LP·HP cascade
+        construction — ``order`` is the **LP-leg** order (cutoff
+        ``cutoff2_hz``, owns the high-frequency stopband), ``order_hi`` the
+        **HP-leg** order (cutoff ``cutoff_hz``, owns the low-frequency
+        stopband).  Realized order = ``order + order_hi``.
+    order_hi:
+        HP-leg order for ``asymmetric`` bandpasses (required, >= 1).
     """
 
     approx: Approximation = Approximation.BUTTERWORTH
@@ -76,6 +84,8 @@ class FilterSpec:
     rs_db: float = 40.0
     fstop_hz: Optional[float] = None
     z_transform: Optional[str] = None
+    asymmetric: bool = False
+    order_hi: Optional[int] = None
     # Free-form notes the user can attach (carried through to reports/exports).
     notes: str = field(default="")
 
@@ -98,6 +108,29 @@ class FilterSpec:
                 raise ValueError("elliptic needs rp_db > 0")
             if self.rs_db <= self.rp_db:
                 raise ValueError("elliptic needs rs_db > rp_db")
+        # Fail fast on asymmetrical-bandpass requirements (roadmap #12).
+        if self.asymmetric:
+            if self.ftype is not FilterType.BANDPASS:
+                raise ValueError(
+                    "asymmetric is bandpass-only: the construction is an "
+                    "LP-leg / HP-leg cascade")
+            if self.order is None:
+                raise NotImplementedError(
+                    "asymmetric bandpass needs explicit leg orders "
+                    "(order = LP leg, order_hi = HP leg); a joint auto-order "
+                    "search is future work")
+            if self.order < 1:
+                raise ValueError(
+                    "asymmetric bandpass needs order >= 1 (LP leg)")
+            if not self.order_hi or self.order_hi < 1:
+                raise ValueError(
+                    "asymmetric bandpass needs order_hi >= 1 (HP leg order)")
+            if self.approx not in (Approximation.BUTTERWORTH,
+                                   Approximation.CHEBYSHEV1):
+                raise NotImplementedError(
+                    f"asymmetric bandpass supports Butterworth / Chebyshev-I "
+                    f"legs only (no stopband spec); {self.approx.value} legs "
+                    "need per-leg stopband fields — future work")
 
     # -- convenience ----------------------------------------------------
     @property
@@ -115,6 +148,13 @@ class FilterSpec:
         return 2.0 * 3.141592653589793 * self.cutoff2_hz
 
     def describe(self) -> str:
+        if self.asymmetric:
+            base = (f"{self.approx.value} asym-bandpass "
+                    f"N={self.order}+{self.order_hi} (LP·HP cascade) "
+                    f"fc={self.cutoff_hz:g}..{self.cutoff2_hz:g} Hz")
+            if self.approx is Approximation.CHEBYSHEV1:
+                base += f" Rp={self.rp_db:g} dB/leg"
+            return base
         base = f"{self.approx.value} {self.ftype.value}"
         if self.order is None:
             base += " N=auto"

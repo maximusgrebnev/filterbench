@@ -53,6 +53,12 @@ def _build_parser() -> argparse.ArgumentParser:
     d.add_argument("--order", default="4",
                    help="filter order, or 'auto' (minimum order meeting "
                         "Rp/Rs/fstop; not defined for Bessel/Chebyshev II)")
+    d.add_argument("--asym", action="store_true",
+                   help="frequency-asymmetrical bandpass: LP·HP cascade "
+                        "(--order = LP-leg order, --order-hi = HP-leg "
+                        "order; Butterworth / Chebyshev-I legs)")
+    d.add_argument("--order-hi", default=None,
+                   help="HP-leg order for --asym (positive integer)")
     d.add_argument("--cutoff", type=float, required=True, help="cutoff / lower edge (Hz)")
     d.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
     d.add_argument("--rp", type=float, default=0.5, help="passband ripple (dB)")
@@ -116,6 +122,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ii.add_argument("--order", default="4",
                     help="filter order, or 'auto' (minimum order meeting "
                          "Rp/Rs/fstop)")
+    ii.add_argument("--asym", action="store_true",
+                    help="frequency-asymmetrical bandpass: LP·HP cascade "
+                         "(--order = LP leg, --order-hi = HP leg)")
+    ii.add_argument("--order-hi", default=None,
+                    help="HP-leg order for --asym (positive integer)")
     ii.add_argument("--cutoff", type=float, required=True,
                     help="digital cutoff / lower edge (Hz, must be < fs/2)")
     ii.add_argument("--cutoff2", type=float, default=None, help="upper edge (band filters)")
@@ -180,6 +191,17 @@ def _print_components(proto, spec: FilterSpec, cap: float) -> None:
               "MFB pole-only stages cannot reproduce.  Exact poles/zeros are "
               "listed above; notch-stage synthesis is on the roadmap.  "
               "(Butterworth / Chebyshev I / Bessel give pole-only stages.)")
+        return
+
+    if spec.asymmetric:
+        print("  stages: frequency-asymmetrical bandpass = LP-leg + HP-leg "
+              "cascade; per-pair MFB band-pass stages would force equal "
+              "zero counts at the origin and at infinity, which does not "
+              "match the cascade's order_hi (origin) + order (infinity) "
+              "zero structure.  The exact active realization is a bank of "
+              "low-pass stages (LP leg) cascaded with a bank of high-pass "
+              "stages (HP leg) — stage-bank synthesis is roadmap.  Exact "
+              "poles/zeros are listed above.")
         return
 
     if spec.ftype is FilterType.BANDSTOP:
@@ -323,6 +345,13 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               s2p: str | None = None, spice: str | None = None) -> None:
     """Print a passive LC ladder (Butterworth / Chebyshev I, LP/HP/BP/BS),
     self-verified by ABCD re-analysis against its defining response."""
+    if spec.asymmetric:
+        print("  LC ladder: frequency-asymmetrical bandpass (LP·HP cascade) "
+              "has no LC chain synthesis in FilterLab — Commercial Filter CAD "
+              "realizes it through parametric / Tx-line synthesis (out of "
+              "scope); the cascade is an active / digital construction.  "
+              "--lc applies to frequency-symmetric designs only.")
+        return
     if spec.is_band:
         from .lc_band import (butterworth_bandpass, butterworth_bandstop,
                               chebyshev_bandpass, chebyshev_bandstop,
@@ -452,6 +481,12 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
 def cmd_design(args: argparse.Namespace) -> int:
     order = None if str(args.order).strip().lower() == "auto" else int(args.order)
     try:
+        order_hi = None if args.order_hi is None else int(args.order_hi)
+    except ValueError:
+        print(f"error: --order-hi must be an integer, got {args.order_hi!r}",
+              file=sys.stderr)
+        return 2
+    try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
             ftype=FilterType(args.type),
@@ -461,6 +496,8 @@ def cmd_design(args: argparse.Namespace) -> int:
             rp_db=args.rp,
             rs_db=args.rs,
             fstop_hz=args.fstop,
+            asymmetric=args.asym,
+            order_hi=order_hi,
         )
     except (ValueError, NotImplementedError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -619,6 +656,12 @@ def cmd_iir(args: argparse.Namespace) -> int:
 
     order = None if str(args.order).strip().lower() == "auto" else int(args.order)
     try:
+        order_hi = None if args.order_hi is None else int(args.order_hi)
+    except ValueError:
+        print(f"error: --order-hi must be an integer, got {args.order_hi!r}",
+              file=sys.stderr)
+        return 2
+    try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
             ftype=FilterType(args.type),
@@ -628,6 +671,8 @@ def cmd_iir(args: argparse.Namespace) -> int:
             rp_db=args.rp,
             rs_db=args.rs,
             fstop_hz=args.fstop,
+            asymmetric=args.asym,
+            order_hi=order_hi,
         )
         dig = design_iir(spec, args.fs)
     except (ValueError, NotImplementedError, MaxOrderError, OverflowError) as e:

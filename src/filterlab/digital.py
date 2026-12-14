@@ -247,6 +247,7 @@ def design_iir(spec: FilterSpec, fs: float) -> DigitalFilter:
         approx=spec.approx, ftype=spec.ftype, order=spec.order,
         cutoff_hz=analog_cutoff_hz, cutoff2_hz=cutoff2,
         rp_db=spec.rp_db, rs_db=spec.rs_db, fstop_hz=fstop_a,
+        asymmetric=spec.asymmetric, order_hi=spec.order_hi,
     )
     proto = design_prototype(analog_spec)
 
@@ -259,7 +260,8 @@ def design_iir(spec: FilterSpec, fs: float) -> DigitalFilter:
         approx=spec.approx, ftype=spec.ftype, order=len(proto.poles),
         info={"cutoff_hz": spec.cutoff_hz,
               "cutoff2_hz": spec.cutoff2_hz,
-              "rp_db": spec.rp_db, "rs_db": spec.rs_db},
+              "rp_db": spec.rp_db, "rs_db": spec.rs_db,
+              "asymmetric": spec.asymmetric, "order_hi": spec.order_hi},
     )
 
 

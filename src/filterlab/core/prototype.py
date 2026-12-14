@@ -557,6 +557,95 @@ def _gain_matching(z: np.ndarray, p: np.ndarray, s_ref: complex,
     return mag if np.cos(np.angle(target) - angle) >= 0.0 else -mag
 
 
+def _denormalize_lp(z: np.ndarray, p: np.ndarray, g: float, wc: float,
+                    ctx: str):
+    """Scale a normalized LP prototype to cutoff ``wc`` rad/s.
+
+    Poles/zeros scale by ``wc``; the gain must scale by ``wc^(n−m)`` to
+    preserve the passband level.  Log domain: ``wc^(n−m)`` overflows float64
+    for high-order, high-frequency designs (e.g. N=50 at 1 MHz -> ~1e338),
+    where we fail honestly instead of storing a clipped (and therefore
+    wrong) gain.  ``ctx`` names the design in the error message.
+    """
+    n, m = len(p), len(z)
+    if g == 0.0:
+        return z * wc, p * wc, 0.0
+    log_g = math.log(abs(g)) + (n - m) * math.log(wc)
+    if not (-_LOG_MAX <= log_g <= _LOG_MAX):
+        raise OverflowError(
+            f"denormalized gain e^{log_g:+.1f} is outside the "
+            f"float64 range (~1e±308): {ctx} has a gain this large. Reduce "
+            f"the order or the cutoff frequency.")
+    return z * wc, p * wc, math.copysign(math.exp(log_g), g)
+
+
+def _asym_bandpass(spec: FilterSpec) -> Prototype:
+    """Frequency-asymmetrical bandpass:  H(s) = H_LP(s; w2) · H_HP(s; w1).
+
+    Roadmap #12 — the wideband band-pass construction (Commercial Filter CAD'
+    "frequency asymmetrical bandpass": separate low-pass and high-pass leg
+    orders).  ``cutoff2_hz`` (upper edge) is the **LP leg** cutoff — it owns
+    the high-frequency stopband; ``cutoff_hz`` (lower edge) is the **HP
+    leg** cutoff — it owns the low-frequency stopband.  Each leg is an
+    ordinary prototype of the same family, denormalized by the same verified
+    machinery as the LP / HP branches (:func:`_denormalize_lp`,
+    :func:`_lp_to_hp`); the cascade multiplies poles, zeros and gains.
+
+    Realized order = ``order`` (LP leg) + ``order_hi`` (HP leg).  Zero
+    structure: the HP leg contributes ``order_hi`` zeros at the origin, the
+    LP leg its own finite zeros (none for the all-pole families) and
+    ``order`` zeros at infinity — the asymmetry is exactly this unequal
+    roll-off: ``20·order`` dB/decade above the band, ``20·order_hi``
+    dB/decade below it.
+
+    Passband semantics (honest, documented): the composite passband is
+    [f1, f2], but *each leg* contributes its own passband deviation, so the
+    worst-case composite attenuation reaches ``2·Rp`` where the two
+    equiripple legs' peaks coincide (Chebyshev I).  To hold the composite
+    under ``Rp``, design each leg with ``rp_db = Rp/2``.  For narrow,
+    frequency-symmetric bands the LP→BP band transform (:func:`_lp_to_band`)
+    is the right construction; the cascade's midband droop vanishes only as
+    f2/f1 grows.
+
+    Not an LC-chain construction: Commercial Filter CAD realizes asymmetrical BPs
+    through parametric / Tx-line synthesis; the CLI's ``--lc`` path refuses
+    (``cli._print_lc``), and per-pair MFB band-pass stage synthesis does not
+    match the zero structure (``cli._print_components``).
+    """
+    n_lo, n_hi = spec.order, spec.order_hi
+    w1, w2 = spec.omega_c(), spec.omega_c2()
+
+    # LP leg: normalized prototype of order n_lo, denormalized to w2.
+    leg = prototype_for_approx(spec.approx, n_lo, spec)
+    z1, p1, g1 = _denormalize_lp(
+        leg.zeros, leg.poles, leg.gain, w2,
+        f"the order-{n_lo} LP leg of an asymmetrical bandpass at "
+        f"{spec.cutoff2_hz:g} Hz")
+
+    # HP leg: normalized prototype of order n_hi through the verified
+    # LP→HP map at w1.
+    leg = prototype_for_approx(spec.approx, n_hi, spec)
+    z2, p2, g2 = _lp_to_hp(leg.zeros, leg.poles, leg.gain, w1)
+
+    # Cascade gain: log-domain product (each leg gain is representable, the
+    # product need not be — same honesty contract as everywhere else).
+    if g1 == 0.0 or g2 == 0.0:
+        g = 0.0
+    else:
+        log_g = math.log(abs(g1)) + math.log(abs(g2))
+        if not (-_LOG_MAX <= log_g <= _LOG_MAX):
+            raise OverflowError(
+                f"cascade gain e^{log_g:+.1f} is outside the float64 range "
+                f"(~1e±308): the order-{n_lo}+{n_hi} asymmetrical bandpass "
+                f"has a gain this large.  Reduce the leg orders or the "
+                f"frequency scale.")
+        sign = 1.0 if (g1 > 0.0) == (g2 > 0.0) else -1.0
+        g = math.copysign(math.exp(log_g), sign)
+
+    return Prototype(np.concatenate([z1, z2]), np.concatenate([p1, p2]),
+                     float(g), spec.approx, n_lo + n_hi)
+
+
 # ---------------------------------------------------------------------------
 # Public entry points
 # ---------------------------------------------------------------------------
@@ -603,29 +692,21 @@ def design_prototype(spec: FilterSpec) -> Prototype:
 
     if spec.ftype is FilterType.LOWPASS:
         wc = spec.omega_c()
-        n, m = len(p), len(z)
-        # Denormalize: poles/zeros scale by wc, and the gain must scale by
-        # wc^(n-m) to preserve the prototype's passband level.  Log domain:
-        # wc^(n-m) overflows float64 for high-order, high-frequency designs
-        # (e.g. N=50 at 1 MHz -> ~1e338), where we fail honestly instead of
-        # storing a clipped (and therefore wrong) gain.
-        if g == 0.0:
-            g_lp = 0.0
-        else:
-            log_g = math.log(abs(g)) + (n - m) * math.log(wc)
-            if not (-_LOG_MAX <= log_g <= _LOG_MAX):
-                raise OverflowError(
-                    f"denormalized gain e^{log_g:+.1f} is outside the "
-                    "float64 range (~1e±308): a "
-                    f"{spec.approx.value} order-{order} lowpass at "
-                    f"{spec.cutoff_hz:g} Hz has a gain this large. Reduce "
-                    "the order or the cutoff frequency.")
-            g_lp = math.copysign(math.exp(log_g), g)
-        return Prototype(z * wc, p * wc, g_lp, spec.approx, order)
+        # Denormalize: poles/zeros scale by wc, gain by wc^(n-m), log domain
+        # with an honest overflow failure — see _denormalize_lp.
+        z, p, g = _denormalize_lp(
+            z, p, g, wc,
+            f"a {spec.approx.value} order-{order} lowpass at "
+            f"{spec.cutoff_hz:g} Hz")
+        return Prototype(z, p, g, spec.approx, order)
 
     if spec.ftype is FilterType.HIGHPASS:
         z, p, g = _lp_to_hp(z, p, g, spec.omega_c())
         return Prototype(z, p, g, spec.approx, order)
+
+    if spec.ftype is FilterType.BANDPASS and spec.asymmetric:
+        # Frequency-asymmetrical bandpass: LP·HP cascade (roadmap #12).
+        return _asym_bandpass(spec)
 
     if spec.ftype in (FilterType.BANDPASS, FilterType.BANDSTOP):
         w0 = float(np.sqrt(spec.omega_c() * spec.omega_c2()))
