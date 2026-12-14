@@ -85,6 +85,12 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="per-element tolerance %% for --lc-mc (default 5)")
     d.add_argument("--lc-seed", type=int, default=None,
                     help="RNG seed for --lc-mc (reproducible reports)")
+    d.add_argument("--lc-s2p", default=None, metavar="PATH",
+                    help="write the ladder's Touchstone .s2p file here "
+                         "(equal R_S=R_L required; Hz, S, RI)")
+    d.add_argument("--lc-spice", default=None, metavar="PATH",
+                    help="write an ngspice/LTspice netlist with an .ac "
+                         "sweep of the ladder here")
 
     fi = sub.add_parser("fir", help="design a windowed-sinc FIR filter")
     fi.add_argument("--taps", type=int, required=True, help="number of taps (odd for HP/BS)")
@@ -181,7 +187,8 @@ def _print_components(proto, spec: FilterSpec, cap: float) -> None:
 
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               eseries: str | None = None, mc: int | None = None,
-              mc_tol: float = 5.0, mc_seed: int | None = None) -> None:
+              mc_tol: float = 5.0, mc_seed: int | None = None,
+              s2p: str | None = None, spice: str | None = None) -> None:
     """Print a passive LC ladder (Butterworth LP/HP), self-verified."""
     from .lc import (ladder_gt_db, ladder_s_params, lc_highpass, lc_lowpass,
                      verify_butterworth, with_coil_q)
@@ -239,6 +246,18 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                              seed=mc_seed)
         print()
         print(rep.describe())
+
+    if s2p is not None or spice is not None:
+        from .exports import write_spice_netlist, write_touchstone_s2p
+        if s2p is not None:
+            f_sweep = np.geomspace(spec.cutoff_hz / 1000.0,
+                                   spec.cutoff_hz * 1000.0, 401)
+            p = write_touchstone_s2p(lad, f_sweep, s2p)
+            print(f"\nwrote {p} (401 points, {spec.cutoff_hz / 1000:g} Hz .. "
+                  f"{spec.cutoff_hz * 1000:g} Hz)")
+        if spice is not None:
+            p = write_spice_netlist(lad, spice)
+            print(f"wrote {p} (SPICE netlist with .ac sweep)")
 
 
 def cmd_design(args: argparse.Namespace) -> int:
@@ -304,7 +323,8 @@ def cmd_design(args: argparse.Namespace) -> int:
 
     if args.lc:
         _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries,
-                  mc=args.lc_mc, mc_tol=args.lc_mc_tol, mc_seed=args.lc_seed)
+                  mc=args.lc_mc, mc_tol=args.lc_mc_tol, mc_seed=args.lc_seed,
+                  s2p=args.lc_s2p, spice=args.lc_spice)
 
     if args.csv:
         resp.to_csv(args.csv)
