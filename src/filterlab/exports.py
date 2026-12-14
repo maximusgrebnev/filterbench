@@ -45,18 +45,22 @@ def ladder_s_matrix(ladder: LCLadder, f_hz) -> np.ndarray:
     c, d = total[..., 1, 0], total[..., 1, 1]
     rs, rl = ladder.r_source, ladder.r_load
 
-    # port-1 input impedance with port 2 loaded by R_L
-    z_in1 = (a * rl + b) / (c * rl + d)
-    s11 = (z_in1 - rs) / (z_in1 + rs)
+    # Exact resonances make these divisions singular (see ladder_transfer);
+    # non-finite results there are expected — write_touchstone_s2p raises on
+    # them rather than writing nan.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        # port-1 input impedance with port 2 loaded by R_L
+        z_in1 = (a * rl + b) / (c * rl + d)
+        s11 = (z_in1 - rs) / (z_in1 + rs)
 
-    # forward transmission: power-wave S21 with G_T = |S21|²
-    h = 1.0 / ((a + rs * c) + (b + rs * d) / rl)
-    s21 = 2.0 * np.sqrt(rs / rl) * h
+        # forward transmission: power-wave S21 with G_T = |S21|²
+        h = 1.0 / ((a + rs * c) + (b + rs * d) / rl)
+        s21 = 2.0 * np.sqrt(rs / rl) * h
 
-    # port-2 input impedance with port 1 loaded by R_S (reverse the network:
-    # reciprocal ABCD reverses to [[D, B], [C, A]])
-    z_in2 = (d * rs + b) / (c * rs + a)
-    s22 = (z_in2 - rl) / (z_in2 + rl)
+        # port-2 input impedance with port 1 loaded by R_S (reverse the
+        # network: reciprocal ABCD reverses to [[D, B], [C, A]])
+        z_in2 = (d * rs + b) / (c * rs + a)
+        s22 = (z_in2 - rl) / (z_in2 + rl)
 
     smat = np.zeros(f_hz.shape + (2, 2), dtype=complex)
     smat[..., 0, 0] = s11
@@ -85,6 +89,15 @@ def write_touchstone_s2p(ladder: LCLadder, f_hz, path: str | Path,
     if not np.all(np.diff(f_hz) > 0):
         raise ValueError("Touchstone requires strictly increasing frequencies")
     smat = ladder_s_matrix(ladder, f_hz)
+    if not np.all(np.isfinite(smat)):
+        bad = np.nonzero(~np.all(np.isfinite(smat), axis=(1, 2)))[0]
+        raise ValueError(
+            f"S-parameters are non-finite at {len(bad)} sweep point(s), "
+            f"first at f = {f_hz[bad[0]]:g} Hz — the sweep hits a network "
+            "resonance (e.g. the exact geometric center of a bandstop "
+            "notch, where the nominal ladder's tank impedance diverges). "
+            "Drop that frequency from the sweep; the neighbors carry the "
+            "notch depth.")
 
     path = Path(path)
     r0 = ladder.r_source
@@ -131,31 +144,55 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
 
     Topology: ``VS in 0 AC 1`` → ``RS in n1 R_S`` → element chain
     n1—n2—…→ nN → ``RL nN 0 R_L``.  Series elements bridge two nodes,
-    shunt elements go node→0.  Works for lowpass (L series / C shunt) and
-    highpass (C series / L shunt) ladders alike; element names follow the
-    ladder index (L1, C2, L3, …).
+    shunt elements go node→0.  Works for lowpass (L series / C shunt),
+    highpass (C series / L shunt) and band ladders alike: a bandpass
+    series branch is two series elements (L, C), a bandstop tank is L and
+    C bridging the same node pair, and a bandstop series-resonant shunt
+    arm gets an intermediate node (L then C to ground).  Element names
+    follow the ladder index (L1, C2, L3, …); composite parts share the
+    index (L1/C1 for tank 1).
     """
     path = Path(path)
     els = ladder.elements
-    n_nodes = len(els)
     term = (f"R_S=R_L={ladder.r_source:g} ohm"
             if ladder.r_source == ladder.r_load else
             f"R_S={ladder.r_source:g}, R_L={ladder.r_load:g} ohm")
-    head = (f"* FilterLab: {ladder.response} LC ladder, "
-            f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, {term}")
+    if ladder.is_band:
+        f1, f2 = ladder.band
+        head = (f"* FilterLab: {ladder.response} LC ladder, "
+                f"N={ladder.order}, f1={f1:g} Hz, f2={f2:g} Hz, "
+                f"f0={ladder.cutoff_hz:g} Hz, {term}")
+    else:
+        head = (f"* FilterLab: {ladder.response} LC ladder, "
+                f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, {term}")
     lines = [head,
              f"VS in 0 AC 1",
              f"RS in n1 {ladder.r_source:.6g}"]
     prev = "n1"
+    node = 1
     for k, el in enumerate(els, start=1):
-        prefix = el.kind[0]                      # L or C
-        value = _spice_value(el.value)
-        if el.kind.endswith("series"):
-            nxt = f"n{k + 1}"
-            lines.append(f"{prefix}{k} {prev} {nxt} {value}")
+        if el.kind == "LpCp_series":
+            # Parallel tank as series arm: L and C bridge the same node pair
+            node += 1
+            nxt = f"n{node}"
+            lines.append(f"L{k} {prev} {nxt} {_spice_value(el.value)}")
+            lines.append(f"C{k} {prev} {nxt} {_spice_value(el.value2)}")
+            prev = nxt
+        elif el.kind == "LsCs_shunt":
+            # Series branch as shunt arm: L then C to ground, mid node
+            node += 1
+            mx = f"n{node}"
+            lines.append(f"L{k} {prev} {mx} {_spice_value(el.value)}")
+            lines.append(f"C{k} {mx} 0 {_spice_value(el.value2)}")
+        elif el.kind.endswith("series"):
+            node += 1
+            nxt = f"n{node}"
+            lines.append(f"{el.kind[0]}{k} {prev} {nxt} "
+                         f"{_spice_value(el.value)}")
             prev = nxt
         else:                                    # shunt
-            lines.append(f"{prefix}{k} {prev} 0 {value}")
+            lines.append(f"{el.kind[0]}{k} {prev} 0 "
+                         f"{_spice_value(el.value)}")
     lines.append(f"RL {prev} 0 {ladder.r_load:.6g}")
     f_lo = ladder.cutoff_hz * f_lo_ratio
     f_hi = ladder.cutoff_hz * f_hi_ratio

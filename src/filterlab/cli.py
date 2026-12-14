@@ -190,16 +190,27 @@ def _print_finite_q(lad, spec: FilterSpec, q: float, f) -> None:
     """Finite-coil-Q analysis block (shared by all LC approximations)."""
     from .lc import ladder_gt_db, ladder_s_params, with_coil_q
     lossy = with_coil_q(lad, q)
-    print(f"  finite-Q analysis (coil Q = {q:g} at fc, "
-          f"R_s = 2*pi*fc*L/Q):")
+    if lad.is_band:
+        # Q reference = f0 (where every resonator sits); the gain probe is
+        # the band *edge* f1, where the ideal G_T is -3.01/-Rp and nothing
+        # is singular (the band center of a bandstop is a pole).
+        ref = lad.cutoff_hz
+        f_probe = lad.band[0]
+        edge = f"f1 = {f_probe:g} Hz"
+    else:
+        ref = spec.cutoff_hz
+        f_probe = ref
+        edge = f"fc = {ref:g} Hz"
+    print(f"  finite-Q analysis (coil Q = {q:g} at {ref:g} Hz, "
+          f"R_s = 2*pi*{ref:g}*L/Q):")
     for el in lossy.elements:
         if el.kind.startswith("L") and el.r_series != 0.0:
             print(f"    {el.kind}: R_s = {el.r_series:,.6g} ohm")
-    ideal_fc = (-3.0102999566398140 if spec.approx is Approximation.BUTTERWORTH
-                else -spec.rp_db)
-    gt_fc = ladder_gt_db(lossy, np.array([spec.cutoff_hz]))[0]
-    print(f"    G_T(fc) = {gt_fc:.3f} dB  (ideal {ideal_fc:.3f} dB → "
-          f"insertion loss {ideal_fc - gt_fc:.3f} dB)")
+    ideal = (-3.0102999566398140 if spec.approx is Approximation.BUTTERWORTH
+             else -spec.rp_db)
+    gt = ladder_gt_db(lossy, np.array([f_probe]))[0]
+    print(f"    G_T({edge}) = {gt:.3f} dB  (ideal {ideal:.3f} dB → "
+          f"insertion loss {ideal - gt:.3f} dB)")
     s11, s21 = ladder_s_params(lossy, f)
     pmax = float(np.max(np.abs(s11) ** 2 + np.abs(s21) ** 2))
     print(f"    passivity check: max(|S11|^2 + |S21|^2) = {pmax:.6f} "
@@ -216,8 +227,16 @@ def _print_eseries(lad, eseries: str) -> None:
 def _print_mc(lad, spec: FilterSpec, mc: int, mc_tol: float,
               mc_seed: int | None) -> None:
     from .montecarlo import monte_carlo_gt
-    fc = spec.cutoff_hz
-    f_probe = np.array([0.2 * fc, fc, 2.0 * fc, 10.0 * fc])
+    if lad.is_band:
+        f1, f2 = lad.band
+        probes = [f1 / 2.0, f1]
+        if lad.response == "bandpass":
+            probes.append(lad.cutoff_hz)   # band center: in-band, never a pole
+        probes += [f2, 2.0 * f2]
+        f_probe = np.array(probes)
+    else:
+        fc = spec.cutoff_hz
+        f_probe = np.array([0.2 * fc, fc, 2.0 * fc, 10.0 * fc])
     rep = monte_carlo_gt(lad, f_probe, tol_pct=mc_tol, n=mc, seed=mc_seed)
     print()
     print(rep.describe())
@@ -227,11 +246,20 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
                    spice: str | None) -> None:
     from .exports import write_spice_netlist, write_touchstone_s2p
     if s2p is not None:
-        f_sweep = np.geomspace(spec.cutoff_hz / 1000.0,
-                               spec.cutoff_hz * 1000.0, 401)
+        if lad.is_band:
+            f_sweep = np.geomspace(lad.band[0] / 100.0,
+                                   lad.band[1] * 100.0, 401)
+            if lad.response == "bandstop":
+                # exact resonance at f0 is a pole of the nominal ladder —
+                # drop points at it (the writer refuses non-finite S anyway)
+                f0 = lad.cutoff_hz
+                f_sweep = f_sweep[np.abs(f_sweep - f0) > 1e-9 * f0]
+        else:
+            f_sweep = np.geomspace(spec.cutoff_hz / 1000.0,
+                                   spec.cutoff_hz * 1000.0, 401)
         p = write_touchstone_s2p(lad, f_sweep, s2p)
-        print(f"\nwrote {p} (401 points, {spec.cutoff_hz / 1000:g} Hz .. "
-              f"{spec.cutoff_hz * 1000:g} Hz)")
+        print(f"\nwrote {p} ({len(f_sweep)} points, {f_sweep[0]:g} Hz .. "
+              f"{f_sweep[-1]:g} Hz)")
     if spice is not None:
         p = write_spice_netlist(lad, spice)
         print(f"wrote {p} (SPICE netlist with .ac sweep)")
@@ -241,22 +269,58 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               eseries: str | None = None, mc: int | None = None,
               mc_tol: float = 5.0, mc_seed: int | None = None,
               s2p: str | None = None, spice: str | None = None) -> None:
-    """Print a passive LC ladder (Butterworth / Chebyshev I, LP/HP),
+    """Print a passive LC ladder (Butterworth / Chebyshev I, LP/HP/BP/BS),
     self-verified by ABCD re-analysis against its defining response."""
-    f = np.logspace(np.log10(spec.cutoff_hz / 100),
-                    np.log10(spec.cutoff_hz * 100), 2000)
-
-    if spec.approx is Approximation.CHEBYSHEV1:
+    if spec.is_band:
+        from .lc_band import (butterworth_bandpass, butterworth_bandstop,
+                              chebyshev_bandpass, chebyshev_bandstop,
+                              verify_band)
+        f1, f2 = spec.cutoff_hz, spec.cutoff2_hz
+        f = np.logspace(np.log10(f1 / 100), np.log10(f2 * 100), 3000)
+        if spec.approx is Approximation.CHEBYSHEV1:
+            ctor = (chebyshev_bandpass if spec.ftype is FilterType.BANDPASS
+                    else chebyshev_bandstop)
+            lad = ctor(spec.order, r0, spec.rp_db, f1, f2)
+            print(lad.describe(approx="Chebyshev"))
+            err = verify_band(lad, f, "chebyshev1", spec.rp_db)
+            print(f"  verified: ABCD re-analysis matches the Chebyshev band "
+                  f"spec 1/(1+eps^2·C_N^2(Omega)) to {err:.1e} dB")
+            if spec.order % 2 == 0:
+                eps = math.sqrt(10.0 ** (spec.rp_db / 10.0) - 1.0)
+                rl = (math.sqrt(1 + eps * eps) + eps) ** 2 * r0
+                print(f"  note: even prototype order — the equiripple response "
+                      f"has its passband minimum at Omega=0, which the mapping "
+                      f"sends to the band center: G_T(f0) = -{spec.rp_db:g} dB "
+                      f"requires R_L = (sqrt(1+eps^2)+eps)^2·R_S = {rl:.6g} "
+                      f"ohm (not R_S = {r0:g}); see the lc_band docstring.")
+        elif spec.approx is Approximation.BUTTERWORTH:
+            ctor = (butterworth_bandpass if spec.ftype is FilterType.BANDPASS
+                    else butterworth_bandstop)
+            lad = ctor(spec.order, r0, f1, f2)
+            print(lad.describe())
+            err = verify_band(lad, f, "butterworth")
+            print(f"  verified: ABCD re-analysis matches the Butterworth band "
+                  f"spec 1/(1+|Omega|^2N) to {err:.1e} dB (band edges at "
+                  f"-3.01 dB)")
+        else:
+            print("  LC ladder: only Butterworth and Chebyshev Type-I g-values "
+                  "are implemented and verified.  Chebyshev Type-II/elliptic LC "
+                  "ladders need transmission-zero extraction (roadmap) — not "
+                  "stubbed with unverified formulas.")
+            return
+    elif spec.approx is Approximation.CHEBYSHEV1:
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
                                    verify_chebyshev)
+        f = np.logspace(np.log10(spec.cutoff_hz / 100),
+                        np.log10(spec.cutoff_hz * 100), 2000)
         if spec.ftype is FilterType.LOWPASS:
             lad = chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz)
         elif spec.ftype is FilterType.HIGHPASS:
             lad = chebyshev_highpass(spec.order, r0, spec.rp_db,
                                      spec.cutoff_hz)
         else:
-            print("  LC ladder: bandpass/bandstop LC synthesis is on the "
-                  "roadmap (LP->BP/BS element transformations).")
+            print("  LC ladder: cannot get here (band specs took the branch "
+                  "above)")
             return
         print(lad.describe(approx="Chebyshev"))
         err = verify_chebyshev(lad, f, spec.rp_db)
@@ -271,13 +335,15 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                   f"(not R_S = {r0:g}); see the synthesis docstring.")
     elif spec.approx is Approximation.BUTTERWORTH:
         from .lc import lc_highpass, lc_lowpass, verify_butterworth
+        f = np.logspace(np.log10(spec.cutoff_hz / 100),
+                        np.log10(spec.cutoff_hz * 100), 2000)
         if spec.ftype is FilterType.LOWPASS:
             lad = lc_lowpass(spec.order, r0, spec.cutoff_hz)
         elif spec.ftype is FilterType.HIGHPASS:
             lad = lc_highpass(spec.order, r0, spec.cutoff_hz)
         else:
-            print("  LC ladder: bandpass/bandstop LC synthesis is on the "
-                  "roadmap (LP->BP/BS element transformations).")
+            print("  LC ladder: cannot get here (band specs took the branch "
+                  "above)")
             return
         print(lad.describe())
         # Self-verify: re-analyze the built ladder and compare to the
@@ -318,6 +384,18 @@ def cmd_design(args: argparse.Namespace) -> int:
     except (ValueError, NotImplementedError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+
+    if order is None:
+        # Resolve the auto order once, here at the CLI layer (the core never
+        # mutates the spec).  auto_order returns the *prototype* order — for
+        # band filters that is exactly what the LC band constructors want;
+        # the realized order (2x for bands) is reported on the Prototype.
+        from .core.autoorder import auto_order
+        try:
+            spec.order = auto_order(spec)
+        except (NotImplementedError, MaxOrderError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
 
     try:
         proto = design_prototype(spec)

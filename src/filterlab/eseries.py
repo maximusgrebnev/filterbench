@@ -96,8 +96,13 @@ class RoundingReport:
     max_abs_deviation_pct: float
     fc_shift_pct: float          # -3.01 dB point shift (rounded vs nominal),
                                  # % — nan when not bracketed (honest n/a)
-    passband_max_delta_db: float  # max |ΔG_T| over [0.2·fc, fc]
-    stopband_delta_db: float      # ΔG_T at 2·fc (rounded − nominal)
+    passband_max_delta_db: float  # max |ΔG_T| over the passband region
+                                  # ([0.2·fc, fc] LP/HP; [f1, f2] BP;
+                                  #  outside the band for BS)
+    passband_region: str          # human label of that region (for describe)
+    stopband_delta_db: float      # ΔG_T at the stopband probe (rounded −
+                                  # nominal): 2·fc LP, fc/2 HP, 2·f2 BP,
+                                  # sqrt(f0·f2) BS
 
     def describe(self) -> str:
         tol = SERIES_TOLERANCE_PCT.get(self.series, float("nan"))
@@ -106,10 +111,10 @@ class RoundingReport:
         lines.append(f"  max element deviation: {self.max_abs_deviation_pct:.2f} %")
         fc = "n/a" if math.isnan(self.fc_shift_pct) else f"{self.fc_shift_pct:+.2f} %"
         lines.append(f"  -3 dB point shift (vs nominal): {fc}")
-        lines.append(f"  passband G_T change (0.2fc..fc): up to "
+        lines.append(f"  passband G_T change ({self.passband_region}): up to "
                      f"{self.passband_max_delta_db:.3f} dB")
         lines.append(f"  stopband G_T change: {self.stopband_delta_db:+.3f} dB "
-                     "(at 2fc for LP, fc/2 for HP)")
+                     "(probe: 2fc LP, fc/2 HP, 2f2 BP, sqrt(f0·f2) BS)")
         return "\n".join(lines)
 
 
@@ -127,10 +132,22 @@ def round_ladder(ladder, series: str = "E24"):
     entries = []
     for el in ladder.elements:
         rounded, dev = nearest(el.value, series)
-        els.append(LCElement(el.kind, rounded, r_series=el.r_series))
-        entries.append(ElementRounding(el.kind, el.value, rounded, dev))
+        if el.value2:
+            # Composite resonator: its L and C are separate physical parts
+            # with separate preferred values — round and report each.
+            rounded2, dev2 = nearest(el.value2, series)
+            els.append(LCElement(el.kind, rounded, r_series=el.r_series,
+                                 value2=rounded2))
+            entries.append(ElementRounding(f"{el.kind}·L", el.value,
+                                           rounded, dev))
+            entries.append(ElementRounding(f"{el.kind}·C", el.value2,
+                                           rounded2, dev2))
+        else:
+            els.append(LCElement(el.kind, rounded, r_series=el.r_series))
+            entries.append(ElementRounding(el.kind, el.value, rounded, dev))
     rounded_ladder = LCLadder(els, ladder.r_source, ladder.r_load,
-                              ladder.cutoff_hz, ladder.order, ladder.response)
+                              ladder.cutoff_hz, ladder.order, ladder.response,
+                              band=ladder.band)
 
     report = _reverify(ladder, rounded_ladder, series, entries)
     return rounded_ladder, report
@@ -163,26 +180,51 @@ def _reverify(nominal, rounded, series, entries) -> RoundingReport:
     from .lc import ladder_gt_db
 
     fc = nominal.cutoff_hz
-    f_pass = np.geomspace(0.2 * fc, fc, 400)
-    d_pass = ladder_gt_db(rounded, f_pass) - ladder_gt_db(nominal, f_pass)
-    # stopband probe: above the band for LP, below it for HP
-    f_stop = np.array([2.0 * fc] if nominal.response == "lowpass"
-                      else [fc / 2.0])
-    d_stop = float(ladder_gt_db(rounded, f_stop)[0]
-                   - ladder_gt_db(nominal, f_stop)[0])
-
-    # Realized -3 dB point by bisection (G_T is monotonic for LP and HP),
-    # measured as a *shift*: rounded point vs the nominal ladder's own -3 dB
-    # point.  For Butterworth the nominal point is the cutoff itself; for
-    # Chebyshev it sits beyond the -Rp band edge, and comparing against the
-    # cutoff would fold that natural offset into the "rounding" number.
-    target = -3.0102999566398140
-    fc_realized = _minus3db_point(rounded, fc, target)
-    fc_nominal = _minus3db_point(nominal, fc, target)
-    if math.isfinite(fc_realized) and math.isfinite(fc_nominal):
-        fc_shift = 100.0 * (fc_realized - fc_nominal) / fc_nominal
-    else:
+    if nominal.is_band:
+        # Band ladders have no single -3 dB point; the meaningful
+        # degradation metrics are the passband/stopband deltas over the
+        # right regions.  BP: passband = [f1, f2], stopband probe above
+        # the upper edge.  BS: passband = outside the rejection band (both
+        # sides), stopband probe at sqrt(f0·f2) — inside the rejection
+        # band but away from the center pole, where a nominal evaluation
+        # would be singular.  fc_shift stays nan ("n/a") by construction.
+        f1, f2 = nominal.band
+        if nominal.response == "bandpass":
+            f_pass = np.linspace(f1, f2, 400)
+            f_stop = np.array([2.0 * f2])
+        else:
+            f_pass = np.concatenate((np.linspace(f1 / 10.0, f1, 200),
+                                     np.linspace(f2, f2 * 10.0, 200)))
+            f_stop = np.array([float(np.sqrt(fc * f2))])
+        d_pass = ladder_gt_db(rounded, f_pass) - ladder_gt_db(nominal, f_pass)
+        d_stop = float(ladder_gt_db(rounded, f_stop)[0]
+                       - ladder_gt_db(nominal, f_stop)[0])
         fc_shift = float("nan")
+        region = (f"{f1:g}..{f2:g} Hz" if nominal.response == "bandpass"
+                  else "outside band")
+    else:
+        f_pass = np.geomspace(0.2 * fc, fc, 400)
+        d_pass = ladder_gt_db(rounded, f_pass) - ladder_gt_db(nominal, f_pass)
+        # stopband probe: above the band for LP, below it for HP
+        f_stop = np.array([2.0 * fc] if nominal.response == "lowpass"
+                          else [fc / 2.0])
+        d_stop = float(ladder_gt_db(rounded, f_stop)[0]
+                       - ladder_gt_db(nominal, f_stop)[0])
+
+        # Realized -3 dB point by bisection (G_T is monotonic for LP and
+        # HP), measured as a *shift*: rounded point vs the nominal ladder's
+        # own -3 dB point.  For Butterworth the nominal point is the
+        # cutoff itself; for Chebyshev it sits beyond the -Rp band edge,
+        # and comparing against the cutoff would fold that natural offset
+        # into the "rounding" number.
+        target = -3.0102999566398140
+        fc_realized = _minus3db_point(rounded, fc, target)
+        fc_nominal = _minus3db_point(nominal, fc, target)
+        if math.isfinite(fc_realized) and math.isfinite(fc_nominal):
+            fc_shift = 100.0 * (fc_realized - fc_nominal) / fc_nominal
+        else:
+            fc_shift = float("nan")
+        region = "0.2fc..fc"
 
     return RoundingReport(
         series=series,
@@ -190,5 +232,6 @@ def _reverify(nominal, rounded, series, entries) -> RoundingReport:
         max_abs_deviation_pct=max(abs(e.deviation_pct) for e in entries),
         fc_shift_pct=fc_shift,
         passband_max_delta_db=float(np.max(np.abs(d_pass))),
+        passband_region=region,
         stopband_delta_db=d_stop,
     )

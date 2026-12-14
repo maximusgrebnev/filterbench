@@ -24,10 +24,11 @@ matrix cascade is evaluated and the transducer gain G_T = 4·(R_S/R_L)·|H|²
 must reproduce 1/(1+(w/wc)^(2N)) — see tests/test_lc.py.  If a g-formula were
 wrong the check fails loudly instead of printing bad coils.
 
-Status: Butterworth only.  Chebyshev-I / Chebyshev-II / elliptic LC ladders
-need the richer element-extraction synthesis (continued-fraction expansion of
-the driving-point impedance); they are on the roadmap and deliberately *not*
-stubbed with unverified formulas.
+Status: the g-value engines live in their own modules — Butterworth here,
+Chebyshev Type-I in :mod:`filterlab.lc_chebyshev`, bandpass/bandstop via the
+classic lowpass-prototype transformations in :mod:`filterlab.lc_band`.
+Chebyshev Type-II / elliptic LC ladders need transmission-zero extraction
+and are on the roadmap — deliberately *not* stubbed with unverified formulas.
 """
 from __future__ import annotations
 
@@ -72,16 +73,22 @@ class LCElement:
     """One ladder element.
 
     ``kind`` is one of ``"L_series"``, ``"C_shunt"``, ``"C_series"``,
-    ``"L_shunt"``; ``value`` is in henries or farads (already denormalized).
+    ``"L_shunt"``, or the two resonant composites used by bandstop ladders
+    (``"LpCp_series"`` — a parallel LC tank as a *series arm*, and
+    ``"LsCs_shunt"`` — a series LC as a *shunt arm*).  ``value`` is in
+    henries (or farads for C-only kinds); ``value2`` is the farad value of
+    the capacitor inside a composite kind, zero otherwise.
 
     ``r_series`` is an optional series resistance (ohms) modelling coil loss
-    (finite Q).  Only inductors carry it — capacitor ESR is neglected here
-    (usually negligible below RF; documented limitation, not silently wrong).
+    (finite Q).  Only inductors carry it — for composites it is the loss of
+    the tank's inductor — capacitor ESR is neglected here (usually
+    negligible below RF; documented limitation, not silently wrong).
     """
 
     kind: str
     value: float
     r_series: float = 0.0
+    value2: float = 0.0
 
     def __post_init__(self):
         if self.r_series != 0.0 and not self.kind.startswith("L"):
@@ -90,12 +97,36 @@ class LCElement:
                 f"kind {self.kind!r}")
         if self.r_series < 0.0:
             raise ValueError("r_series must be non-negative (passivity)")
+        if self.kind in ("LpCp_series", "LsCs_shunt"):
+            if self.value <= 0.0 or self.value2 <= 0.0:
+                raise ValueError(
+                    f"{self.kind} needs positive L (value) and C (value2)")
+        elif self.value2 != 0.0:
+            raise ValueError(
+                f"value2 is only defined for resonant composite kinds, "
+                f"got kind {self.kind!r}")
+
+    @property
+    def resonates_at_hz(self) -> float | None:
+        """Resonant frequency of a composite kind, else None."""
+        if self.kind in ("LpCp_series", "LsCs_shunt"):
+            return float(1.0 / (2.0 * np.pi * np.sqrt(self.value * self.value2)))
+        return None
 
     def describe(self) -> str:
-        unit = "H" if self.kind.startswith("L") else "F"
-        sym = self.kind[0]
-        pos = "series" if "series" in self.kind else "shunt"
-        base = f"{sym} = {_si(self.value, unit)}  ({pos})"
+        if self.kind == "LpCp_series":
+            f0 = self.resonates_at_hz
+            base = (f"L||C = {_si(self.value, 'H')} || {_si(self.value2, 'F')}"
+                    f"  (series resonator, f0 = {_si(f0, 'Hz')})")
+        elif self.kind == "LsCs_shunt":
+            f0 = self.resonates_at_hz
+            base = (f"L-C = {_si(self.value, 'H')} + {_si(self.value2, 'F')}"
+                    f"  (shunt resonator, f0 = {_si(f0, 'Hz')})")
+        else:
+            unit = "H" if self.kind.startswith("L") else "F"
+            sym = self.kind[0]
+            pos = "series" if "series" in self.kind else "shunt"
+            base = f"{sym} = {_si(self.value, unit)}  ({pos})"
         if self.r_series != 0.0:
             base += f", R_s = {self.r_series:,.6g} ohm"
         return base
@@ -103,25 +134,45 @@ class LCElement:
 
 @dataclass
 class LCLadder:
-    """Doubly-terminated passive LC lowpass/highpass ladder."""
+    """Passive LC ladder: lowpass / highpass / bandpass / bandstop.
+
+    ``cutoff_hz`` is the -3 dB (or band-edge) frequency for LP/HP; for band
+    responses it is the geometric center sqrt(f1·f2), with the two edges in
+    ``band = (f1, f2)``.  ``order`` is the realized pole count (for band
+    ladders that is twice the lowpass prototype order — the same convention
+    as :class:`filterlab.core.spec.FilterSpec.order`, which stores the
+    *prototype* order for band filters).
+    """
 
     elements: list[LCElement]
     r_source: float
     r_load: float
     cutoff_hz: float
     order: int
-    response: str  # "lowpass" | "highpass"
+    response: str  # "lowpass" | "highpass" | "bandpass" | "bandstop"
+    band: tuple[float, float] | None = None  # (f1, f2) Hz, band responses
 
     @property
     def cutoff_rad(self) -> float:
         return 2.0 * np.pi * self.cutoff_hz
 
+    @property
+    def is_band(self) -> bool:
+        return self.response in ("bandpass", "bandstop")
+
     def describe(self, approx: str = "Butterworth") -> str:
         term = (f"R_S=R_L={self.r_source:g} ohm"
                 if self.r_source == self.r_load else
                 f"R_S={self.r_source:g}, R_L={self.r_load:g} ohm")
-        head = (f"{approx} {self.response} LC ladder, N={self.order}, "
-                f"fc={self.cutoff_hz:g} Hz, {term}:")
+        if self.is_band:
+            f1, f2 = self.band
+            head = (f"{approx} {self.response} LC ladder, "
+                    f"prototype N={self.order // 2} (realized order "
+                    f"{self.order}), f1={f1:g} Hz, f2={f2:g} Hz, "
+                    f"f0={self.cutoff_hz:g} Hz, {term}:")
+        else:
+            head = (f"{approx} {self.response} LC ladder, N={self.order}, "
+                    f"fc={self.cutoff_hz:g} Hz, {term}:")
         lines = [head]
         for el in self.elements:
             lines.append(f"  {el.describe()}")
@@ -198,6 +249,22 @@ def _element_abcd(el: LCElement, s) -> np.ndarray:
         m[..., 1, 0] = s * el.value
     elif el.kind == "L_shunt":
         m[..., 1, 0] = 1.0 / (el.r_series + s * el.value)
+    elif el.kind == "LpCp_series":
+        # Parallel LC tank as a series arm: Z = (R_s + sL) || 1/(sC)
+        #                          = (R_s + sL) / (1 + sC·(R_s + sL))
+        # At an exact resonance the denominator vanishes: the divergence is
+        # structural (a tank *is* an open at f0), so numpy's warnings are
+        # suppressed here — callers treat non-finite results as singular.
+        zl = el.r_series + s * el.value
+        with np.errstate(divide="ignore", invalid="ignore"):
+            m[..., 0, 1] = zl / (1.0 + s * el.value2 * zl)
+    elif el.kind == "LsCs_shunt":
+        # Series LC as a shunt arm: Y = 1 / (R_s + sL + 1/(sC))
+        #                          = sC / (1 + sC·(R_s + sL))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            m[..., 1, 0] = (s * el.value2
+                            / (1.0 + s * el.value2
+                               * (el.r_series + s * el.value)))
     else:
         raise ValueError(f"unknown element kind {el.kind}")
     return m
@@ -224,7 +291,13 @@ def ladder_transfer(ladder: LCLadder, s) -> np.ndarray:
     c, d = total[..., 1, 0], total[..., 1, 1]
     rs, rl = ladder.r_source, ladder.r_load
     denom = (a + rs * c) + (b + rs * d) / rl
-    return 1.0 / denom
+    # At an exact resonance (e.g. the geometric center of a bandstop
+    # ladder) the ABCD entries diverge and H → 0: non-finite/zero-denominator
+    # arithmetic here is the *expected* mathematical singularity, not a bug.
+    # Consumers (verify_band, the Touchstone finiteness guard) mask or raise
+    # on it; numpy's warnings would only be noise.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return 1.0 / denom
 
 
 def ladder_s_params(ladder: LCLadder, f_hz) -> tuple[np.ndarray, np.ndarray]:
@@ -245,10 +318,13 @@ def ladder_s_params(ladder: LCLadder, f_hz) -> tuple[np.ndarray, np.ndarray]:
     a, b = total[..., 0, 0], total[..., 0, 1]
     c, d = total[..., 1, 0], total[..., 1, 1]
     rs, rl = ladder.r_source, ladder.r_load
-    z_in = (a * rl + b) / (c * rl + d)
-    s11 = (z_in - rs) / (z_in + rs)
-    h = 1.0 / ((a + rs * c) + (b + rs * d) / rl)
-    s21 = 2.0 * np.sqrt(rs / rl) * h
+    # Exact resonances make these divisions singular (see ladder_transfer);
+    # non-finite results there are expected, callers handle them.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z_in = (a * rl + b) / (c * rl + d)
+        s11 = (z_in - rs) / (z_in + rs)
+        h = 1.0 / ((a + rs * c) + (b + rs * d) / rl)
+        s21 = 2.0 * np.sqrt(rs / rl) * h
     return s11, s21
 
 
@@ -283,11 +359,14 @@ def with_coil_q(ladder: LCLadder, q: float, at_hz: float | None = None) -> LCLad
     """Return a copy of *ladder* with finite coil Q as series resistance.
 
     Each inductor gets  R_s = ω_ref·L / Q  with ω_ref = 2π·``at_hz``
-    (default: the ladder cutoff).  This is the classic constant-resistance
-    approximation of frequency-dependent coil loss, evaluated at the band
-    edge where Q matters most.  Q → ∞ reproduces the lossless ladder
-    exactly (verified in the tests); capacitors are untouched (ESR
-    neglected — see :class:`LCElement`).
+    (default: the ladder cutoff — for band ladders the geometric center
+    f0, which is exactly where every resonator sits, so the Q reference
+    is the resonator's own operating point).  This is the classic
+    constant-resistance approximation of frequency-dependent coil loss,
+    evaluated at the band edge where Q matters most.  Q → ∞ reproduces
+    the lossless ladder exactly (verified in the tests); capacitors are
+    untouched (ESR neglected — see :class:`LCElement`).  For composite
+    resonant kinds the loss lands on the tank inductor.
     """
     if q <= 0:
         raise ValueError("q must be positive")
@@ -297,11 +376,13 @@ def with_coil_q(ladder: LCLadder, q: float, at_hz: float | None = None) -> LCLad
     for el in ladder.elements:
         if el.kind.startswith("L"):
             els.append(LCElement(el.kind, el.value,
-                                 r_series=w_ref * el.value / q))
+                                 r_series=w_ref * el.value / q,
+                                 value2=el.value2))
         else:
             els.append(el)
     return LCLadder(els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz, ladder.order, ladder.response)
+                    ladder.cutoff_hz, ladder.order, ladder.response,
+                    band=ladder.band)
 
 
 def ladder_gt_db(ladder: LCLadder, f_hz) -> np.ndarray:

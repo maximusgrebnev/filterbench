@@ -32,12 +32,34 @@ __all__ = ["MonteCarloReport", "monte_carlo_gt", "sensitivity"]
 # helpers
 # ---------------------------------------------------------------------------
 
+def _n_units(ladder: LCLadder) -> int:
+    """Number of independently-toleranced physical parts.
+
+    A composite resonant element (LpCp/LsCs) is two parts — its inductor
+    and its capacitor are separate components with separate tolerances —
+    so it counts twice.  For LP/HP ladders this equals len(elements).
+    """
+    return sum(2 if el.value2 else 1 for el in ladder.elements)
+
+
 def _perturbed(ladder: LCLadder, factors: np.ndarray) -> LCLadder:
-    els = [LCElement(el.kind, float(el.value) * float(f),
-                     r_series=el.r_series)
-           for el, f in zip(ladder.elements, factors)]
+    """Apply multiplicative *factors* (one per physical part, in element
+    order, L-then-C within a composite) to the ladder."""
+    els = []
+    i = 0
+    for el in ladder.elements:
+        if el.value2:
+            els.append(LCElement(el.kind, float(el.value) * float(factors[i]),
+                                 r_series=el.r_series,
+                                 value2=float(el.value2) * float(factors[i + 1])))
+            i += 2
+        else:
+            els.append(LCElement(el.kind, float(el.value) * float(factors[i]),
+                                 r_series=el.r_series))
+            i += 1
     return LCLadder(els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz, ladder.order, ladder.response)
+                    ladder.cutoff_hz, ladder.order, ladder.response,
+                    band=ladder.band)
 
 
 def _draw(rng: np.random.Generator, n_elem: int, tol_pct: float,
@@ -61,28 +83,40 @@ def _draw(rng: np.random.Generator, n_elem: int, tol_pct: float,
 # ---------------------------------------------------------------------------
 
 def sensitivity(ladder: LCLadder, f_hz, rel_pert: float = 1e-3) -> np.ndarray:
-    """∂G_T/∂(ln p) per element — dB change per *e-fold* element change.
+    """∂G_T/∂(ln p) per physical part — dB change per *e-fold* part change.
 
     Central differences with relative step ``rel_pert`` (default 0.1%).
-    Returns shape ``(n_elements, len(f_hz))``; multiply by 0.01 for a
-    per-1% reading (to first order).
+    Returns shape ``(n_units, len(f_hz))`` where *n_units* counts each
+    composite resonator's L and C separately (element order, L first);
+    for LP/HP ladders that is one row per element, exactly as before.
+    Multiply by 0.01 for a per-1% reading (to first order).
     """
     f_hz = np.asarray(f_hz, dtype=float)
-    out = np.empty((len(ladder.elements), len(f_hz)))
-    for k in range(len(ladder.elements)):
-        els_up = list(ladder.elements)
-        els_dn = list(ladder.elements)
-        el = ladder.elements[k]
-        els_up[k] = LCElement(el.kind, el.value * (1.0 + rel_pert),
-                              r_series=el.r_series)
-        els_dn[k] = LCElement(el.kind, el.value * (1.0 - rel_pert),
-                              r_series=el.r_series)
-        up = LCLadder(els_up, ladder.r_source, ladder.r_load,
-                      ladder.cutoff_hz, ladder.order, ladder.response)
-        dn = LCLadder(els_dn, ladder.r_source, ladder.r_load,
-                      ladder.cutoff_hz, ladder.order, ladder.response)
-        d = (ladder_gt_db(up, f_hz) - ladder_gt_db(dn, f_hz)) / (2.0 * rel_pert)
-        out[k] = d
+    n_units = _n_units(ladder)
+    out = np.empty((n_units, len(f_hz)))
+    row = 0
+    for el in ladder.elements:
+        for part in range(2 if el.value2 else 1):
+            def _ladder(sign: float, _el=el, _part=part) -> LCLadder:
+                els = []
+                for e in ladder.elements:
+                    if e is _el:
+                        v, v2 = e.value, e.value2
+                        if _part == 0:
+                            v = e.value * (1.0 + sign)
+                        else:
+                            v2 = e.value2 * (1.0 + sign)
+                        els.append(LCElement(e.kind, v, r_series=e.r_series,
+                                             value2=v2))
+                    else:
+                        els.append(e)
+                return LCLadder(els, ladder.r_source, ladder.r_load,
+                                ladder.cutoff_hz, ladder.order,
+                                ladder.response, band=ladder.band)
+            up, dn = _ladder(rel_pert), _ladder(-rel_pert)
+            d = (ladder_gt_db(up, f_hz) - ladder_gt_db(dn, f_hz)) / (2.0 * rel_pert)
+            out[row] = d
+            row += 1
     if not np.all(np.isfinite(out)):
         raise FloatingPointError("sensitivity produced non-finite values")
     return out
@@ -155,7 +189,7 @@ def monte_carlo_gt(ladder: LCLadder, f_hz, tol_pct: float = 5.0, n: int = 200,
     limit_vals = np.empty((n, len(limit_fs))) if len(limit_fs) else None
 
     for i in range(n):
-        factors = _draw(rng, len(ladder.elements), tol_pct, distribution)
+        factors = _draw(rng, _n_units(ladder), tol_pct, distribution)
         pert = _perturbed(ladder, factors)
         if len(limit_fs):
             grid = np.concatenate((f_hz, limit_fs))

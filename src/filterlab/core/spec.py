@@ -48,7 +48,8 @@ class FilterSpec:
     cutoff_hz:
         Corner / cutoff frequency in Hz.  For lowpass & highpass this is the
         -3 dB (or band-edge) frequency.  For bandpass/bandstop it is the
-        geometric center frequency.
+        *lower* band edge f1 (the upper edge is cutoff2_hz); the geometric
+        center sqrt(f1·f2) is derived, not stored.
     cutoff2_hz:
         Second edge for bandpass/bandstop (upper or lower corner).  Ignored
         for lowpass/highpass.
