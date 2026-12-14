@@ -88,7 +88,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Feature | Status |
 |---|---|
 | Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
-| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I ✅ (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB).  Elliptic / Chebyshev-II **odd n realizable** (d631ed3 + 0a7c6f9 — corrected theorem: the old "not realizable" claim was an artifact of a wrong component census + optimizer stalls on near-degenerate quadratics + an ω-doubling verification bug; odd n admits a **square** system — k tuned resonators + k+1 pure arms, 3k+1 components — with exact closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃] syntheses, ABCD-verified ~1e-11, LP/HP, CLI-wired = Commercial Filter CAD' "Classic LC Tank").  **Even n structurally impossible** (elliptic: S21(0) = 10^(−Rp/20) ∉ {0,1}; Cheb2: S21(∞) = 10^(−Rs/20) ∉ {0,1} — exact proofs, honest refusals).  Remaining: n≥5 closed form (sweep-confirmed exact at 1e-12), band forms (LP→BP transform) |
+| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I ✅ (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB).  Elliptic / Chebyshev-II **odd n realizable** (d631ed3 + 0a7c6f9 — corrected theorem: the old "not realizable" claim was an artifact of a wrong component census + optimizer stalls on near-degenerate quadratics + an ω-doubling verification bug; odd n admits a **square** system — k tuned resonators + k+1 pure arms, 3k+1 components — with exact closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃] syntheses, ABCD-verified ~1e-11, LP/HP, CLI-wired = Commercial Filter CAD' "Classic LC Tank").  **Even n structurally impossible** (elliptic: S21(0) = 10^(−Rp/20) ∉ {0,1}; Cheb2: S21(∞) = 10^(−Rs/20) ∉ {0,1} — exact proofs, honest refusals).  **Order 5 realizable** (19c9fb0 — no compact closed form, but the square 5×5 system ships as a deterministic numeric solver: fixed-seed multi-start on the coefficient identity + polish + ABCD engine gate, π + T dual, engine errors 1e-7…1e-11, LP/HP, CLI-wired).  Remaining: n≥7 (full-budget probe floors at ~1e-5 — open question, not proof), band forms (LP→BP transform) |
 | Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I BP/BS, resonators at f0, ABCD-verified ≤1.2e-12 dB for n=1..6 × 3 ripples; even-order load theorem survives the mapping) |
 | Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
@@ -188,9 +188,15 @@ defining property always (edge exactness, stability, symmetry, limits).
    closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃], ABCD-verified ~1e-11,
    LP/HP, CLI = "Classic LC Tank").  **Even n: structural impossibility
    proven** (elliptic DC 10^(−Rp/20) ∉ {0,1}; Cheb2 HF 10^(−Rs/20) ∉ {0,1}
-   — exact, not search residuals).  Remaining: n≥5 closed form (family
-   sweep confirms the π/T systems stay exact at 1e-12), band forms (LP→BP
-   transform of the π/T ladder), Bridged-T (non-chain, out of model).
+   — exact, not search residuals).  **Order 5 ✅** (19c9fb0 — square 5×5
+   system, no compact closed form; ships as a deterministic numeric solver:
+   fixed-seed multi-start + polish + ABCD engine gate, both tuning
+   assignments, π + T via the impedance dual, engine errors 1e-7…1e-11,
+   LP/HP, CLI-wired).  **Order ≥ 7: does not converge** within the
+   deterministic start budget (full-budget probe floors at ~1e-5, both
+   assignments, two seeds) — reported as an open question, never as a
+   proof.  Remaining: band forms (LP→BP transform of the π/T ladder),
+   Bridged-T (non-chain, out of model).
 10. **Band LC ladders** via LP→BP/BS element transformations.
 11. **Legendre / inverse-Legendre / Gaussian** approximations (derive +
     published-table cross-check).  → Legendre + Gaussian ✅ (e60ec4f,
@@ -249,11 +255,16 @@ defining property always (edge exactness, stability, symmetry, limits).
 
 ## 4. Suggested next overnight sequence (if run continues)
 
+*(historical — the Tier-1 items below all shipped; see the progress log
+for the current state)*
+
 1. Tier-1 #1 (auto order) + #2 (TF readout + CSV) — one commit.
 2. Tier-1 #4 (Touchstone/SPICE export) + #3 (time domain) — one commit.
 3. Tier-1 #5–8 (E-series, finite-Q, sensitivity/MC, S11) — one commit each or
    combined if green.
-4. Tier-2 #9 (cheb/ellip LC g-tables) — the verifier makes this low-risk.
+4. Tier-2 #9 (elliptic/Cheb2 LC synthesis — shipped: order 3 closed forms,
+   order 5 deterministic solver; band forms remain) — the verifier makes
+   this low-risk.
 
 Each increment: derive → implement → cross-verify → tests → commit.
 
@@ -584,3 +595,29 @@ The n≥5 **closed form** and the band (LP→BP) transform are the remaining
 sweep-verified numerically), band forms via the LP→BP transform, then Tier
 2: user stopband / transmission-zero placement (#13), singly-terminated LC
 variants (rest of #16), asym-BP second half + multi-band (#12).
+
+### 2026-12-14 — Elliptic/Cheb2 LC order 5: deterministic numeric solver (roadmap #9, n≥5)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #9 order-5 solver | 19c9fb0 | `lc_odd_n_numeric()` in `lc_elliptic.py`: the 5-arm square system (k=2 tuned resonators + 3 pure arms; 5 unknowns vs 5 coefficient equations of `P·gain·N_R ≡ 2·D_T·Q`) has no compact closed form, so it ships as a **deterministic solver** — fixed seed (3), physics-structured start + 40 log-uniform draws per resonator-tuning assignment (ascending zeros, then the mirror), `least_squares` on the exact cascade identity (`_ladder_xi`, ported from the extraction runs), a tighter-tolerance **polish** pass (near-degenerate quadratics stall TRF at ~1e-7 without it), positivity filter, and the **ABCD engine as final arbiter** (<1e-6 relative + S21(0)=1) before anything ships.  T = **impedance dual** of π in normalized units (shunt C ↔ series L at equal value; tank (L,C) ↔ slc (C,L)) — exact at n=3 (the closed forms share the quadratic), verified numerically at n=5 (independent solves agree ~1e-6; the dual path reproduces the π engine error to the digit); dual is engine-gated like any candidate, independent bounded T solve as fallback.  `stopband_lc_ladder` now synthesizes n=3 (closed form) **and n=5 (solver)**; `_refusal_text`/`elliptic_lc_refusal` updated (n=5 "shipped"; n≥7 budget text; band text points at order 3/5); CLI `--lc` on odd order 5 LP/HP works end-to-end.  Tests 86 → 114 | Engine (normalized): elliptic (0.5/40) π/T **3.9e-11**, (0.1/60) **1.6e-7**, cheb2 (rs=40) **5.7e-8**, S21(0)=1.000000000000 everywhere; full spec set synthesizes in **~2s**; pinned π values (3 specs, rtol 1e-6), determinism (same seed → identical dict), tuning invariant L·C·wz²=1 (1e-9), π↔T duality, 8 engine-verified ladders (2 families × LP/HP × π/T), LP/HP denormalization + resonance anchors (LP tanks at w_z·fc, HP at fc/w_z — CLI: elliptic LP tanks 1312.6/1879.96 Hz verified 3.9e-11; cheb2 HP 951.057/587.785 Hz verified 5.7e-8); suite **1228 passed, 14 skipped** (33s) |
+
+Solver-design notes worth keeping: (a) **bounded vs unbounded TRF are
+complementary** — unbounded π converges for every verified spec (≤ start
+#2), bounded T does (start #37 worst case), unbounded T exhausts its whole
+budget on the Chebyshev-II targets (~400s, zero passes) — hence the π-first
++ dual strategy with a bounded independent-T fallback; (b) a **quality scan**
+(keep scanning for engine <1e-8 after a marginal first pass) was measured
+and **dropped**: minutes of extra runtime on the cheb2 targets buys
+1e-7 → 1e-9, both orders of magnitude below any physical component
+tolerance — first-pass shipping keeps synthesis fast and deterministic;
+(c) **order ≥ 7** got a full-budget probe (41+41 starts × both assignments,
+seeds 3 and 20260717): identity floors at ~1e-5 — reported as a
+solver-budget limit and open question, *never* as a proof (the
+correction-history lesson from the old false "impossibility").
+
+**Next:** band forms via the LP→BP transform of the odd-n π/T ladder
+(order doubles; the 4-element order-3 π maps to an 8-element band ladder),
+then Tier 2: user stopband / transmission-zero placement (#13),
+singly-terminated LC variants (rest of #16), asym-BP second half +
+multi-band (#12).
