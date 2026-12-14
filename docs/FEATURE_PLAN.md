@@ -117,7 +117,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Twin-T notch | ✅ passive balanced twin-T (6b57edd — R1=R2=R, R3=R/2, C1=C2=C, C3=2C; 3rd-order raw → 2nd-order via pole-zero cancellation at s=−ω₀, Q=¼ fixed; derived by 3-node KCL + Cramer, verified 2 independent ways ~1e-15).  Bootstrapped Q-enhancement: the MT-225 ratio Q=(1+R5/R4)/4 is **cited but unverified** — first-principles nodal derivations (buffered and unbuffered) do not reproduce it; left open pending the exact circuit connectivity, not stubbed |
 | Leapfrog (with Tx zeros) | ⬜ missing (Tier 2/3) |
 | GIC stages / ladders / bridged | ⬜ missing (Tier 3) |
-| Akerberg-Mossberg / Thomas biquad / Miller integrator | 🟡 Thomas (Tow-Thomas) biquad ✅ (a6fe8b8 — BP + two LP outputs, R3∥C1 lossy-integrator loop; closed forms verified against a numerical 3×3 nodal solve to ~1e-15 incl. general R5≠R6; numerators match published TT forms; sensitivity/MC integrated).  Akerberg-Mossberg ⬜; Miller integrator ⬜ |
+| Akerberg-Mossberg / Thomas biquad / Miller integrator | ✅ Thomas (Tow-Thomas) biquad ✅ (a6fe8b8 — BP + two LP outputs, R3∥C1 lossy-integrator loop; closed forms verified against a numerical 3×3 nodal solve to ~1e-15 incl. general R5≠R6; numerators match published TT forms; sensitivity/MC integrated).  Akerberg-Mossberg ✅ (d78a62d — BP + inverting LP via matched Miller pair r=r1=r2; closed forms = Raut & Swamy eqs. 8.37a/b, nodal-verified to ~2e-15 incl. unmatched pair; equal-element anchors Carter SLOA058 / SNAA287; Biolková example via ideal AM ≡ TT relabelled).  Miller integrator ✅ *as* the AM's matched A2+A3 pair; its finite-gain error cancellation needs finite-gain modelling — out of scope, documented |
 | Parallel / differential stages | ⬜ missing (Tier 3) |
 | Op-amp non-idealities (parasitics, real GBW) | ⬜ missing (Tier 3) |
 | Sensitivity / Monte-Carlo for active | ✅ done (1b9ff17 — `monte_carlo_stage` / `stage_sensitivity`: R*/C* field walks (nested sections too), closed-form log-sensitivity anchors, uniform/gaussian draws, yield + percentiles; stage gain K held nominal, documented) |
@@ -197,7 +197,9 @@ defining property always (edge exactness, stability, symmetry, limits).
     cheb2/elliptic component synthesis).
 14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
      cancellation derivation); Tow-Thomas (Thomas) biquad ✅ (a6fe8b8 —
-     nodal-verified BP + 2 LP outputs); Akerberg-Mossberg ⬜; stage
+     nodal-verified BP + 2 LP outputs); Akerberg-Mossberg ✅ (d78a62d —
+     nodal-verified BP + LP through a matched Miller pair; closed forms are
+     the published Raut & Swamy 8.37a/b); stage
      sensitivity/Monte-Carlo ✅ (1b9ff17).  Bootstrapped (Q-enhanced)
      twin-T ⬜ (MT-225 ratio cited but unverified — see twin-T row).
 15. **Delay equalizers** (all-pass): sections ✅ (ddfea07 — 1st/2nd-order,
@@ -509,3 +511,35 @@ remaining half of #9), Akerberg-Mossberg biquad (#14, connectivity first),
 asymmetrical bandpass / multi-band (#12), user stopband / transmission-zero
 placement (#13), singly-terminated LC variants + complex terminations
 (rest of #16).
+
+### 2026-12-14 — Akerberg-Mossberg biquad (roadmap #14)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #14 Akerberg-Mossberg biquad | d78a62d | `AkerbergMossberg` + `akerberg_mossberg()` + `akerberg_mossberg_poles()` in `topology.py`: the canonical 1974 AM (Akerberg & Mossberg, IEEE TCAS-21 75-78) in Raut & Swamy Fig. 8.29 notation — A1 lossy summing integrator (Vi→R, feedback R1∥C1, loop-back Vo2→R2) → **BP**; A2 integrator (r, C2) + A3 inverter (r2, r1) = **matched Miller pair** → **LP** (Vo2, inverting) + internal LP2 (Vo2i, 180° apart when r1=r2).  Synthesis enforces the matched pair (the topology's defining constraint — SNAA287 §3 stability; Commercial Filter CAD "outputs equal and opposite"), giving symmetric ±lp_gain like TT's R5=R6: R1 = Q/(ω₀·cap), R = R1/bp_gain, R2 = lp_gain·R, r = r1 = r2 = 1/(ω₀²·cap²·R2).  `montecarlo.stage_elements` prefix check made case-insensitive so the literature's lowercase r/r1/r2 join MC + sensitivity (no pre-existing stage has lowercase r*/c* fields; TT suite unaffected). | **Cornerstone**: the three KCL equations at the virtual-ground nodes as a 3×3 complex linear system over six decades — closed forms match the nodal solve to **~2e-15**, synthesized *and* fully general (unmatched r1≠r2, arbitrary C1≠C2): algebra checked against the circuit, not itself.  The closed forms **are** the published eqs. 8.37a/b (D = s² + s/(R1C1) + r1/(C1C2·r·r2·R2); H_BP = −(s/(RC1))/D; H_LP = −(r1/(C1C2·R·r·r2))/D).  External anchors: equal-element design reproduces the Carter SLOA058 / TI SNAA287 rules exactly (ω₀ = 1/(Re·C), Q = R1/Re, BP centre = Q, LP DC = −1; their R=7.86k/C=100p → f₀ = 202.5 kHz ≈ their ~200 kHz); the Biolková ICT00 example reproduces via the ideal-model equivalence **AM ≡ Tow-Thomas relabelled** (R↔R1_TT, R1↔R3_TT, R2↔R2_TT, r↔R4_TT, r2↔R5_TT, r1↔R6_TT) — f₀ = 100.74k vs paper 100.7k, Q = 5.013 vs 5.01, B = 20.10k vs 20.1k — and the equivalence itself is tested transfer-for-transfer to 1e-13.  Poles: Butterworth Q=1/√2 at ±135° exactly; pair formula Q>½, real below (double at ½); LHP to Q=100.  −3 dB bandwidth identity; HF asymptote 1/(ωRC1).  Sensitivity anchors: S_r1(ω₀)=+½, S_R1(Q)=+1, S_C1(Q)=+½, centre gain = −R1/R (S_R1=+1, S_R=−1, rest 0); R2 non-orthogonality (ω₀, Q ∝ 1/√R2) pinned by test.  43 tests; suite **1122 passed, 14 skipped**. |
+
+Topology-pinning history worth recording: the Commercial Filter CAD AM help page
+(public commercial CAD reference docs describes the Miller-integrator concept but its schematic
+is an image; TI/Carter figure text and the Biolek VIV-graph extractions were
+garbled on connectivity.  Resolution: **Raut & Swamy, "Modern Analog Filter
+Analysis and Design" §8.6.1.3 (open PDF)** gives the complete ideal-op-amp
+derivation with element names and the published VTFs; connectivity was
+reconstructed from (a) the element list, (b) NSZS00's "every element has one
+terminal at a virtual-ground node" property, and (c) VTF matching — the
+hand-derived nodal solution reproduces eqs. 8.37a/b *exactly*, and the
+competing loop variant (feedback taken from A2's output instead of A3's)
+yields **right-half-plane poles** — unstable, excluded by that argument
+alone.  The Miller pair's finite-gain error-cancellation (the topology's
+raison d'être, Raut & Swamy §8.6.2) requires finite-gain modelling — out of
+scope for the ideal model used throughout `topology.py`, documented not
+silently dropped.  HP/notch feed-forward variants (SNAA287 Fig. 1, Carter
+Figs. 27-30, three-capacitor notch) stay open: connectivity not pinned from
+public sources to shipping standard.
+
+Suite: **1122 passed, 14 skipped, 0 warnings** (+43 AM; +12 from the #9
+closure-section tests pending in the working tree).
+
+**Next:** close roadmap #9 (elliptic/Cheb2 LC chain realizability — closure
+experiments re-running against the corrected N_R target), then Tier 2:
+asymmetrical bandpass / multi-band (#12), user stopband / transmission-zero
+placement (#13), singly-terminated LC variants (rest of #16).
