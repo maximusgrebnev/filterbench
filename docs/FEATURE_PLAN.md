@@ -221,3 +221,34 @@ defining property always (edge exactness, stability, symmetry, limits).
 4. Tier-2 #9 (cheb/ellip LC g-tables) — the verifier makes this low-risk.
 
 Each increment: derive → implement → cross-verify → tests → commit.
+
+---
+
+## 5. Progress log
+
+### 2026-12-14 — Tier 1 COMPLETE (all 8 items shipped, 387 tests green)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #1 Auto order | d2887de | `core/autoorder.py` (`auto_order`, `meets_spec`), `--order auto`, GUI checkbox | realized design meets spec at edges; N−1 fails; `_MAX_ORDER=64` |
+| #2 TF readout + CSV | d012568 | `core/tf.py` guarded b/a, `core/timedomain.py`, CSV export, log-domain gains | b/a ↔ zpk round-trip; step final value = DC gain; overflow → clear error, never silent clip |
+| #3 Time domain | d012568 | step/impulse/DC gain, `plot_time_response`, `--time` | DC-gain identity (see #2) |
+| #4 Exports | c4e8ec8 | Touchstone `.s2p` + SPICE netlist (LC ladder) | Touchstone 2-port column-major order pinned by asymmetric even-N ladder (S11≠S22); file re-parsed → matches in-memory S-matrix |
+| #5 E-series | f64ac54 | `eseries.py` IEC 60063 tables, `round_ladder` degradation report | tables structural checks (subset/decimation, geometric-rule proximity); report == independent recompute; fc-shift bisection agreement |
+| #6 Finite-Q | ba78e53 | `LCElement.r_series`, `with_coil_q` | Q→∞ reproduces lossless G_T <1e-6 dB; passivity G_T+\|S11\|²≤1; Q↓ → monotone IL |
+| #7 Sensitivity/MC | 42967d2 | `montecarlo.py` central-difference sensitivity + full non-linear MC yield | zero-tol = nominal exactly; seed reproducibility; percentile bracketing; monotone yield vs tolerance; exact mirror symmetry |
+| #8 S11 / image Z | ba78e53 | `ladder_s_params`, `ladder_image_impedances` | unitarity <1e-9 (N=1..7); S11(0)=0/S11(∞)=1 limits; Z01·Z02=B/C; fixed-point property |
+
+Also fixed en route (all with regression tests): band-transform DC gain sign
+(even-order cheb1/ellip H_lp(0) = −Rp), Bessel re-based to `mag` norm,
+G_T = 10·log10 (power ratio), digital fstop prewarping.
+
+Two test claims were proven physically wrong by the data and replaced rather
+than massaged: gaussian σ=tol/3 MC spread is *narrower* than uniform ±tol
+(√3 std ratio); L1/L5 sensitivity at fc is slightly *positive* (doubly
+terminated ladder is not a naive divider).
+
+**Next: Tier 2** — #9 cheb/ellip LC g-tables (ABCD verifier makes this
+low-risk), band LC transforms, Legendre/Gaussian, active topologies
+(twin-T, Akerberg-Mossberg, Thomas), delay equalizers, ladder synthesis
+variants (Norton/π/T/Kuroda/Richards), Zmatch, Smith chart.
