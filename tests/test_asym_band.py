@@ -364,7 +364,10 @@ def test_cli_design_asym(capsys):
     assert "order (realized): 8" in out
 
 
-def test_cli_design_asym_lc_and_component_refusals(capsys):
+def test_cli_design_asym_lc_refusal_and_component_cascade(capsys):
+    """--lc on asym still refuses (no LC chain); --components now goes
+    through the verified active-cascade engine (roadmap #13) instead of
+    the old stage-bank roadmap refusal."""
     from filterlab.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--order-hi", "5", "--cutoff", "1000",
@@ -373,7 +376,10 @@ def test_cli_design_asym_lc_and_component_refusals(capsys):
     assert rc == 0
     assert "no LC chain synthesis" in out
     assert "parametric / Tx-line" in out
-    assert "stage-bank synthesis is roadmap" in out
+    assert "stage-bank synthesis is roadmap" not in out
+    assert "MFB BP (origin zero)" in out          # HP leg's odd zero budget
+    assert "verified: coefficient identity" in out
+    assert "Sallen-Key LP" in out                 # LP leg's pole pair
 
 
 def test_cli_iir_asym(capsys):

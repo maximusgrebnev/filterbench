@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from dataclasses import replace as _dc_replace
 from pathlib import Path
 
 import numpy as np
@@ -31,14 +32,7 @@ from .core import (
 from .core.tf import format_poly, format_poly_zinv
 from .plotting import plot_design
 from .digital import WINDOWS
-from .topology import (
-    bandstop_pair,
-    first_order_rc,
-    mfb_bp,
-    pole_pair_to_omega0_q,
-    sallen_key_hp,
-    sallen_key_lp,
-)
+from .active_cascade import ActiveSynthesisError, active_cascade, user_notch_pz
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -71,9 +65,20 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="write a step/impulse response figure")
     d.add_argument("--no-plot-file", action="store_true", help="print only, no figure")
     d.add_argument("--components", action="store_true",
-                   help="emit per-stage component values (lowpass only for now)")
+                   help="emit per-stage component values (active cascade: "
+                        "Sallen-Key / notch / MFB stages, verified against "
+                        "the prototype's exact poles and zeros)")
     d.add_argument("--cap", type=float, default=10e-9,
                    help="capacitor value (F) used for stage synthesis (default 10 nF)")
+    d.add_argument("--notch-hz", default=None, metavar="F1,F2,...",
+                   help="insert transmission-zero notch stages at these "
+                        "frequencies (Hz) — exact zeros at ±j·2πf, hosted by "
+                        "a Sallen-Key pair at pole Q = --notch-q; works with "
+                        "--components on any approximation")
+    d.add_argument("--notch-q", type=float, default=10.0,
+                   help="pole Q of the --notch-hz stages (default 10; must "
+                        "be > 0.5 — higher Q = deeper, narrower notch with "
+                        "less passband intrusion)")
     d.add_argument("--lc", action="store_true",
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--r0", type=float, default=50.0,
@@ -183,67 +188,30 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _print_components(proto, spec: FilterSpec, cap: float) -> None:
-    """Print per-stage passive component values, dispatching on response type."""
-    if spec.approx in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
-        print("  component synthesis: Chebyshev II / elliptic responses have "
-              "finite transmission zeros (notches) that cascaded Sallen-Key / "
-              "MFB pole-only stages cannot reproduce.  Exact poles/zeros are "
-              "listed above; notch-stage synthesis is on the roadmap.  "
-              "(Butterworth / Chebyshev I / Bessel give pole-only stages.)")
-        return
+def _print_components(proto, cap: float) -> None:
+    """Print the verified active cascade (stages + component values).
 
-    if spec.asymmetric:
-        print("  stages: frequency-asymmetrical bandpass = LP-leg + HP-leg "
-              "cascade; per-pair MFB band-pass stages would force equal "
-              "zero counts at the origin and at infinity, which does not "
-              "match the cascade's order_hi (origin) + order (infinity) "
-              "zero structure.  The exact active realization is a bank of "
-              "low-pass stages (LP leg) cascaded with a bank of high-pass "
-              "stages (HP leg) — stage-bank synthesis is roadmap.  Exact "
-              "poles/zeros are listed above.")
+    Every family routes through :func:`filterlab.active_cascade.active_cascade`:
+    notch / Sallen-Key / MFB / RC stages assigned from the prototype's exact
+    pole-zero structure, closed by the gain stage, and verified (coefficient
+    identity + root sets + response grid) before a single value is printed.
+    A structural refusal (complex zeros, zero/pole budget mismatch, insane
+    resistor range) prints the reason instead of a wrong cascade.
+    """
+    try:
+        casc = active_cascade(proto.poles, proto.zeros, proto.gain, cap=cap)
+    except ActiveSynthesisError as e:
+        print(f"  component synthesis: {e}")
         return
-
-    if spec.ftype is FilterType.BANDSTOP:
-        print("  stages (band-stop = Sallen-Key LP + HP summed; C = "
-              f"{cap * 1e9:g} nF):")
-        for i, (p, conj) in enumerate(proto.pole_pairs, start=1):
-            if conj is None:
-                continue
-            w0, q = pole_pair_to_omega0_q(p)
-            try:
-                bs = bandstop_pair(w0, q, C=cap)
-                sk = bs.section
-            except ValueError as e:
-                print(f"    stage {i}: (skipped: {e})")
-                continue
-            print(f"    stage {i}: notch  w0 = {w0 / (2 * np.pi):,.6g} Hz, Q = {q:.4f}, "
-                  f"K = {sk.K:.4f}, R1 = R2 = {sk.R1:,.6g} ohm, "
-                  f"C1 = C2 = {sk.C1 * 1e9:g} nF  (sum LP+HP outputs)")
+    except (ValueError, NotImplementedError) as e:
+        print(f"  component synthesis: {e}")
         return
-
-    is_hp = spec.ftype is FilterType.HIGHPASS
-    is_bp = spec.ftype is FilterType.BANDPASS
-    print(f"  stages (C = {cap * 1e9:g} nF):")
-    for i, (p, conj) in enumerate(proto.pole_pairs, start=1):
-        w0, q = pole_pair_to_omega0_q(p) if conj is not None else (abs(p), 0.5)
-        try:
-            if is_bp and conj is not None:
-                st = mfb_bp(w0, q, 1.0, C=cap)
-                print(f"    stage {i}: MFB BP      w0 = {w0 / (2 * np.pi):,.6g} Hz, "
-                      f"Q = {q:.4f}, R1 = {st.R1:,.6g}, R2 = {st.R2:,.6g}, "
-                      f"R3 = {st.R3:,.6g} ohm, C = {st.C * 1e9:g} nF")
-            elif conj is None:  # 1st-order real pole
-                st = first_order_rc(abs(p), C=cap)
-                kind = "1st-order HP" if is_hp else "1st-order RC"
-                print(f"    stage {i}: {kind}   R = {st.R:,.6g} ohm, C = {st.C * 1e9:g} nF")
-            else:
-                sk = sallen_key_hp(w0, q, C=cap) if is_hp else sallen_key_lp(w0, q, C=cap)
-                kind = "Sallen-Key HP" if is_hp else "Sallen-Key LP"
-                print(f"    stage {i}: {kind}  Q = {q:.4f}, K = {sk.K:.4f}, "
-                      f"R1 = R2 = {sk.R1:,.6g} ohm, C1 = C2 = {sk.C1 * 1e9:g} nF")
-        except ValueError as e:
-            print(f"    stage {i}: (skipped: {e})")
+    print(f"  stages (active cascade, C = {cap * 1e9:g} nF):")
+    print(casc.describe())
+    m = casc.verify()
+    print(f"  verified: coefficient identity {m['identity']:.1e}, "
+          f"pole match {m['poles']:.1e}, zero match {m['zeros']:.1e}, "
+          f"response grid {m['grid']:.1e} over {m['n_grid']} points")
 
 
 def _print_finite_q(lad, spec: FilterSpec, q: float, f) -> None:
@@ -551,6 +519,35 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         _print_exports(lad, spec, s2p, spice)
 
 
+def _parse_notch_hz(raw: str | None) -> list[float] | None:
+    """Parse ``--notch-hz 'F1,F2,...'`` (Hz, positive, finite).
+
+    Returns None when the flag is absent; raises ValueError (the caller
+    turns it into an exit-2 CLI error) on any malformed field.
+    """
+    if raw is None:
+        return None
+    out: list[float] = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            raise ValueError("--notch-hz has an empty field "
+                             f"(got {raw!r})")
+        try:
+            f = float(tok)
+        except ValueError:
+            raise ValueError(
+                f"--notch-hz field {tok!r} is not a number") from None
+        if not (f > 0.0 and math.isfinite(f)):
+            raise ValueError(
+                f"--notch-hz frequencies must be positive and finite "
+                f"(got {f} Hz)")
+        out.append(f)
+    if not out:
+        raise ValueError("--notch-hz lists no frequencies")
+    return out
+
+
 def cmd_design(args: argparse.Namespace) -> int:
     order = None if str(args.order).strip().lower() == "auto" else int(args.order)
     try:
@@ -559,6 +556,21 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"error: --order-hi must be an integer, got {args.order_hi!r}",
               file=sys.stderr)
         return 2
+    try:
+        notch_hz = _parse_notch_hz(args.notch_hz)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if notch_hz is not None:
+        if not args.components:
+            print("error: --notch-hz places user notch stages in the active "
+                  "cascade — use it together with --components",
+                  file=sys.stderr)
+            return 2
+        if not (args.notch_q > 0.5 and math.isfinite(args.notch_q)):
+            print(f"error: --notch-q must be > 0.5 (Sallen-Key limit; got "
+                  f"{args.notch_q})", file=sys.stderr)
+            return 2
     try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
@@ -597,6 +609,29 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
 
+    if notch_hz is not None:
+        # User-placed transmission zeros: append each notch's pole pair
+        # (at the notch frequency, pole Q = --notch-q) and its zero pair
+        # to the prototype.  Keeping the prototype gain makes the extended
+        # response exactly H_base(s) · Π (s²+ωz²)/(s²+(ωz/Q)s+ωz²) — a
+        # unity-scaled notch factor per user frequency.  Everything
+        # downstream (poles/zeros printout, transfer function, response,
+        # components, exports) sees the extended design.
+        try:
+            poles = np.asarray(proto.poles, complex)
+            zeros = np.asarray(proto.zeros, complex)
+            for f in notch_hz:
+                pz, zz = user_notch_pz(2.0 * math.pi * f, args.notch_q)
+                poles = np.concatenate([poles, pz])
+                zeros = np.concatenate([zeros, zz])
+            proto = _dc_replace(proto, poles=poles, zeros=zeros)
+            print("  user notches: "
+                  + ", ".join(f"{f:g} Hz" for f in notch_hz)
+                  + f" (pole Q = {args.notch_q:g}) — exact zeros added")
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+
     resp = analyze(proto)
 
     print(f"Design: {spec.describe()}")
@@ -630,7 +665,7 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"  magnitude at cutoff: {m:.3f} dB")
 
     if args.components:
-        _print_components(proto, spec, args.cap)
+        _print_components(proto, args.cap)
 
     if args.lc:
         _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries,
