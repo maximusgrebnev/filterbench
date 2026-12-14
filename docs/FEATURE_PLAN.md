@@ -88,8 +88,8 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Feature | Status |
 |---|---|
 | Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
-| Chebyshev / elliptic LC ladders | ⬜ missing — **Tier 2 #1** (published g-tables + existing ABCD verifier = achievable overnight) |
-| Band LC ladders (LP→BP/BS element transforms) | ⬜ missing — Tier 2 (transforms are classical, verifiable) |
+| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I done (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB); elliptic still ⬜ (needs transmission-zero extraction) |
+| Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I BP/BS, resonators at f0, ABCD-verified ≤1.2e-12 dB for n=1..6 × 3 ripples; even-order load theorem survives the mapping) |
 | Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
 | Coupled-resonator / tubular / cross-coupled / quadruplet / zigzag BP | ⬜ missing (Tier 3 — coupling-matrix synthesis) |
@@ -252,3 +252,29 @@ terminated ladder is not a naive divider).
 low-risk), band LC transforms, Legendre/Gaussian, active topologies
 (twin-T, Akerberg-Mossberg, Thomas), delay equalizers, ladder synthesis
 variants (Norton/π/T/Kuroda/Richards), Zmatch, Smith chart.
+
+### 2026-12-14 — Tier 2 in progress: Chebyshev-I LC + band LC ladders
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #9 Chebyshev-I LC ladders | d64ac96 | `lc_chebyshev.py` — Cauer spectral-factor synthesis: poles → P(s) → S11 = jᴺC_N(s/j)/(2ᴺ⁻¹P(s)) (S11(∞)=+1 pins series-L-first) → Z_in → continued-fraction expansion about s=∞ peels g₁..g_N and *terminates in the load resistance*; LP/HP; strip-not-monic polynomial arithmetic (monicizing corrupts leading-coefficient ratios), ratio-preserving balancing; synthesis self-checks the remainder against the closed form and raises `LCSynthesisError` rather than ship a mismatched ladder; CLI `--lc` for chebyshev1 with all Tier-1 features (Q/E-series/MC/s2p/spice) | g-values vs published Bowick/LibreTexts recursion N=1..9 × 4 ripples (<1e-9); reference anchors N=4 0.5 dB [1.67031, 1.19256, 2.36611, 0.84186] R_L 1.98406; **even-order load theorem** as synthesis *output*: g_{N+1} = (√(1+ε²)+ε)² for even N (1.98406× at 0.5 dB), 1 for odd — equal terminations would make even-order equiripple unrealizable (theorem demonstrated by test: forced-equal ladder fails verification); coth²(β/4) ≡ closed-form load identity; κ identity; ABCD re-analysis vs defining G_T ~1e-13 dB, N=1..9 both parities LP+HP |
+| #10 Band LC ladders | 19f0576 | `lc_band.py` — LP→BP/BS element transformations on any lowpass prototype ladder: BP series L → series L'-C' branch, shunt C → parallel L'-C' resonator (all at f0=√(f1f2)); BS series L → parallel tank series arm (`LpCp_series`), shunt C → series-resonant shunt arm (`LsCs_shunt`) — two new composite `LCElement` kinds through the whole ABCD/Q/E-series/MC/SPICE/Touchstone stack; `verify_band` compares ABCD re-analysis against the defining band spec computed in the **log domain** (deep stopbands and narrow bands cannot overflow); BS center pole masked analytically (1e-11 relative), Touchstone writer refuses non-finite S instead of writing nan; `eseries` band-aware probes + fc-shift n/a for bands; `montecarlo` per-part tolerance draws (composites = 2 parts); CLI band branch + **fixed pre-existing `--order auto --lc` crash** (auto order now resolved once at the CLI layer; core never mutates the spec); `spec.py` docstring fix (cutoff_hz is the *lower* edge for bands, matching the code) | prototype-consistency identity G_T,band(f) ≡ G_T,LP(Ω(f)) vs the prototype ladder itself (same ABCD engine), n=1..5 both responses; verify_band matrix n=1..6 × rp{0.1,0.5,1} × {BP,BS} ≤1.2e-12 dB; every resonator at exactly f0 (L·C = 1/ω0², 1e-12); band edges = first −Rp/−3.01 dB points (1e-9); band center = Ω=0 behavior (0 dB odd / −Rp even with theorem R_L); order-1 BP/BS hand-computed closed forms + exact short-at-f0; tampered element and wrong-termination meta-tests fail loudly; E-series/MC/Q/passivity/SPICE-topology/Touchstone ecosystem tests |
+
+Also fixed en route: `eseries` fc-shift for Chebyshev measured (rounded −
+nominal) −3.01 dB points instead of cutoff-referenced (the natural edge-to-
+(−3 dB) offset was being folded into the "rounding" number); `LCElement`
+composite kinds validated (value2 only for resonant composites, r_series
+only on inductors); `ladder_transfer`/`ladder_s_params`/`ladder_s_matrix`
+document the exact-resonance singularity as expected math (errstate-scoped,
+consumers mask or raise).
+
+Two derivation bugs were caught by the verification stack and fixed, not
+shipped: BS shunt-arm impedance level (missing ω0² factor — caught by
+verify_band at 2.5e0 dB) and the in-band ε² term in the log-domain
+Chebyshev spec (caught at exactly 3.0103−0.5 = 2.510 dB — the signature
+pointed straight at it).
+
+**Next: Tier 2 continues** — elliptic LC ladders (transmission-zero
+extraction), Legendre/Gaussian approximations, active topologies
+(twin-T, Akerberg-Mossberg, Thomas biquad), delay equalizers, ladder
+synthesis variants (Norton/π/T/Kuroda), Zmatch, Smith chart.
