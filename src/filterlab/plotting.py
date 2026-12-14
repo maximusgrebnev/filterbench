@@ -17,7 +17,7 @@ from .core.prototype import Prototype
 from .core.response import FrequencyResponse
 
 __all__ = ["plot_bode", "plot_pole_zero", "plot_design", "plot_digital",
-           "plot_time_response"]
+           "plot_time_response", "plot_smith_chart", "plot_polar_response"]
 
 
 def _freq_axis(f_hz: np.ndarray, cutoff_hz: float | None):
@@ -242,6 +242,130 @@ def plot_time_response(step, impulse=None, title: str = "Time response",
         axes[1].grid(True, alpha=0.3)
 
     axes[-1].set_xlabel(f"Time ({unit})")
+    fig.tight_layout()
+    if out_path:
+        fig.savefig(out_path, dpi=130)
+    return fig
+
+
+def plot_smith_chart(z, z0: float = 50.0, *, freqs=None,
+                     r_circles=(0.0, 0.2, 0.5, 1.0, 2.0, 5.0),
+                     x_arcs=(0.25, 0.5, 1.0, 2.0),
+                     title: str = "Smith chart",
+                     out_path: str | Path | None = None) -> plt.Figure:
+    """Smith chart: impedance plane mapped onto the reflection-coefficient disk.
+
+    ``z`` is one or more complex impedances (ohms); each is referred to the real
+    reference ``z0`` and mapped by  Γ = (Z − Z0)/(Z + Z0)  (see
+    :mod:`filterlab.smith` for the transforms and their verification).  The grid
+    draws the constant-normalized-resistance circles and the constant-reactance
+    arcs; ``z`` is overlaid as a trajectory (line + markers) so a frequency sweep
+    of an impedance — e.g. a matching network's Z_in — reads as a path across the
+    chart.  If ``freqs`` is given, the sweep's start and end are annotated.
+
+    Special points are marked: match (Γ = 0, centre), short (Γ = −1) and open
+    (Γ = +1).  Raises ``ValueError`` if any impedance equals −Z0 (Γ diverges).
+    """
+    from .smith import constant_r_circle, z_to_gamma
+
+    if z0 <= 0:
+        raise ValueError("reference impedance z0 must be positive")
+    z = np.atleast_1d(np.asarray(z, dtype=complex))
+    if np.any(np.abs(z + z0) < 1e-12 * z0):
+        raise ValueError("impedance equals -Z0: reflection coefficient diverges")
+    gam = z_to_gamma(z, z0)
+
+    fig, ax = plt.subplots(figsize=(6.4, 6.4))
+
+    # --- grid: constant-r circles (full circles, internally tangent at Γ=+1)
+    for r in r_circles:
+        (cx, _), rad = constant_r_circle(r)
+        t = np.linspace(0.0, 2.0 * np.pi, 721)
+        ax.plot(cx + rad * np.cos(t), rad * np.sin(t),
+                color="#9aa5b1", lw=0.7, alpha=0.8)
+        # label at the circle's left real-axis crossing (r-1)/(r+1), below the
+        # axis — every r-circle is tangent to the rim at Γ=+1, so labeling
+        # there would stack all the labels on the open-circuit point.
+        ax.text((r - 1.0) / (r + 1.0), -0.055, f"r={r:g}", fontsize=7,
+                color="#5b6570", ha="center", va="top")
+
+    # --- grid: constant-x arcs (sampled over r >= 0; stays inside |Γ| <= 1)
+    r_param = np.linspace(0.0, 1e4, 800)
+    for x in x_arcs:
+        for sx in (+x, -x):
+            zn = r_param + 1j * sx
+            g = (zn - 1.0) / (zn + 1.0)
+            ax.plot(g.real, g.imag, color="#9aa5b1", lw=0.7, alpha=0.8)
+
+    # --- unit rim (r = 0, lossless) + real axis
+    t = np.linspace(0.0, 2.0 * np.pi, 721)
+    ax.plot(np.cos(t), np.sin(t), color="#3b4550", lw=1.2)
+    ax.plot([-1.0, 1.0], [0.0, 0.0], color="#3b4550", lw=0.9)
+
+    # --- special points
+    ax.plot(0.0, 0.0, marker="+", ms=10, color="#2ca02c", mew=2, zorder=4)
+    ax.text(0.03, 0.035, "match", fontsize=8, color="#2ca02c")
+    ax.plot(-1.0, 0.0, marker="s", ms=5, color="#d62728", zorder=4)
+    ax.text(-0.98, 0.05, "short", fontsize=8, color="#d62728")
+    ax.plot(1.0, 0.0, marker="s", ms=5, color="#d62728", zorder=4)
+    ax.text(0.9, 0.05, "open", fontsize=8, color="#d62728", ha="right")
+
+    # --- impedance trajectory
+    if len(gam) == 1:
+        ax.plot(gam.real, gam.imag, marker="o", ms=8, color="#1f77b4",
+                zorder=5, label="Z")
+    else:
+        ax.plot(gam.real, gam.imag, color="#1f77b4", lw=1.4, alpha=0.85,
+                zorder=5)
+        ax.plot(gam.real, gam.imag, marker=".", ms=6, color="#1f77b4",
+                zorder=5)
+        if freqs is not None:
+            freqs = np.asarray(freqs, dtype=float)
+            if len(freqs) == len(gam):
+                ax.annotate(f"{freqs[0]:g}", (gam.real[0], gam.imag[0]),
+                            textcoords="offset points", xytext=(8, 8),
+                            fontsize=8, color="#1f77b4")
+                ax.annotate(f"{freqs[-1]:g}", (gam.real[-1], gam.imag[-1]),
+                            textcoords="offset points", xytext=(8, 8),
+                            fontsize=8, color="#1f77b4")
+
+    ax.set_xlim(-1.08, 1.08)
+    ax.set_ylim(-1.08, 1.08)
+    ax.set_aspect("equal")
+    ax.set_xlabel("Real (Γ)")
+    ax.set_ylabel("Imaginary (Γ)")
+    ax.set_title(title)
+    ax.grid(False)  # the chart grid *is* the grid
+    fig.tight_layout()
+    if out_path:
+        fig.savefig(out_path, dpi=130)
+    return fig
+
+
+def plot_polar_response(resp: FrequencyResponse, cutoff_hz: float | None = None,
+                        title: str = "Polar response",
+                        out_path: str | Path | None = None) -> plt.Figure:
+    """Polar display of a frequency response: radius = |H|, angle = phase.
+
+    The classic classic RF CAD-style polar plot — the transfer function traced
+    in the complex plane as frequency sweeps:  radius ``r = |H(jw)|`` (linear,
+    from ``mag_db``) at angle ``theta = arg H(jw)`` (unwrapped phase, converted
+    to radians).  A lowpass spirals clockwise from the unit radius at DC toward
+    the origin; the wrap-around count reflects the filter order (each pole adds
+    -90 deg of phase).  If ``cutoff_hz`` is given the cutoff sample is marked.
+    """
+    mag = 10.0 ** (resp.mag_db / 20.0)
+    theta = np.radians(resp.phase_deg)
+
+    fig, ax = plt.subplots(subplot_kw={"projection": "polar"},
+                           figsize=(6.4, 6.4))
+    ax.plot(theta, mag, color="#1f77b4", lw=1.4)
+    if cutoff_hz:
+        i = int(np.argmin(np.abs(resp.f_hz - cutoff_hz)))
+        ax.plot(theta[i], mag[i], marker="o", ms=7, color="#d62728",
+                zorder=4, label=f"f_c = {cutoff_hz:g} Hz")
+        ax.legend(fontsize=8, loc="upper right")
+    ax.set_title(title)
     fig.tight_layout()
     if out_path:
         fig.savefig(out_path, dpi=130)

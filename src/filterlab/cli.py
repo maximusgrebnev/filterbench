@@ -146,6 +146,9 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="virtual resistance (ohm) for pi/t, instead of --q")
     mt.add_argument("--highpass", action="store_true",
                     help="high-pass form (series C, shunt L) instead of low-pass")
+    mt.add_argument("--smith", type=str, default=None, metavar="PNG",
+                    help="also write a Smith chart of the Z_in(f) sweep "
+                         "(normalized to R_S) to this PNG path")
 
     ap = sub.add_parser("allpass",
                         help="all-pass section / group delay (delay-equalizer block)")
@@ -706,6 +709,18 @@ def cmd_match(args: argparse.Namespace) -> int:
     else:
         print("  note: lossless + reciprocal, so the load port simultaneously "
               "sees R_L looking back (both ports matched).")
+    if args.smith:
+        f = np.logspace(np.log10(f0) - 1, np.log10(f0) + 1, 401)
+        z_sweep = m.z_in(2.0 * np.pi * f)
+        from .plotting import plot_smith_chart
+        fig = plot_smith_chart(
+            z_sweep, z0=rs, freqs=f, out_path=args.smith,
+            title=(f"{topo.upper()}-match Z_in sweep, R_S = {rs:g} ohm "
+                   f"(f0 = {f0:g} Hz at centre)"))
+        import matplotlib.pyplot as _plt
+        _plt.close(fig)
+        print(f"  Smith chart of the Z_in(f) sweep (±1 decade, normalized to "
+              f"R_S) written to {args.smith}")
     return 0
 
 

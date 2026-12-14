@@ -96,6 +96,18 @@ def test_all_domains_render_all_tabs(win):
             assert len(canvas.axes) >= 1
 
 
+def test_polar_tab_exists_and_renders(win):
+    labels = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+    assert "Polar" in labels
+    canvas = win.canvases["polar"]
+    ax = canvas.axes["polar"]
+    assert ax.name == "polar"          # polar projection, not cartesian
+    _set_domain(win, "analog")
+    win.on_design()
+    theta, r = ax.get_lines()[0].get_data()
+    assert r[0] == pytest.approx(1.0, rel=1e-6)   # ~0 dB at the sweep's start
+
+
 def test_help_texts_cover_every_row_key(win):
     from filterlab.ui.main_window import HELP
     for key in win.rows:

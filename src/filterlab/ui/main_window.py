@@ -61,6 +61,7 @@ _TABS = [
     ("phase", "Phase"),
     ("group_delay", "Group delay"),
     ("pole_zero", "Pole-zero"),
+    ("polar", "Polar"),
 ]
 
 # -- Context help text for each parameter control --------------------------
@@ -227,7 +228,7 @@ class PlotCanvas(FigureCanvas):
     """A matplotlib canvas that renders one or more charts depending on mode.
 
     Modes: ``summary`` (stacked mag/phase/gd + pole-zero) or a single chart
-    (``magnitude`` / ``phase`` / ``group_delay`` / ``pole_zero``).
+    (``magnitude`` / ``phase`` / ``group_delay`` / ``pole_zero`` / ``polar``).
     """
 
     def __init__(self, mode: str = "summary", parent: QWidget | None = None):
@@ -238,13 +239,15 @@ class PlotCanvas(FigureCanvas):
         self.axes: dict[str, object] = {}
         # Canonical axis keys shared by summary and single-chart modes.
         canon = {"magnitude": "mag", "phase": "phase",
-                 "group_delay": "gd", "pole_zero": "pz"}
+                 "group_delay": "gd", "pole_zero": "pz", "polar": "polar"}
         if mode == "summary":
             gs = self.fig.add_gridspec(3, 2, width_ratios=[2.2, 1.0])
             self.axes["mag"] = self.fig.add_subplot(gs[0, 0])
             self.axes["phase"] = self.fig.add_subplot(gs[1, 0])
             self.axes["gd"] = self.fig.add_subplot(gs[2, 0])
             self.axes["pz"] = self.fig.add_subplot(gs[:, 1])
+        elif mode == "polar":
+            self.axes["polar"] = self.fig.add_subplot(111, projection="polar")
         else:
             self.axes[canon[mode]] = self.fig.add_subplot(111)
         self.clear_plot()
@@ -341,6 +344,17 @@ class PlotCanvas(FigureCanvas):
             ax.clear()
         self.draw()
 
+    def _polar(self, ax, resp, cutoff_hz, digital=False):
+        mag = 10.0 ** (resp.mag_db / 20.0)
+        theta = np.radians(resp.phase_deg)
+        ax.plot(theta, mag, color="#1f77b4", lw=1.3)
+        if cutoff_hz:
+            i = int(np.argmin(np.abs(resp.f_hz - cutoff_hz)))
+            ax.plot(theta[i], mag[i], marker="o", ms=6, color="#d62728",
+                    zorder=4)
+        ax.set_title("Polar response — |H| (radius) vs phase (angle)")
+        ax.grid(True, alpha=0.3)
+
     def render(self, proto, resp, cutoff_hz, digital=False):
         # Clear before painting so repeated designs replace (not stack on) curves.
         for ax in self.axes.values():
@@ -354,6 +368,8 @@ class PlotCanvas(FigureCanvas):
             self._gd(a["gd"], resp, cutoff_hz, digital)
         if "pz" in a:
             self._pz(a["pz"], proto, digital)
+        if "polar" in a:
+            self._polar(a["polar"], resp, cutoff_hz, digital)
         self.fig.tight_layout()
         self.draw()
 
