@@ -66,6 +66,9 @@ __all__ = [
     "allpass_2nd_for_delay",
     "allpass_cascade",
     "verify_allpass",
+    "DelayEqualizerError",
+    "EqualizerReport",
+    "design_delay_equalizer",
 ]
 
 
@@ -222,3 +225,150 @@ def verify_allpass(section: AllPassSection, w) -> float:
                 "zeros are not the mirror image of the poles; not an all-pass")
     mag = section.magnitude(w)
     return float(np.max(np.abs(mag - 1.0)))
+
+# ---------------------------------------------------------------------------
+# delay equalizer synthesis (complement one filter's delay to a flat target)
+# ---------------------------------------------------------------------------
+
+class DelayEqualizerError(ValueError):
+    """Raised when the best equalizer found still misses the flatness target —
+    an honest refusal rather than shipping a mis-shaped cascade."""
+
+
+@dataclass
+class EqualizerReport:
+    """A fitted delay equalizer: the section cascade plus its fit quality.
+
+    ``omega0s`` / ``qs`` are the per-section design parameters (rad/s and
+    dimensionless); ``target_delay`` is the flat total delay C the cascade
+    complements the filter's own delay toward; ``rms_residual`` /
+    ``max_residual`` are the deviation of (tau_filter + tau_equalizer) from C
+    over the band, in seconds and as a fraction of C (``rms_pct``).  Sections
+    whose delay share is negligible may appear (the optimiser is free to spend
+    sections where they do nothing); ``delay_shares`` reports each section's
+    fraction of the band-integrated equalizer delay.
+    """
+
+    cascade: AllPassSection
+    omega0s: np.ndarray
+    qs: np.ndarray
+    target_delay: float
+    band: tuple[float, float]          # rad/s
+    rms_residual: float
+    max_residual: float
+    rms_pct: float
+    delay_shares: np.ndarray
+
+    def describe(self) -> str:
+        rows = "\n".join(
+            f"    section {i + 1}: w0 = {w / (2 * np.pi):,.6g} Hz, "
+            f"Q = {q:.4f}, delay share {s:.1%}"
+            for i, (w, q, s) in enumerate(zip(self.omega0s, self.qs,
+                                              self.delay_shares)))
+        return (f"Delay equalizer ({len(self.omega0s)} sections), flat target "
+                f"C = {self.target_delay:.6e} s over "
+                f"[{self.band[0] / (2 * np.pi):,.6g}, "
+                f"{self.band[1] / (2 * np.pi):,.6g}] rad/s-band:\n{rows}\n"
+                f"    residual: rms {self.rms_pct:.3f}% of C, "
+                f"max {self.max_residual / self.target_delay:.3%} of C")
+
+
+def design_delay_equalizer(proto, f_band_hz, n_sections: int = 3,
+                           max_rms_pct: float = 10.0, seed: int = 0,
+                           points: int = 400) -> EqualizerReport:
+    """Fit an all-pass cascade so filter + equalizer delay is flat over a band.
+
+    The filter's own group delay tau_f(w) comes from its zpk (analytic, same
+    engine as :func:`filterlab.core.response.analyze`).  The equalizer is a
+    cascade of :func:`allpass_2nd` sections; its parameters
+    (w0_i, Q_i) plus the flat target C are fitted by bounded least squares on
+    the residuals  tau_f(w) + sum_i tau_i(w) - C  over a dense in-band grid,
+    with multi-start (seeded) to escape local minima.  The cascade stays
+    all-pass (|H| = 1 exactly), so the filter's magnitude is untouched — only
+    its delay is reshaped.
+
+    Raises :class:`DelayEqualizerError` when the best fit over all restarts
+    still has rms residual above ``max_rms_pct`` percent of C: a band whose
+    delay curvature exceeds what n_sections bumps can remove is reported, not
+    silently mis-equalized.  ``ValueError`` on nonsensical inputs.
+    """
+    from scipy.optimize import least_squares
+
+    from .core.response import _group_delay_from_zpk
+
+    if n_sections < 1:
+        raise ValueError("n_sections must be >= 1")
+    f1, f2 = float(f_band_hz[0]), float(f_band_hz[1])
+    if not (f1 > 0 and f2 > f1):
+        raise ValueError("band must be (f1, f2) with 0 < f1 < f2")
+    if max_rms_pct <= 0:
+        raise ValueError("max_rms_pct must be positive")
+    if points < 8:
+        raise ValueError("points must be >= 8")
+
+    w_band = np.linspace(2 * np.pi * f1, 2 * np.pi * f2, points)
+    tau_f = _group_delay_from_zpk(proto.zeros, proto.poles, w_band)
+    if not np.all(np.isfinite(tau_f)):
+        raise ValueError("filter group delay has non-finite samples "
+                         "(transmission zeros inside the band)")
+    c0 = float(tau_f.mean())
+
+    def unpack(p):
+        return np.exp(p[:n_sections]), np.exp(p[n_sections:2 * n_sections]), \
+            float(p[2 * n_sections])
+
+    def resid(p):
+        w0, q, c = unpack(p)
+        tot = tau_f.copy()
+        for i in range(n_sections):
+            tot = tot + allpass_2nd(w0[i], q[i]).group_delay(w_band)
+        return tot - c
+
+    lo = np.concatenate([np.full(n_sections, np.log(w_band[0] / 4)),
+                         np.full(n_sections, np.log(0.01)), [0.0]])
+    hi = np.concatenate([np.full(n_sections, np.log(w_band[-1] * 4)),
+                         np.full(n_sections, np.log(200.0)), [np.inf]])
+
+    rng = np.random.default_rng(seed)
+    w0_geo = np.geomspace(w_band[0], w_band[-1], n_sections)
+    q_geo = np.clip(np.array([(c0 / n_sections) * w / 4.0 for w in w0_geo]),
+                    0.01, 200.0)   # keep the seed inside the Q bounds
+    starts = [np.concatenate([np.log(w0_geo), np.log(q_geo), [c0]])]
+    for _ in range(7):
+        w0_r = np.exp(rng.uniform(np.log(w_band[0] / 2),
+                                  np.log(w_band[-1] * 2), n_sections))
+        q_r = np.exp(rng.uniform(np.log(0.05), np.log(50), n_sections))
+        starts.append(np.concatenate([np.log(w0_r), np.log(q_r),
+                                      [c0 * rng.uniform(0.5, 1.5)]]))
+    best = None
+    for s0 in starts:
+        s0 = np.clip(s0, lo, hi)   # defensive: seeds always inside bounds
+        sol = least_squares(resid, s0, bounds=(lo, hi), xtol=1e-14,
+                            ftol=1e-14, gtol=1e-14, max_nfev=20000)
+        score = float(np.sqrt(np.mean(resid(sol.x) ** 2)))
+        if best is None or score < best[0]:
+            best = (score, sol)
+    sol = best[1]
+    w0, q, c = unpack(sol.x)
+    r = resid(sol.x)
+    rms = float(np.sqrt(np.mean(r ** 2)))
+    rms_pct = rms / c * 100.0
+    if rms_pct > max_rms_pct:
+        raise DelayEqualizerError(
+            f"best equalizer over {len(starts)} restarts still misses the "
+            f"flat target: rms residual {rms_pct:.2f}% of C (tolerance "
+            f"{max_rms_pct:g}%); the band's delay curvature exceeds what "
+            f"{n_sections} all-pass bumps can remove — widen the tolerance, "
+            f"add sections, or narrow the band")
+
+    sections = [allpass_2nd(w0[i], q[i]) for i in range(n_sections)]
+    cascade = allpass_cascade(sections)
+    # per-section share of the band-integrated equalizer delay
+    shares = np.array([float(np.trapezoid(s.group_delay(w_band), w_band))
+                       for s in sections])
+    total = shares.sum()
+    shares = shares / total if total > 0 else shares
+    return EqualizerReport(cascade=cascade, omega0s=w0, qs=q,
+                           target_delay=c, band=(w_band[0], w_band[-1]),
+                           rms_residual=rms, max_residual=float(np.max(np.abs(r))),
+                           rms_pct=rms_pct, delay_shares=shares)
