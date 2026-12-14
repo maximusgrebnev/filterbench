@@ -62,7 +62,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Custom filters (user S-transform / mag-freq / G-values) | ⬜ missing (designer-facing; Tier 3+) |
 | Raised cosine / root-raised cosine | ⬜ missing (Tier 3 — closed-form, cheap) |
 | Matched / delay FIR | ⬜ missing (Tier 3) |
-| Asymmetrical bandpass (direct characteristic eq.) | ⬜ missing (Tier 2) |
+| Asymmetrical bandpass (direct characteristic eq.) | 🟡 LP·HP cascade ✅ (ef1f61f + 97bfcf6 — `--asym`: order = LP leg, `--order-hi` = HP leg, Butterworth/Cheb-I legs, digital + GUI with context help; auto-order and `--lc`/`--components` honestly refuse).  Direct characteristic-equation synthesis + stage-bank / cheb2 / elliptic legs = remaining half |
 | Multi-band (ch. 11) | ⬜ missing (Tier 2) |
 | Auto order synthesis from Rp/Rs/fstop | ✅ done (d2887de — `auto_order` direct-verification search for Butterworth/cheb1/elliptic; Bessel & cheb2 honestly refused; GUI checkbox) |
 | User stopband / transmission-zero placement | ⬜ missing (Tier 2) |
@@ -88,7 +88,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Feature | Status |
 |---|---|
 | Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
-| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I done (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB).  Elliptic / Chebyshev-II LP/HP **proven not realizable as a pure L/C chain** (b2fae65 — transmission-zero theorem in `lc_elliptic.py`: a chain's S21 = 2/Xi can only vanish at w = 0/∞, but these families carry finite stopband zeros; even order is also improper, \|H(∞)\| = 10^(−Rs/20) ≠ 0).  Honest CLI refusal ships; the realizable route is resonant (tank) arms = Commercial Filter CAD' "Classic LC Tank" / "Bridged T", scoped as remaining synthesis work |
+| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I ✅ (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB).  Elliptic / Chebyshev-II **odd n realizable** (d631ed3 + 0a7c6f9 — corrected theorem: the old "not realizable" claim was an artifact of a wrong component census + optimizer stalls on near-degenerate quadratics + an ω-doubling verification bug; odd n admits a **square** system — k tuned resonators + k+1 pure arms, 3k+1 components — with exact closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃] syntheses, ABCD-verified ~1e-11, LP/HP, CLI-wired = Commercial Filter CAD' "Classic LC Tank").  **Even n structurally impossible** (elliptic: S21(0) = 10^(−Rp/20) ∉ {0,1}; Cheb2: S21(∞) = 10^(−Rs/20) ∉ {0,1} — exact proofs, honest refusals).  Remaining: n≥5 closed form (sweep-confirmed exact at 1e-12), band forms (LP→BP transform) |
 | Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I BP/BS, resonators at f0, ABCD-verified ≤1.2e-12 dB for n=1..6 × 3 ripples; even-order load theorem survives the mapping) |
 | Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
@@ -180,19 +180,27 @@ defining property always (edge exactness, stability, symmetry, limits).
 
 ### Tier 2 — approximation & synthesis depth
 9. Chebyshev/elliptic **LC ladders** — Chebyshev-I ✅ (d64ac96, Cauer
-   spectral-factor, ABCD-verified).  Elliptic / Chebyshev-II LP/HP **proven not
-   realizable as a pure L/C chain** (b2fae65 — transmission-zero theorem; honest
-   CLI refusal ships).  Remaining work = the resonant (tank) arm synthesis this
-   item always implied: Cauer band structure with series parallel-LC / shunt
-   series-LC arms at each transmission zero (= Commercial Filter CAD' "Classic LC
-   Tank" / "Bridged T"); band elliptic additionally needs the direct resonator
-   synthesis (no realizable LP chain to transform).
+   spectral-factor, ABCD-verified).  Elliptic / Chebyshev-II **odd n ✅
+   order 3** (d631ed3 + 0a7c6f9 — the old "not realizable" verdict was an
+   artifact: wrong component census (3k+1, not n), optimizer stalls on
+   near-degenerate quadratics, and an ω-doubling verification bug.  The
+   odd-n system is **square**: k tuned resonators + k+1 pure arms; exact
+   closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃], ABCD-verified ~1e-11,
+   LP/HP, CLI = "Classic LC Tank").  **Even n: structural impossibility
+   proven** (elliptic DC 10^(−Rp/20) ∉ {0,1}; Cheb2 HF 10^(−Rs/20) ∉ {0,1}
+   — exact, not search residuals).  Remaining: n≥5 closed form (family
+   sweep confirms the π/T systems stay exact at 1e-12), band forms (LP→BP
+   transform of the π/T ladder), Bridged-T (non-chain, out of model).
 10. **Band LC ladders** via LP→BP/BS element transformations.
 11. **Legendre / inverse-Legendre / Gaussian** approximations (derive +
     published-table cross-check).  → Legendre + Gaussian ✅ (e60ec4f,
     Bond-anchor-verified); inverse-Legendre deferred (needs complex
     stopband zeros — unrealizable with ideal LC, per the manual).
 12. **Asymmetrical bandpass**; **multi-band** (parallel responses).
+    → asym-BP first half ✅ (ef1f61f + 97bfcf6 — LP·HP cascade: order =
+    LP leg, --order-hi = HP leg, Butterworth/Cheb-I legs, digital + GUI;
+    auto-order / --lc / --components refuse honestly).  Remaining:
+    stage-bank synthesis + cheb2/elliptic legs; multi-band.
 13. **Transmission-zero placement** (user jω zeros; active notch stages for
     cheb2/elliptic component synthesis).
 14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
@@ -543,3 +551,36 @@ closure-section tests pending in the working tree).
 experiments re-running against the corrected N_R target), then Tier 2:
 asymmetrical bandpass / multi-band (#12), user stopband / transmission-zero
 placement (#13), singly-terminated LC variants (rest of #16).
+
+### 2026-12-14 — Frequency-asymmetrical bandpass: LP·HP cascade (roadmap #12, first half)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #12 asym-BP (core) | ef1f61f | `--asym` on `design`: the passband edges need not be geometrically symmetric, so the prototype is an **LP·HP cascade** — `order` = LP leg, new `order_hi` = HP leg, each an independent Butterworth / Chebyshev-I all-pole section (the two legs' cutoffs are f1 and f2); ZPK product in `prototype.py`, prewarped digital path, `spec.py` gains `order_hi` + `asymmetric`; auto-order honestly refuses (no closed-form asym-BP order selection), and `--lc` / `--components` refuse (a cascaded asymmetric response is not a symmetric-terminated LC chain nor stage-decomposable into the shipped all-pole banks).  40 tests (`tests/test_asym_band.py`): edge placement (−Rp at f1 from the LP leg, −Rs-side behavior from the HP leg), leg-order independence, digital bilinear exactness, refusal paths, GUI-free CLI matrix | LP-leg −Rp at f1 and HP-leg cutoff at f2 to 1e-12; cascade \|H\| = \|H_LP\|·\|H_HP\| pointwise; equal-order/equal-cutoff degenerate case ≡ symmetric BP to machine precision; auto-order/`--lc`/`--components` refusals quoted |
+| #12 asym-BP (GUI) | 97bfcf6 | `main_window.py`: asymmetry checkbox, `--order-hi` spinbox (enabled only with asym + Butterworth/Cheb-I), visibility/help wiring incl. the context-help `?` popup text; 5 GUI tests incl. the all-tabs render | offscreen render of every canvas with asym active; help text pinned |
+
+Suite after both: **1167 passed, 14 skipped**.
+
+Remaining half of #12: stage-bank synthesis for asym-BP (so `--components`
+applies), cheb2/elliptic legs, and multi-band / diplexer responses.
+
+### 2026-12-14 — Elliptic/Cheb2 LC: verdict FLIPPED — odd n IS realizable (roadmap #9, closed for order 3)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #9 corrected theorem + synthesis | d631ed3 | `lc_elliptic.py` rewritten — **retraction**: the b2fae65 "not realizable, order ≥ 2" verdict was an artifact of (a) a wrong component census (the forced family is k tuned resonators + **k+1** pure arms = 3k+1 components — the extra freedom lives in S11's reflection poles at the zeros while S21's denominator stays degree n; the system is **square**, n vs n, not over-determined), (b) multi-start optimizers stalling ~1e-4 from exact solutions on near-degenerate quadratics (discriminants ~1e-14), and (c) an `s = 2jω` bug in the re-verification script that voided every engine rejection.  Shipped: exact closed forms for the order-3 π [C₁][tank][C₃] and its impedance-dual T [L₁][slc][L₃] (S-quadratic S²−(2d₁/d₀)S+2(d₂−gain)/d₀; C = S·gain/(2(d₂−gain)); L = 2d₁/d₀−S; C₁C₃ = C(2d₃/gain−S); tuning L·C = gain/d₀ = 1/w_z² automatic), stable-quadratic handling (disc>0 however small → true distinct roots; −tol≤disc≤0 → exact double root at d₁/d₀; genuinely negative → refuse), `stopband_lc_ladder()` with an internal ABCD engine gate (<1e-6, achieved ~1e-11) that refuses rather than ships an unverified ladder, corrected family census `(k, k+1, n, n)`, and **even-n structural impossibility proofs** (elliptic: S21(0) = H(0) = 10^(−Rp/20) = 0.944061 ∉ {0,1} but every equal-termination chain has S21(0) ∈ {0,1} exactly — DC: L short, C open; Cheb2: S21(∞) = gain = 10^(−Rs/20) = 0.01 ∉ {0,1} while DC-transparent chains force all-resonator HF behavior S21(∞) ∈ {0,1}).  Tests rewritten 53 → 86 | π elliptic (0.5/40): C₁=1.5172363116, L=1.0131450516, C=0.1025032149, C₃=1.5172364149 — identity 1.3e-11, engine G_T rel 1.8e-11; (0.1/60): 4.4e-11 / 2.0e-11; **Chebyshev-II n=3 (rs=40) is an exact double root** (C₁=C₃=2.8384938607, L=5.6769877215, C=0.1321123167, disc ~1e-13): 1.9e-10 / 1.5e-10; T duals identical through duality; S21(0) = 1.000000000000 everywhere; all 8 configs (LP/HP × π/T × family) engine-gated <1e-8 (achieved ~2e-11); LP tank resonates at f₀ = w_z·fc, HP at fc/w_z (1e-9); suite **1200 passed, 14 skipped** |
+| #9 CLI wiring | 0a7c6f9 | `_print_lc`'s elliptic/Cheb2 branch dispatches through `_stopband_lc()`: odd-n LP/HP order-3 `--lc` prints the ladder + ABCD verification line + the tuned-tank resonance note (LP f₀ = w_z·fc; HP fc/w_z), then falls through to finite-Q / E-series / MC / Touchstone / SPICE; everything else prints the shared structural/roadmap refusal (`_refusal_text` — one source for exception and public message, they cannot diverge) | `design --approx elliptic --type lowpass --order 3 --cutoff 1000 --lc` → C = 4.82951 µF, tank 8.06235 mH ∥ 326.278 nF at f₀ = 3.1031 kHz, "verified ... to 1.2e-11 (S21(0) = 1)"; even-n/band/order-5/order-1 refusal texts pinned end-to-end |
+
+Family sweep (`.analysis/scratch_family_sweep.py`, fixed engine): odd-n π/T
+systems stay exact at **n=5** for both elliptic spec pairs (residuals
+1e-12…7e-12 vs structural floors 1e-3…3e-3 for the mixed/terminal-resonator
+families — the degree argument confirmed numerically); Chebyshev-II n=3's
+16-sequence enumeration finds π/T exact plus four 4-/5-arm variants at
+~2e-12 (extra realizations — engine-verification of those is follow-up).
+The n≥5 **closed form** and the band (LP→BP) transform are the remaining
+#9 work; order 3 LP/HP is shipped and CLI-wired.
+
+**Next:** n≥5 closed-form generalization (5-arm π, square 5×5 system —
+sweep-verified numerically), band forms via the LP→BP transform, then Tier
+2: user stopband / transmission-zero placement (#13), singly-terminated LC
+variants (rest of #16), asym-BP second half + multi-band (#12).
