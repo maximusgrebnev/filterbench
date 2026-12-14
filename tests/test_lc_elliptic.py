@@ -2,11 +2,14 @@
 
 The module ``filterlab.lc_elliptic`` records a two-sided result:
 
-* **Odd orders ARE realizable** — exact closed-form LC chains with tuned
-  resonant arms (the Commercial Filter CAD "Classic LC Tank" π gate, and its
-  impedance-dual T).  This suite pins the closed forms against verified
-  reference values, the tuning invariant ``L_t·C_t = 1/w_z²``, and the ABCD
-  engine's dense-grid re-analysis of every synthesized ladder.
+* **Odd orders ARE realizable** — exact LC chains with tuned resonant arms
+  (the Commercial Filter CAD "Classic LC Tank" π gate, and its impedance-dual T).
+  Order 3 ships as exact closed forms; order 5 ships as a deterministic
+  numeric solver (fixed seed, engine-gated).  This suite pins the closed
+  forms against verified reference values, the solver against its engine
+  gate / determinism / π↔T duality, the tuning invariant ``L_t·C_t =
+  1/w_z²``, and the ABCD engine's dense-grid re-analysis of every
+  synthesized ladder.
 * **Even orders are structurally impossible** — even-n elliptic has
   ``S21(0) = 10^(-rp/20) ∉ {0,1}`` (DC: every equal-termination LC chain has
   ``S21(0) ∈ {0,1}`` exactly); even-n Chebyshev-II has ``S21(∞) = gain =
@@ -33,9 +36,10 @@ from filterlab.core.prototype import _chebyshev2_lp, _elliptic_lp
 from filterlab.lc import lc_lowpass, ladder_s_params
 from filterlab.lc_elliptic import (StopbandLCError, elliptic_lc_chain_family,
                                    elliptic_lc_refusal,
-                                   elliptic_transmission_zeros, lc_pi3_closed,
-                                   lc_t3_closed, stopband_lc_ladder,
-                                   stopband_target, verify_stopband_lc)
+                                   elliptic_transmission_zeros, lc_odd_n_numeric,
+                                   lc_pi3_closed, lc_t3_closed,
+                                   stopband_lc_ladder, stopband_target,
+                                   verify_stopband_lc)
 
 RP = 0.5      # passband ripple (dB)
 RS = 40.0     # stopband attenuation (dB)
@@ -408,7 +412,7 @@ def test_lp_t_denormalization():
     (6, "bandstop", "Chebyshev II", RP, RS, "high-frequency"),
     (3, "bandpass", "Elliptic", RP, RS, "LP→BP"),         # band roadmap
     (3, "bandstop", "Elliptic", RP, RS, "roadmap"),
-    (5, "lowpass", "Elliptic", RP, RS, "order 3"),        # n≥5 roadmap
+    (7, "lowpass", "Elliptic", RP, RS, "does not converge"),   # n≥7 budget
     (7, "highpass", "Chebyshev II", RP, RS, "roadmap"),
     (1, "lowpass", "Elliptic", RP, RS, "degenerate"),
 ])
@@ -445,11 +449,210 @@ def test_refusal_degenerate_order_one():
     assert "Butterworth order-1" in msg
 
 
-def test_order5_message_points_at_the_shipped_order3():
+def test_order5_message_says_shipped():
+    """Order 5 left the roadmap: the shared refusal text now describes the
+    shipped deterministic numeric solver (and only non-synthesizable
+    requests ever reach it)."""
     msg = elliptic_lc_refusal(5, "lowpass", approx="Elliptic")
-    assert "Classic LC Tank" in msg
-    assert "order 3" in msg
+    assert "shipped" in msg
+    assert "deterministic numeric solver" in msg
     assert "not realizable" not in msg      # the old (wrong) claim is gone
+
+
+def test_order7_message_is_honest_about_the_budget():
+    """Order ≥ 7: non-convergence is reported as a solver-budget limit and
+    an open question — never as a proven impossibility (the correction-
+    history lesson)."""
+    msg = elliptic_lc_refusal(7, "lowpass", approx="Elliptic")
+    assert "does not converge" in msg
+    assert "open question" in msg
+    assert "impossibility" in msg           # quoted as what it is *not*
+    assert "1e-5" in msg                    # the measured best residual
+
+
+# ---------------------------------------------------------------------------
+# 6b. order-5: the deterministic numeric solver (π family + T dual)
+# ---------------------------------------------------------------------------
+
+N5_SPECS = [
+    ("Elliptic", 0.5, 40.0),
+    ("Elliptic", 0.1, 60.0),
+    ("Chebyshev II", 0.5, 40.0),
+]
+
+
+@pytest.mark.parametrize("approx, rp, rs", N5_SPECS)
+def test_n5_solver_returns_one_engine_gated_solution(approx, rp, rs):
+    """The solver ships at most one candidate, and only after the engine
+    gate: identity residual < 1e-7, |S21|² relative error < 1e-6."""
+    tgt = stopband_target(5, approx, rp, rs)
+    sols = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)
+    assert len(sols) == 1
+    sol = sols[0]
+    assert sol["engine"] < 1e-6
+    assert sol["identity"] < 1e-6
+    assert sol["topology"] == "pi"
+    for key in ("p0", "p1", "p2", "L0", "C0", "L1", "C1"):
+        assert sol[key] > 0.0               # passive: every element > 0
+
+
+# Pinned π element values (normalized R₀ = wc = 1) of the shipped solver —
+# deterministic (fixed seed), engine-verified, cross-consistent with the
+# independent extraction runs to ~1e-5 (the identity's flat valley; the
+# engine gate, not the optimizer residual, ranks the candidates).
+N5_PI_REF = {
+    ("Elliptic", 0.5, 40.0): dict(p0=1.140707391939, L0=0.704913370257,
+                                  C0=0.823372390171, p1=1.885912601168,
+                                  L1=1.020363686527, C1=0.277299802213,
+                                  p2=1.485534152587),
+    ("Elliptic", 0.1, 60.0): dict(p0=0.984835449711, L0=1.153765178766,
+                                  C0=0.189922437827, p1=1.802214756357,
+                                  L1=1.297102364059, C1=0.069515802413,
+                                  p2=1.090831216010),
+    ("Chebyshev II", 0.5, 40.0): dict(p0=0.379095764709, L0=1.669043938166,
+                                      C0=0.541932106462, p1=2.816367109518,
+                                      L1=2.438383258950,
+                                      C1=0.141688761004, p2=0.912875700153),
+}
+
+
+@pytest.mark.parametrize("approx, rp, rs", N5_SPECS)
+def test_n5_pi_values_match_verified_reference(approx, rp, rs):
+    """The shipped solver reproduces its pinned, engine-verified element
+    values (regression pin — a changed basin or budget must show up here)."""
+    tgt = stopband_target(5, approx, rp, rs)
+    sol = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)[0]
+    ref = N5_PI_REF[(approx, rp, rs)]
+    for key, want in ref.items():
+        assert sol[key] == pytest.approx(want, rel=1e-6)
+
+
+@pytest.mark.parametrize("approx, rp, rs", N5_SPECS)
+def test_n5_solver_is_deterministic(approx, rp, rs):
+    """Fixed seed → the same input always yields the same ladder."""
+    tgt = stopband_target(5, approx, rp, rs)
+    a = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)[0]
+    b = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)[0]
+    assert a == b
+
+
+@pytest.mark.parametrize("approx, rp, rs", N5_SPECS)
+def test_n5_tuning_invariant(approx, rp, rs):
+    """Each resonator is tuned exactly to a transmission zero,
+    ``L_j·C_j = 1/w_i²`` — the structural forcing of the module theorem,
+    automatic in the solver (the tuned C is computed from the tuning)."""
+    tgt = stopband_target(5, approx, rp, rs)
+    sol = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)[0]
+    assert len(sol["tuning"]) == 2
+    for j, wz in enumerate(sol["tuning"]):
+        assert sol[f"L{j}"] * sol[f"C{j}"] * wz ** 2 == pytest.approx(
+            1.0, rel=1e-9)
+    assert sorted(sol["tuning"]) == pytest.approx(sorted(tgt.wz), rel=1e-12)
+
+
+@pytest.mark.parametrize("approx, rp, rs", N5_SPECS)
+def test_n5_t_is_the_impedance_dual_of_pi(approx, rp, rs):
+    """T = dual of π in normalized units: shunt C ↔ series L at equal
+    value; tank (L, C) ↔ series-LC (C, L).  Exact through the dual path;
+    ~1e-6 through an independent solve — the rel=1e-4 band covers both."""
+    tgt = stopband_target(5, approx, rp, rs)
+    pi = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz,
+                          topology="pi")[0]
+    t = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz,
+                         topology="t")[0]
+    for j in range(3):
+        assert t[f"p{j}"] == pytest.approx(pi[f"p{j}"], rel=1e-4)
+    for j in range(2):
+        assert t[f"L{j}"] == pytest.approx(pi[f"C{j}"], rel=1e-4)
+        assert t[f"C{j}"] == pytest.approx(pi[f"L{j}"], rel=1e-4)
+
+
+@pytest.mark.parametrize("approx", ["Elliptic", "Chebyshev II"])
+@pytest.mark.parametrize("ftype", ["lowpass", "highpass"])
+@pytest.mark.parametrize("topology", ["pi", "t"])
+def test_n5_stopband_ladder_engine_verified(approx, ftype, topology):
+    """Every shipped order-5 ladder (both families, both responses, both
+    topologies) reproduces its target through the ABCD engine, with the
+    structural DC value: S21(0) = 1 (lowpass) / 0 (highpass)."""
+    lad = stopband_lc_ladder(5, approx, ftype, R0, FC, RP, RS, topology)
+    assert lad.order == 5
+    assert len(lad.elements) == 5            # k+1 pure arms + k resonators
+    assert lad.r_source == lad.r_load == R0
+    tgt = stopband_target(5, approx, RP, RS)
+    f = np.logspace(math.log10(FC / 100), math.log10(FC * 100), 3001)
+    err, dc = verify_stopband_lc(lad, f, tgt, WC, ftype)
+    assert err < 1e-6
+    dc_want = 1.0 if ftype == "lowpass" else 0.0
+    assert dc == pytest.approx(dc_want, abs=1e-9)
+
+
+def test_n5_lp_pi_denormalization_and_resonance():
+    """LP π order 5 at (R₀=50, fc=1 kHz): shunt C = p/(R₀·wc); tank =
+    (L·R₀/wc, C/(R₀·wc)); the tanks resonate at w_z·fc (the transmission
+    zeros map to the ladder's resonator frequencies)."""
+    tgt = stopband_target(5, "Elliptic", RP, RS)
+    sol = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)[0]
+    lad = stopband_lc_ladder(5, "Elliptic", "lowpass", R0, FC, RP, RS)
+    assert [el.kind for el in lad.elements] == [
+        "C_shunt", "LpCp_series", "C_shunt", "LpCp_series", "C_shunt"]
+    assert lad.elements[0].value == pytest.approx(sol["p0"] / (R0 * WC),
+                                                  rel=1e-12)
+    assert lad.elements[2].value == pytest.approx(sol["p1"] / (R0 * WC),
+                                                  rel=1e-12)
+    assert lad.elements[4].value == pytest.approx(sol["p2"] / (R0 * WC),
+                                                  rel=1e-12)
+    for j, el in ((0, lad.elements[1]), (1, lad.elements[3])):
+        assert el.value == pytest.approx(sol[f"L{j}"] * R0 / WC, rel=1e-12)
+        assert el.value2 == pytest.approx(sol[f"C{j}"] / (R0 * WC), rel=1e-12)
+        assert el.resonates_at_hz == pytest.approx(sol["tuning"][j] * FC,
+                                                   rel=1e-9)
+
+
+def test_n5_hp_pi_denormalization_and_resonance():
+    """HP π order 5: frequency inversion s → wc/s — shunt C → shunt L =
+    R₀/(p·wc); series tank → (R₀/(C·wc), 1/(L·R₀·wc)); the tanks resonate
+    at fc/w_z (the zeros invert with the response)."""
+    tgt = stopband_target(5, "Elliptic", RP, RS)
+    sol = lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz)[0]
+    lad = stopband_lc_ladder(5, "Elliptic", "highpass", R0, FC, RP, RS)
+    assert [el.kind for el in lad.elements] == [
+        "L_shunt", "LpCp_series", "L_shunt", "LpCp_series", "L_shunt"]
+    assert lad.elements[0].value == pytest.approx(R0 / (sol["p0"] * WC),
+                                                  rel=1e-12)
+    assert lad.elements[2].value == pytest.approx(R0 / (sol["p1"] * WC),
+                                                  rel=1e-12)
+    assert lad.elements[4].value == pytest.approx(R0 / (sol["p2"] * WC),
+                                                  rel=1e-12)
+    for j, el in ((0, lad.elements[1]), (1, lad.elements[3])):
+        assert el.value == pytest.approx(R0 / (sol[f"C{j}"] * WC), rel=1e-12)
+        assert el.value2 == pytest.approx(1.0 / (sol[f"L{j}"] * R0 * WC),
+                                          rel=1e-12)
+        assert el.resonates_at_hz == pytest.approx(FC / sol["tuning"][j],
+                                                   rel=1e-9)
+
+
+def test_n5_solver_input_validation():
+    """The solver refuses malformed requests loudly (never guesses)."""
+    tgt = stopband_target(5, "Elliptic", RP, RS)
+    with pytest.raises(ValueError):
+        lc_odd_n_numeric(4, tgt.den, tgt.n_r, tgt.gain, tgt.wz)   # even n
+    with pytest.raises(ValueError):
+        lc_odd_n_numeric(3, tgt.den, tgt.n_r, tgt.gain, tgt.wz)   # closed form
+    with pytest.raises(ValueError):
+        lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz,
+                         topology="L")
+    with pytest.raises(ValueError):
+        lc_odd_n_numeric(5, tgt.den, tgt.n_r, tgt.gain, tgt.wz[:1])
+    with pytest.raises(ValueError):
+        lc_odd_n_numeric(5, tgt.den[:-1], tgt.n_r, tgt.gain, tgt.wz)
+
+
+def test_closed_forms_still_require_a_cubic():
+    """The n=3 closed forms are not silently fed higher orders."""
+    with pytest.raises(ValueError):
+        lc_pi3_closed(np.ones(6), 0.05, np.array([1.3, 1.9]))
+    with pytest.raises(ValueError):
+        lc_t3_closed(np.ones(6), 0.05, np.array([1.3, 1.9]))
 
 
 # ---------------------------------------------------------------------------
@@ -540,15 +743,19 @@ def test_cli_bandstop_lc_refusal(capsys):
     assert "roadmap" in out
 
 
-def test_cli_order5_lc_roadmap_message(capsys):
+def test_cli_order5_lc_synthesizes(capsys):
+    """The order-5 generalization left the roadmap: --lc on an elliptic
+    order-5 lowpass now synthesizes the 5-arm tuned-resonator ladder."""
     from filterlab.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "lowpass",
                "--order", "5", "--cutoff", "1000", "--rp", "0.5", "--rs",
                "40", "--lc", "--no-plot-file"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "roadmap" in out
-    assert "order 3" in out
+    assert "Elliptic lowpass LC ladder, N=5" in out
+    assert "verified" in out
+    assert "Classic LC Tank" in out          # the zero/resonance note
+    assert "roadmap" not in out
 
 
 def test_cli_elliptic_digital_design_still_works(capsys):

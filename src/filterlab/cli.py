@@ -342,7 +342,7 @@ def _refuse_stopband_lc(spec: FilterSpec) -> None:
 
 
 def _stopband_lc(spec: FilterSpec, r0: float):
-    """Synthesize and print the odd-n order-3 stopband-zero LC ladder
+    """Synthesize and print the odd-n (order 3 / 5) stopband-zero LC ladder
     (elliptic / Chebyshev-II — the Commercial Filter CAD "Classic LC Tank" form),
     self-verified by ABCD re-analysis; or print the honest refusal.
 
