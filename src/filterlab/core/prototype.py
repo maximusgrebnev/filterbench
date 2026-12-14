@@ -10,11 +10,20 @@ Status of approximations
 * Butterworth, Chebyshev I, Bessel, Chebyshev II, elliptic — implemented.
   Chebyshev II & elliptic are cross-verified against ``scipy.signal`` and
   their defining properties (equiripple stopband / passband, jw-axis zeros).
+* Gaussian & Legendre (Papoulis "L-optimal", monotonic class) — implemented
+  in :mod:`filterlab.core.gaussian_lp` / :mod:`filterlab.core.legendre_lp`
+  with full derivations; verified against published anchors and their
+  defining identities (no scipy equivalent exists for either family).
 
 Band-edge conventions (prototype edge = 1 rad/s, scaled by the user cutoff)
 ---------------------------------------------------------------------------
 * Butterworth & Bessel: -3 dB point (Bessel: delay-normalized pole shape,
   uniformly scaled; cross-checked against scipy.signal.besselap(norm='mag')).
+* Gaussian & Legendre: -3 dB point.  Legendre: L_n(1) = 1 puts -3 dB at
+  w = 1 exactly (no scaling).  Gaussian: the canonical Maclaurin prototype's
+  -3 dB sits at w_3dB(n) -> sqrt(ln 2); poles are uniformly scaled by
+  1/w_3dB so -3 dB lands at 1 rad/s (same rule as Bessel's mag norm; the
+  shape is untouched).
 * Chebyshev I: end of the passband ripple.
 * Chebyshev II: the frequency where |H| first reaches **-Rs dB** (the
   stopband edge — scipy's convention for type II).
@@ -214,6 +223,37 @@ def _reverse_bessel_coeffs(n: int) -> np.ndarray:
         prev = np.concatenate((np.zeros(len(shifted) - len(prev)), prev))
         polys.append(shifted + prev)
     return polys[n]
+
+
+def _gaussian_lp(n: int) -> tuple[np.ndarray, np.ndarray, float]:
+    """Gaussian: |H(jw)|^2 = 1/M_n(-(w/w3)^2), Maclaurin-matched to e^{-w^2}.
+
+    Poles are the LHP square roots of the truncated-exponential roots
+    (see :mod:`filterlab.core.gaussian_lp` for the derivation), uniformly
+    scaled by 1/w_3dB so the -3 dB point lands at 1 rad/s — FilterLab's
+    cutoff convention, the same rule as Bessel's mag normalization.  DC
+    gain 1.
+    """
+    from .gaussian_lp import gaussian_minus3db, gaussian_poles
+    poles = gaussian_poles(n) / gaussian_minus3db(n)
+    zeros = np.array([], dtype=complex)
+    gain = float(_log_ratio(-poles, []).real)
+    return zeros, poles, gain
+
+
+def _legendre_lp(n: int) -> tuple[np.ndarray, np.ndarray, float]:
+    """Legendre (Papoulis L-optimal): |H(jw)|^2 = 1/(1 + L_n(w^2)).
+
+    Monotonic passband ("Monotonic Class L"), steepest cutoff without
+    ripple; L_n(1) = 1 puts -3 dB at w = 1 exactly, so no rescaling is
+    needed.  See :mod:`filterlab.core.legendre_lp` for the derivation and
+    the published verification anchors.  DC gain 1.
+    """
+    from .legendre_lp import legendre_poles
+    poles = legendre_poles(n)
+    zeros = np.array([], dtype=complex)
+    gain = float(_log_ratio(-poles, []).real)
+    return zeros, poles, gain
 
 
 def _not_implemented(name: str) -> tuple[np.ndarray, np.ndarray, float]:
@@ -527,6 +567,8 @@ _PROTO_FN = {
     Approximation.CHEBYSHEV2: lambda n, spec: _chebyshev2_lp(n, spec.rs_db),
     Approximation.BESSEL: lambda n, spec: _bessel_lp(n),
     Approximation.ELLIPTIC: lambda n, spec: _elliptic_lp(n, spec.rp_db, spec.rs_db),
+    Approximation.GAUSSIAN: lambda n, spec: _gaussian_lp(n),
+    Approximation.LEGENDRE: lambda n, spec: _legendre_lp(n),
 }
 
 

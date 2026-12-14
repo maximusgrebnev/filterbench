@@ -86,6 +86,10 @@ def _scipy_sos(approx, ftype, order, fc, fc2, rp, rs):
 @pytest.mark.parametrize("ftype", list(FilterType))
 def test_iir_matches_scipy(approx, ftype):
     """Digital SOS frequency response must match scipy's design everywhere."""
+    if approx in (Approximation.GAUSSIAN, Approximation.LEGENDRE):
+        pytest.skip("scipy has no Gaussian/Legendre designer; these families "
+                    "are verified against their defining identities in "
+                    "tests/test_gaussian_lp.py and tests/test_legendre_lp.py")
     fc, fc2 = 1000.0, 3000.0
     rp, rs = 0.5, 45.0
     is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)

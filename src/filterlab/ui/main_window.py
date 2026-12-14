@@ -49,6 +49,8 @@ _ENABLED = {
     Approximation.CHEBYSHEV2: "Chebyshev II",
     Approximation.ELLIPTIC: "Elliptic",
     Approximation.BESSEL: "Bessel",
+    Approximation.GAUSSIAN: "Gaussian",
+    Approximation.LEGENDRE: "Legendre (optimal)",
 }
 _DISABLED: dict = {}
 
@@ -76,7 +78,15 @@ HELP = {
         "rational approximation for a given order. Cutoff = passband edge "
         "(where gain first drops to -Rp).\n"
         "Bessel — maximally flat group delay (near-linear phase); gentlest "
-        "roll-off. Good for pulses/transients."
+        "roll-off. Good for pulses/transients.\n"
+        "Gaussian — most gradual monotonic roll-off; approximates the ideal "
+        "Gaussian magnitude exp(-w^2/2) to the highest order possible for "
+        "its pole count, with a near-overshoot-free step response. Cutoff = "
+        "-3 dB point.\n"
+        "Legendre (Papoulis 'L'-optimal) — the steepest cutoff achievable "
+        "with a strictly monotonic (ripple-free) passband; between "
+        "Butterworth and Chebyshev I in selectivity, with less group delay "
+        "at the band edge than Chebyshev I. Cutoff = -3 dB point."
     ),
     "type": (
         "Response type\n\n"

@@ -303,10 +303,21 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                   f"spec 1/(1+|Omega|^2N) to {err:.1e} dB (band edges at "
                   f"-3.01 dB)")
         else:
-            print("  LC ladder: only Butterworth and Chebyshev Type-I g-values "
-                  "are implemented and verified.  Chebyshev Type-II/elliptic LC "
-                  "ladders need transmission-zero extraction (roadmap) — not "
-                  "stubbed with unverified formulas.")
+            if spec.approx in (Approximation.GAUSSIAN, Approximation.LEGENDRE):
+                print("  LC ladder: not implemented for Gaussian / Legendre.  "
+                      "A doubly-terminated LC ladder needs the family's "
+                      "characteristic function to spectral-factor with all-"
+                      "positive elements; that synthesis is unverified "
+                      "ground (roadmap) — we do not stub it with guessed "
+                      "formulas.  Use Butterworth / Chebyshev-I for LC "
+                      "ladders, or --components for cascaded active stages "
+                      "(both families are all-pole and stage-synthesizable).")
+            else:
+                print("  LC ladder: only Butterworth and Chebyshev Type-I "
+                      "g-values are implemented and verified.  Chebyshev "
+                      "Type-II/elliptic LC ladders need transmission-zero "
+                      "extraction (roadmap) — not stubbed with unverified "
+                      "formulas.")
             return
     elif spec.approx is Approximation.CHEBYSHEV1:
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
@@ -352,10 +363,20 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         print(f"  verified: ABCD re-analysis matches Butterworth G_T to "
               f"{err:.1e} dB (G_T(fc) = -3.01 dB)")
     else:
-        print("  LC ladder: only Butterworth and Chebyshev Type-I g-values "
-              "are implemented and verified.  Chebyshev Type-II/elliptic LC "
-              "ladders need transmission-zero extraction (roadmap) — not "
-              "stubbed with unverified formulas.")
+        if spec.approx in (Approximation.GAUSSIAN, Approximation.LEGENDRE):
+            print("  LC ladder: not implemented for Gaussian / Legendre.  "
+                  "A doubly-terminated LC ladder needs the family's "
+                  "characteristic function to spectral-factor with all-"
+                  "positive elements; that synthesis is unverified "
+                  "ground (roadmap) — we do not stub it with guessed "
+                  "formulas.  Use Butterworth / Chebyshev-I for LC "
+                  "ladders, or --components for cascaded active stages "
+                  "(both families are all-pole and stage-synthesizable).")
+        else:
+            print("  LC ladder: only Butterworth and Chebyshev Type-I g-values "
+                  "are implemented and verified.  Chebyshev Type-II/elliptic LC "
+                  "ladders need transmission-zero extraction (roadmap) — not "
+                  "stubbed with unverified formulas.")
         return
 
     if q is not None:

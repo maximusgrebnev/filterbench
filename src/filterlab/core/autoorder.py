@@ -35,6 +35,10 @@ Not supported (honest refusal, not a guess)
   order.  "Minimum order meeting Rs at fstop" is therefore degenerate (any
   N works); order selection for cheb2 is a zero-placement/transition
   trade-off.  Use elliptic for a true (Rp, Rs, fstop) spec, or set order.
+
+Gaussian and Legendre are supported: both are monotonic all-pole families
+(no ripple parameter), so the search runs exactly as for Butterworth — the
+stopband check at fstop is the binding constraint.
 """
 from __future__ import annotations
 

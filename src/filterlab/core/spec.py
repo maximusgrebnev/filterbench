@@ -24,6 +24,8 @@ class Approximation(str, Enum):
     CHEBYSHEV2 = "chebyshev2"
     ELLIPTIC = "elliptic"
     BESSEL = "bessel"
+    GAUSSIAN = "gaussian"
+    LEGENDRE = "legendre"
 
 
 @dataclass
@@ -41,10 +43,10 @@ class FilterSpec:
         minimum order whose realized response meets Rp, Rs at
         ``fstop_hz`` (direct verification search — see
         :func:`filterlab.core.auto_order.auto_order`).  Requires
-        ``fstop_hz``; defined for Butterworth / Chebyshev I / elliptic
-        (Bessel order comes from delay specs, Chebyshev II from notch
-        placement — both raise ``NotImplementedError``).  For band
-        filters this is the *prototype* order; the realized order is 2x.
+        ``fstop_hz``; defined for Butterworth / Chebyshev I / Gaussian /
+        Legendre / elliptic (Bessel order comes from delay specs, Chebyshev
+        II from notch placement — both raise ``NotImplementedError``).  For
+        band filters this is the *prototype* order; the realized order is 2x.
     cutoff_hz:
         Corner / cutoff frequency in Hz.  For lowpass & highpass this is the
         -3 dB (or band-edge) frequency.  For bandpass/bandstop it is the
