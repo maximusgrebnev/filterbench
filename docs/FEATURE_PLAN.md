@@ -249,8 +249,10 @@ defining property always (edge exactness, stability, symmetry, limits).
      band transform of the ST LP prototype = the manual's diplexer
      construction; resonators at f0, order-aware verify, band-level mirror
      pinned); ST open current source ✅ (895220d — R_S=∞ mode = J-dual of the
-     load side, Z_t = r0·H verified grid-free, all three manual modes done);
-     ST other families + complex terminations + current-driven bands ⬜;
+     load side, Z_t = r0·H verified grid-free; current-driven bands ✅
+     45daf42 — J-duality commutes with the band transform, Z_t =
+     r0/B_N(Ω), all three manual modes × all four responses done);
+     ST other families + complex terminations ⬜;
      element splitting ✅ (089b10f).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
      (28f63fb — virtual-resistance method; single-element proven impossible for
@@ -779,3 +781,33 @@ regenerates g-values per side would break it loudly.
 done for all three modes), asym-BP second half, active-stage SPICE export,
 current-driven band ladders (Z_t = r0/B_N(Ω) verify), ST other families +
 complex terminations (rest of #16).
+
+### 2026-12-15 — Current-driven band ladders: the J-duality commutes with the band transform (roadmap #16)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #16 ST current-driven BP/BS | 45daf42 | `singly_terminated.py`: `side="current"` extended to bandpass/bandstop — **all three manual ST modes × all four responses now done**.  The key observation: the band transform acts element-wise on *normalized* immittances (series Z/r0, shunt Y·r0), and for BP both arm kinds become g·Ω(s) while for BS both become g·B²/(w0²·Ω(s)) — so dualizing the lowpass prototype (the J-conjugation) and band-transforming **commute**: M_band(current) = J·M_band(load)·J.  Hence Z_t_band = r0·H_band(load) = r0/B_N(Ω(s)) for both responses — zero new synthesis math, the current band ladder is the load-side one read as a transimpedance.  `STBandLadder` grows `transfer_zt` (1/(C + D/r0) via `ladder_abcd` — `ladder_transfer`'s thevenin form diverges at R_S = ∞) and side-branched transfer/transfer_db/verify/describe: the current target is the same composed band spec + 20·log10(r0) dB-ohm, the bandstop-f0 masking and the order-aware tolerance carry over unchanged.  The arm-pattern gate learned the current rule: `start_series = (side=="load") or (side=="source" and order even)` — the current band **always starts shunt** (input series elements are absorbed by the ideal current source), unlike the source side which starts series for even N.  CLI: `--st current` covers bands; the verified line prints the \|Z_t\|² = r0²/(1+\|Ω\|²N) target with band edges in dB-ohm; the G_T-tool refusal was already side-aware from the LP/HP increment. | **Anchors, all pinned (47 new tests)**: the cross-identity **Z_t_band(current) == r0·H_band(load)** — ties to the shipped load-side band engine pointwise (worst 1.2e-15 relative, n≤8 both responses, random complex s); grid-free Z_t(s) = r0/B_N(Ω(s)) (worst 3.9e-15 over n=1..13); hand-derived N≤2 values both responses; resonators at f0; band edges \|Z_t\|² = r0²/2 (dB-ohm: 20·log10(r0) − 3.010 — 30.969 at r0=50, 52.553 at r0=600); bandstop center null; BP geometric symmetry; verify sweeps n≤8 × ratios 1.25/2/10 ≤ 1e-9 dB-ohm, and 2.6e-10 (N=24) / 3.1e-8 (N=30) beyond — the LP/band tolerance law digit-for-digit; resonance-preserving tamper (L×1.01, C÷1.01 passes the structural gate, fails the Z_t re-analysis); metric strictness both directions (transfer refuses current, transfer_zt refuses voltage-driven); CLI pins: BP n=3 all six element values hand-checked, BS n=2 = the kind-reversed dual of the source-side ladder (same values, arms swapped — the duality made visible), auto-order, G_T refusal. |
+
+Design notes worth keeping: (a) the hand-pin lesson repeated — the first N=2
+BP pin put the √2 on the wrong side of the shunt formula (L' = B·r0·g/w0²
+instead of B·r0/(g·w0²)), and the failure ratio was exactly 2 = (√2)²: a
+*shapeful* discrepancy (constant factor, structure otherwise right) points
+at the pin, not the engine — the docstring formulas and the shipped
+load-side pins settled which side g belongs on in seconds; (b) the
+commutation argument is worth stating once and keeping: normalization is
+what makes duality and transformation compatible — series and shunt arms
+have *different* denormalizations (Z/r0 vs Y·r0), and the band transform
+preserves exactly those normalized forms, so a J-conjugated prototype
+transforms into a J-conjugated band ladder element-for-element; (c) the BS
+current ladder came out as the exact kind-reversal of the BS source ladder
+at the same r0 (33.7619 mH + 31.261 nF shunt branch + 5.62698 mH ∥ 187.566
+nF tank, just swapped) — same g-table, dualized kinds, and the CLI test now
+pins that visible duality; (d) with all three modes × four responses done,
+the ST engine is complete for Butterworth: what remains of #16 is other
+families (the Cauer synthesis targets B_N specifically) and complex
+terminations (reactive source/load absorbed per the manual's impedance-
+matching note).
+
+**Next:** Tier 2: multi-band/diplexer assembly (#12 — the ST leg engines are
+done for all three modes), asym-BP second half, active-stage SPICE export,
+ST other families + complex terminations (rest of #16).
