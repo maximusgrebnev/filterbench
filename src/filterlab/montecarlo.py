@@ -25,7 +25,9 @@ import numpy as np
 
 from .lc import LCLadder, LCElement, ladder_gt_db
 
-__all__ = ["MonteCarloReport", "monte_carlo_gt", "sensitivity"]
+__all__ = ["MonteCarloReport", "monte_carlo_gt", "sensitivity",
+           "stage_elements", "stage_sensitivity", "StageMonteCarloReport",
+           "monte_carlo_stage"]
 
 
 # ---------------------------------------------------------------------------
@@ -221,3 +223,153 @@ def monte_carlo_gt(ladder: LCLadder, f_hz, tol_pct: float = 5.0, n: int = 200,
         yield_frac=yield_frac,
         limits=tuple(limits) if limits is not None else None,
     )
+
+
+# ---------------------------------------------------------------------------
+# active stages: sensitivity + Monte-Carlo
+# ---------------------------------------------------------------------------
+#
+# The stage dataclasses in topology.py expose their passive components as
+# R*/C* fields and derive omega0 / Q / gains from them, so a perturbed stage
+# is just ``dataclasses.replace`` away and the metric (omega0, q, …) falls out
+# of the same defining equations the synthesis was verified against.  The
+# stage *gain* K of the Sallen-Key / MFB-LP sections is held at its nominal
+# value: it is an amplifier / feedback-ratio parameter, and treating it as
+# exact models passive-part tolerance with a trimmed gain network.  Pass
+# ``fields=`` to perturb a subset (or to include K explicitly).
+
+def stage_elements(stage) -> list[tuple[str, float]]:
+    """``(dotted field path, value)`` for every passive R*/C* field of *stage*,
+    recursing into nested dataclass fields (e.g. ``BandStopPair.section``)."""
+    import dataclasses as _dc
+
+    out: list[tuple[str, float]] = []
+
+    def _walk(obj, prefix: str):
+        for f in _dc.fields(obj):
+            val = getattr(obj, f.name)
+            path = f"{prefix}{f.name}"
+            if _dc.is_dataclass(val) and not isinstance(val, type):
+                _walk(val, path + ".")
+            elif f.name[:1] in ("R", "C") and isinstance(val, float):
+                out.append((path, val))
+
+    _walk(stage, "")
+    return out
+
+
+def _replace_field(stage, path: str, value: float):
+    import dataclasses as _dc
+    head, _, rest = path.partition(".")
+    if rest:
+        inner = getattr(stage, head)
+        return _dc.replace(stage, **{head: _replace_field(inner, rest, value)})
+    return _dc.replace(stage, **{head: value})
+
+
+def _resolve_metric(stage, metric):
+    if callable(metric):
+        return float(metric(stage))
+    name = str(metric)
+    if not hasattr(stage, name):
+        raise ValueError(f"stage has no metric {name!r}")
+    val = getattr(stage, name)
+    if not np.isfinite(val):
+        raise ValueError(f"metric {name!r} is not finite at the nominal design")
+    return float(val)
+
+
+def stage_sensitivity(stage, metric, rel_pert: float = 1e-3) -> dict[str, float]:
+    """∂metric/∂(ln x) per passive element — central differences with relative
+    step ``rel_pert`` (same per-e-fold convention as the LC :func:`sensitivity`).
+
+    For closed-form metrics the analytic value is exact: e.g. a Sallen-Key LP
+    with omega0 = 1/sqrt(R1·R2·C1·C2) has sensitivity -1/2 to every R and C.
+    """
+    if rel_pert <= 0:
+        raise ValueError("rel_pert must be positive")
+    base = _resolve_metric(stage, metric)
+    if base == 0.0:
+        raise ValueError("nominal metric is zero; relative sensitivity undefined")
+    out: dict[str, float] = {}
+    for path, val in stage_elements(stage):
+        up = _resolve_metric(_replace_field(stage, path, val * (1 + rel_pert)),
+                             metric)
+        dn = _resolve_metric(_replace_field(stage, path, val * (1 - rel_pert)),
+                             metric)
+        out[path] = (up - dn) / (2.0 * rel_pert * base)
+    if not all(np.isfinite(v) for v in out.values()):
+        raise FloatingPointError("stage sensitivity produced non-finite values")
+    return out
+
+
+@dataclass
+class StageMonteCarloReport:
+    metric: str
+    nominal: float
+    samples: np.ndarray
+    lo: float
+    hi: float
+    yield_pct: float
+    tol_pct: float
+    distribution: str
+    n: int
+
+    def percentiles(self) -> dict[str, float]:
+        q = np.percentile(self.samples, [5, 50, 95])
+        return {"p5": float(q[0]), "p50": float(q[1]), "p95": float(q[2])}
+
+    def summary(self) -> str:
+        p = self.percentiles()
+        return (f"Monte-Carlo {self.metric}: nominal {self.nominal:.6g}, "
+                f"yield {self.yield_pct:.1f}% within [{self.lo:g}, {self.hi:g}] "
+                f"at {self.tol_pct:g}% {self.distribution} "
+                f"(n={self.n}; p5/p50/p95 = {p['p5']:.6g} / {p['p50']:.6g} / "
+                f"{p['p95']:.6g})")
+
+
+def monte_carlo_stage(stage, metric, lo: float, hi: float, tol_pct: float = 5.0,
+                      n: int = 200, seed: int | None = None,
+                      distribution: str = "uniform",
+                      fields: list[str] | None = None) -> StageMonteCarloReport:
+    """Yield study of an active stage: perturb its passive R/C fields by
+    ``tol_pct`` percent (uniform ±t, or gaussian σ = t/3 — tails may exceed the
+    tolerance, as documented for the LC study), evaluate ``metric`` (a callable
+    or a stage attribute name such as ``"omega0"`` / ``"q"``), and report the
+    fraction landing in ``[lo, hi]``.
+
+    ``fields`` restricts the perturbation to a subset of
+    :func:`stage_elements` paths (e.g. ``["C1"]``); ``None`` perturbs all.
+    """
+    if tol_pct < 0:
+        raise ValueError("tol_pct must be >= 0")
+    if n < 1:
+        raise ValueError("n must be >= 1")
+    if not lo <= hi:
+        raise ValueError("lo must be <= hi")
+    if distribution not in ("uniform", "gaussian"):
+        raise ValueError(f"unknown distribution {distribution!r}")
+
+    paths = [p for p, _ in stage_elements(stage)]
+    if fields is not None:
+        unknown = [f for f in fields if f not in paths]
+        if unknown:
+            raise ValueError(f"unknown element fields: {unknown}")
+        paths = list(fields)
+
+    rng = np.random.default_rng(seed)
+    metric_name = metric if isinstance(metric, str) else getattr(
+        metric, "__name__", "metric")
+    nominal = _resolve_metric(stage, metric)
+    samples = np.empty(n)
+    for i in range(n):
+        factors = _draw(rng, len(paths), tol_pct, distribution)
+        st = stage
+        for path, factor in zip(paths, factors):
+            val = dict(stage_elements(stage))[path]
+            st = _replace_field(st, path, val * factor)
+        samples[i] = _resolve_metric(st, metric)
+    yield_pct = float(np.mean((samples >= lo) & (samples <= hi)) * 100.0)
+    return StageMonteCarloReport(
+        metric=metric_name, nominal=nominal, samples=samples, lo=lo, hi=hi,
+        yield_pct=yield_pct, tol_pct=tol_pct, distribution=distribution, n=n)
