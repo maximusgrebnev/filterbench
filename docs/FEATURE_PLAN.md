@@ -145,7 +145,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 
 | Feature | Status |
 |---|---|
-| Delay equalizers (ch. 6) | ✅ all-pass sections + group delay (ddfea07 — 1st/2nd-order, mirror zeros, τ(ω₀)=4Q/ω₀ design rule Q=D·ω₀/4, cascade additivity; CLI `allpass`).  Full equalizer-to-target synthesis ⬜ (delay-approximation/optimisation) |
+| Delay equalizers (ch. 6) | ✅ all-pass sections + group delay (ddfea07 — 1st/2nd-order, mirror zeros, τ(ω₀)=4Q/ω₀ design rule Q=D·ω₀/4, cascade additivity; CLI `allpass`) + equalizer-to-target synthesis (3de17e7 — least-squares fit of section ω₀/Q + flat target C over a band, multi-start, honest refusal above tolerance) |
 | Arithmetic frequency symmetry (ch. 7) | ⬜ missing (Tier 3) |
 | Parts libraries (ch. 9) | ⬜ missing (Tier 2-lite: E-series tables cover 90% of the need) |
 | Zmatch impedance matching (ch. 10) | ✅ lumped L / Pi / T (28f63fb — virtual-resistance method, orientation theorem, Z_in=R_S verified <1e-13, reciprocity, single-element impossibility proven; CLI `match`).  Distributed/stub/multi-point/broadband ⬜ (ch. 13 territory) |
@@ -200,7 +200,9 @@ defining property always (edge exactness, stability, symmetry, limits).
      sensitivity/Monte-Carlo ✅ (1b9ff17).  Bootstrapped (Q-enhanced)
      twin-T ⬜.
 15. **Delay equalizers** (all-pass): sections ✅ (ddfea07 — 1st/2nd-order,
-     τ(ω₀)=4Q/ω₀ design rule, cascade); equalize-one-filter-to-target ⬜.
+     τ(ω₀)=4Q/ω₀ design rule, cascade); equalize-one-filter-to-target ✅
+     (3de17e7 — least-squares section fit + flat target, multi-start, honest
+     refusal above tolerance).
 16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
     element splitting; complex terminations.
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
@@ -425,7 +427,19 @@ study models passive-part tolerance with a trimmed gain network; `fields=`
 can perturb a subset explicitly.  The Akerberg-Mossberg / Thomas biquads and
 the bootstrapped twin-T remain open on #14.
 
+### 2026-12-14 — Delay-equalizer synthesis (roadmap #15 complete)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #15 Equalizer-to-target | 3de17e7 | `design_delay_equalizer` + `EqualizerReport` + `DelayEqualizerError` in `allpass.py`: bounded least squares over (ω₀ᵢ, Q, C) with seeded multi-start (post-optimisation best-of); residuals = τ_filter + Σ τ_sections − C on a dense in-band grid; cascade stays exactly all-pass so magnitude is untouched; per-section delay shares; refusal above `max_rms_pct`. | \|H\| = 1 to 0 over the band; total delay tracks C within 2% rms (narrow BP 1.07%, LP N=5 0.55%); wide BP needs more sections (n=4: 2.75% vs n=2: 7.43%); two genuinely infeasible bands refuse with numbers; seed-deterministic; seeds clipped into bounds. |
+
+Two optimizer bugs were caught by the verification stack and fixed, not
+shipped: restarts selected by *pre*-optimisation residual (threw away good
+starts; the "infeasible" wide band was in fact equalisable), and an
+unclipped geometric seed whose Q fell below the bound (scipy raised on the
+initial guess).
+
 **Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
-bootstrapped twin-T, full delay-equalizer-to-target synthesis (#15), resonant-arm
-elliptic/Cheb2 synthesis (the remaining half of #9), ladder synthesis variants
-(Norton/π/T/Kuroda), asymmetrical bandpass / multi-band.
+bootstrapped twin-T, resonant-arm elliptic/Cheb2 synthesis (the remaining
+half of #9), ladder synthesis variants (Norton/π/T/Kuroda), asymmetrical
+bandpass / multi-band.
