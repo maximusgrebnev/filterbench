@@ -145,7 +145,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 
 | Feature | Status |
 |---|---|
-| Delay equalizers (ch. 6) | ⬜ missing (Tier 2 — all-pass synthesis) |
+| Delay equalizers (ch. 6) | ✅ all-pass sections + group delay (ddfea07 — 1st/2nd-order, mirror zeros, τ(ω₀)=4Q/ω₀ design rule Q=D·ω₀/4, cascade additivity; CLI `allpass`).  Full equalizer-to-target synthesis ⬜ (delay-approximation/optimisation) |
 | Arithmetic frequency symmetry (ch. 7) | ⬜ missing (Tier 3) |
 | Parts libraries (ch. 9) | ⬜ missing (Tier 2-lite: E-series tables cover 90% of the need) |
 | Zmatch impedance matching (ch. 10) | ✅ lumped L / Pi / T (28f63fb — virtual-resistance method, orientation theorem, Z_in=R_S verified <1e-13, reciprocity, single-element impossibility proven; CLI `match`).  Distributed/stub/multi-point/broadband ⬜ (ch. 13 territory) |
@@ -198,7 +198,8 @@ defining property always (edge exactness, stability, symmetry, limits).
 14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
      cancellation derivation); Akerberg-Mossberg, Thomas biquad ⬜; stage
      sensitivity/Monte-Carlo ⬜.  Bootstrapped (Q-enhanced) twin-T ⬜.
-15. **Delay equalizers** (all-pass).
+15. **Delay equalizers** (all-pass): sections ✅ (ddfea07 — 1st/2nd-order,
+     τ(ω₀)=4Q/ω₀ design rule, cascade); equalize-one-filter-to-target ⬜.
 16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
     element splitting; complex terminations.
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
@@ -366,7 +367,19 @@ is claimed.  Distributed matching (stubs, multi-point, broadband) is ch. 13
 territory and stays ⬜.  Zmatch is library + CLI (the GUI's Analog domain does
 no component synthesis, matching the LC/twin-T precedent).
 
+### 2026-12-14 — All-pass sections + group delay (roadmap #15, delay-equalizer blocks)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #15 Delay equalizers (blocks) | ddfea07 | `allpass.py` — all-pass sections: \|H(jω)\|≡1 networks that reshape group delay without touching magnitude.  Structure: each zero is the mirror of its pole about the jω axis (z=−conj(p); LHP poles → RHP zeros).  **1st order** H=(s−ω₀)/(s+ω₀), τ(ω)=2ω₀/(ω²+ω₀²).  **2nd order** H=(s²−(ω₀/Q)s+ω₀²)/(s²+(ω₀/Q)s+ω₀²), delay peaking at ω₀.  `allpass_1st` / `allpass_2nd` / `allpass_2nd_for_delay` / `allpass_cascade`; `magnitude`/`phase`/`group_delay`/`response`; `verify_allpass`.  CLI `filterlab allpass --f0 [--order 1\|2] [--q\|--delay]`. | τ(ω₀)=**4Q/ω₀** derived analytically (τ(w₀)=4/a, a=ω₀/Q, via mirror sums) → design rule **Q=D·ω₀/4** (my initial 2Q/ω₀ guess was off by exactly 2; the derivation caught it).  Verified from zpk: \|H\|=1 to machine precision over 6 decades; zeros==−conj(poles) as a set; closed-form τ identities; τ(ω)>0 (passive all-pass only delays); **τ==−d(phase)/dω** (numerical slope); exact cascade additivity.  `verify_allpass` rejects a broken mirror + flags non-unit gain.  Standalone (no core enum change — an all-pass isn't a magnitude approximation; mislabeling its Prototype would be dishonest).  40 new tests; suite **893 passed, 14 skipped, 0 warnings**. |
+
+Honesty note: this ships the all-pass **building blocks** + the delay-at-ω₀
+design rule.  Full equalizer synthesis — placing section ω₀'s/Q's to complement
+one specific filter's delay profile toward a flat target — is a
+delay-approximation/optimisation problem and stays on the roadmap rather than
+being stubbed with guessed formulas.
+
 **Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
-bootstrapped twin-T, delay equalizers / all-pass (#15), resonant-arm
+bootstrapped twin-T, full delay-equalizer-to-target synthesis (#15), resonant-arm
 elliptic/Cheb2 synthesis (the remaining half of #9), ladder synthesis variants
 (Norton/π/T/Kuroda), Smith chart (#18), asymmetrical bandpass / multi-band.
