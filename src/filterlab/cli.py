@@ -150,6 +150,12 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="also write a Smith chart of the Z_in(f) sweep "
                          "(normalized to R_S) to this PNG path")
 
+    sp = sub.add_parser("s2p",
+                        help="inspect a Touchstone v1 .s1p/.s2p file")
+    sp.add_argument("file", help="path to the .s1p/.s2p file")
+    sp.add_argument("--at", type=str, default=None, metavar="F1,F2,...",
+                    help="probe interpolated S at these frequencies (Hz)")
+
     ap = sub.add_parser("allpass",
                         help="all-pass section / group delay (delay-equalizer block)")
     ap.add_argument("--f0", type=float, required=True,
@@ -724,6 +730,55 @@ def cmd_match(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_s2p(args: argparse.Namespace) -> int:
+    from .exports import interp_touchstone, read_touchstone
+
+    try:
+        data = read_touchstone(args.file)
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    print(data.summary())
+    s = data.s
+    p = s.shape[1]
+    if p == 2:
+        rec = float(np.max(np.abs(s[:, 0, 1] - s[:, 1, 0])))
+        lossless_dev = float(np.max(np.abs(np.abs(s[:, 0, 0]) ** 2
+                                           + np.abs(s[:, 0, 1]) ** 2 - 1.0)))
+        passive = bool(np.all(np.abs(s[:, 0, 0]) ** 2
+                              + np.abs(s[:, 0, 1]) ** 2 <= 1.0 + 1e-9))
+        print(f"  reciprocity: max |S12 - S21| = {rec:.3e}")
+        print(f"  passivity:   max |S11|^2+|S21|^2 = "
+              f"{np.max(np.abs(s[:, 0, 0]) ** 2 + np.abs(s[:, 0, 1]) ** 2):.6f}"
+              f"  ({'passive' if passive else 'NON-passive'}, lossless deviation "
+              f"{lossless_dev:.3e})")
+    probe_f = data.f_hz[[0, len(data.f_hz) // 2, -1]]
+    if args.at:
+        try:
+            probe_f = np.array([float(t) for t in args.at.split(",")])
+        except ValueError:
+            print("error: --at expects comma-separated numbers (Hz)",
+                  file=sys.stderr)
+            return 2
+        try:
+            probe = interp_touchstone(data, probe_f)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+    else:
+        probe = s[[0, len(s) // 2, -1]]
+    print("  probe (f [Hz], S11 dB, S21 dB" +
+          (", S22 dB" if p == 2 else "") + "):")
+    for f_i, m in zip(probe_f, probe):
+        row = f"    {f_i: .6g}  {20 * np.log10(max(abs(m[0, 0]), 1e-15)): .4f}"
+        if p == 2:
+            row += (f"  {20 * np.log10(max(abs(m[0, 1]), 1e-15)): .4f}"
+                    f"  {20 * np.log10(max(abs(m[1, 1]), 1e-15)): .4f}")
+        print(row)
+    return 0
+
+
 def cmd_allpass(args: argparse.Namespace) -> int:
     from .allpass import (allpass_1st, allpass_2nd, allpass_2nd_for_delay,
                           verify_allpass)
@@ -781,6 +836,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_iir(args)
     if args.cmd == "match":
         return cmd_match(args)
+    if args.cmd == "s2p":
+        return cmd_s2p(args)
     if args.cmd == "allpass":
         return cmd_allpass(args)
     if args.cmd == "gui":
