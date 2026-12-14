@@ -245,8 +245,10 @@ defining property always (edge exactness, stability, symmetry, limits).
      singly-terminated Butterworth LP/HP ✅ (9e0f0cb — `singly_terminated.py`:
      Cauer method-I on the even/odd split of B_N; R_S=0 load side + open-load
      source side; ABCD-verified, endpoint identities g = sin(π/2N) /
-     N·sin(π/2N) + mirror theorem pinned); ST band ladders + other families ⬜;
-     complex terminations ⬜; element
+     N·sin(π/2N) + mirror theorem pinned); ST Butterworth BP/BS ✅ (c7cb9ac —
+     band transform of the ST LP prototype = the manual's diplexer
+     construction; resonators at f0, order-aware verify, band-level mirror
+     pinned); ST other families + complex terminations ⬜; element
      splitting ✅ (089b10f).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
      (28f63fb — virtual-resistance method; single-element proven impossible for
@@ -713,3 +715,31 @@ synthesis), so the multi-band/diplexer roadmap item now has its LC leg engine.
 **Next:** Tier 2: asym-BP cheb2/elliptic legs + multi-band/diplexer (#12 —
 the ST load-side engine is its leg synthesizer), active-stage SPICE export,
 ST band ladders + complex terminations (rest of #16).
+
+### 2026-12-14 — Singly-terminated Butterworth band ladders (roadmap #16)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #16 singly-terminated BP/BS | c7cb9ac | `singly_terminated.py`: `STBandLadder` + `st_bandpass`/`st_bandstop` — the manual's **diplexer construction** ("the band pass and band stop legs … are synthesized using normal low pass … design parameters except that the reactive elements are calculated assuming a **zero ohm source resistance**").  No new synthesis math: a Butterworth *band* response **is** the lowpass B_N composed with the band mapping, H(s) = 1/B_N(Ω(s)), Ω = (s²+w0²)/(B·s) [BP] / B·s/(s²+w0²) [BS] — so the ST **lowpass** prototype at (r0, wc = 1 rad/s) goes through the engine-verified `lc_band.band_transform` (the highpass prototype plays no part).  The transform is element-wise on immittances: terminations carry through unchanged (R_S=0/R_L=r0 load side, R_S=r0/R_L=∞ source side), every arm becomes a resonator ringing at **exactly f0 = √(f1·f2)** (BP: series L→series L-C, shunt C→parallel L-C; BS: series L→tank, shunt C→series-LC branch — all L·C = 1/w0²), realized order = 2N (the mapping is 2-to-1).  The two sides realize the **identical H(s)** — the mirror theorem at band level, the networks being duals.  `STBandLadder.verify` re-analyzes \|H\| = \|V_out/V_src\| (G_T/S undefined here — the CLI's G_T-tool refusals extend to bands) against the log-domain composed spec −10·log10(1+\|Ω\|^{2N}) over f1/100..f2·100 with verify_band's bandstop-center masking; the **order-aware tolerance carries over unchanged** — band fidelity is identical to LP fidelity to the last digit (the limiting precision is B_N's coefficients, which the mapping does not touch).  Structural gates: the (side, N) arm pattern mapped to resonator kinds, element count (2N pairs / N composites), positivity, and **every resonator at f0** — a hand-edited ladder that breaks the transform algebra is refused, not printed.  CLI: `--st` now covers bandpass/bandstop (band branch of `_print_lc` hooks `_print_st_lc`; the verified line prints the Ω map + both band-edge dB). | **Independent anchors, all pinned (67 new tests)**: hand-derived N≤2 element values for both sides/responses (N=1 BP load: series L′=r0/B, C′=B/(r0·w0²); N=2 load: the four values from g=[√2, 1/√2]); the **grid-free algebraic identity** H_band(s) = 1/B_N(Ω(s)) at random complex s — worst 5.2e-15 relative over N=1..13, both sides, both responses (this one line is the whole synthesis claim); band edges \|H\|² = 1/2 to 1e-12 (Ω = ∓1 there); bandstop center null; BP geometric symmetry \|H(w0²/w)\| = \|H(w)\|; band mirror H_source == H_load (1.1e-15) + arm-kind duality; denormalization from the LP g-values; \|H\| re-analysis ≤ 1e-9 dB for N ≤ 8 × ratios 1.25/2/10, and 5.5e-11 (N=20) / 2.6e-10 (N=24) / 3.1e-8 (N=30) / 7.1e-5 (N=40) beyond — the LP tolerance law verbatim.  Tamper lesson: the resonance gate catches a bare +1% L edit **at construction** (ValueError), so the verify-layer tamper test scales L×1.01 / C÷1.01 — resonance preserved, impedance level wrong — and the re-analysis still fails loudly. |
+
+Design notes worth keeping: (a) the exploration script's first algebraic
+check failed at rel-error ~3 — twice it was the *checker*, not the math:
+`float()` on a complex H silently discards the imaginary part, and the s-domain
+BS mapping is B·s/(s²+w0²) (at s=jw: B·w/(w0²−w²)), not B·s/(w0²−s²); after
+both fixes the identity held to 5e-15 with no change to the module — the
+discipline of checking the checker; (b) `band_transform` already accepted
+exactly the ST LP arm kinds and passed terminations through unchanged, so the
+ST band ladder needed **zero new transformation code** — the increment was the
+`STBandLadder` wrapper (gates/describe/verify) + CLI wiring, which is the
+payoff of the LP/HP engine having been built on the shared ladder machinery;
+(c) the BS ladder is singular at exactly f0 on both sides (Ω → ±inf; the
+network's float evaluation there is nan by construction) — verify masks
+\|f−f0\| ≤ 1e-11·f0 and the shoulders carry the check, the same rule
+`verify_band` uses; (d) with the band legs done, the manual's **diplexer 2**
+(band pass/band stop pair) and **triplexer** now have both their LC engines —
+the remaining diplexer work is the RC reflection-compensation tanks and the
+shared-port topology (roadmap #12), not new synthesis.
+
+**Next:** Tier 2: multi-band/diplexer assembly (#12 — the ST leg engines are
+done), asym-BP second half, active-stage SPICE export, ST complex
+terminations (rest of #16).
