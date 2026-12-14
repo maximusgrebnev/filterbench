@@ -88,7 +88,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Feature | Status |
 |---|---|
 | Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
-| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I done (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB); elliptic still ⬜ (needs transmission-zero extraction) |
+| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I done (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB).  Elliptic / Chebyshev-II LP/HP **proven not realizable as a pure L/C chain** (b2fae65 — transmission-zero theorem in `lc_elliptic.py`: a chain's S21 = 2/Xi can only vanish at w = 0/∞, but these families carry finite stopband zeros; even order is also improper, \|H(∞)\| = 10^(−Rs/20) ≠ 0).  Honest CLI refusal ships; the realizable route is resonant (tank) arms = Commercial Filter CAD' "Classic LC Tank" / "Bridged T", scoped as remaining synthesis work |
 | Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I BP/BS, resonators at f0, ABCD-verified ≤1.2e-12 dB for n=1..6 × 3 ripples; even-order load theorem survives the mapping) |
 | Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
@@ -179,8 +179,14 @@ defining property always (edge exactness, stability, symmetry, limits).
    S11 into R0). Verify: matched ladder → S11 → −∞ at DC.
 
 ### Tier 2 — approximation & synthesis depth
-9. Chebyshev/elliptic **LC ladders** (published g-tables; ABCD verifier already
-   exists — verification is nearly free).
+9. Chebyshev/elliptic **LC ladders** — Chebyshev-I ✅ (d64ac96, Cauer
+   spectral-factor, ABCD-verified).  Elliptic / Chebyshev-II LP/HP **proven not
+   realizable as a pure L/C chain** (b2fae65 — transmission-zero theorem; honest
+   CLI refusal ships).  Remaining work = the resonant (tank) arm synthesis this
+   item always implied: Cauer band structure with series parallel-LC / shunt
+   series-LC arms at each transmission zero (= Commercial Filter CAD' "Classic LC
+   Tank" / "Bridged T"); band elliptic additionally needs the direct resonator
+   synthesis (no realizable LP chain to transform).
 10. **Band LC ladders** via LP→BP/BS element transformations.
 11. **Legendre / inverse-Legendre / Gaussian** approximations (derive +
     published-table cross-check).  → Legendre + Gaussian ✅ (e60ec4f,
@@ -307,3 +313,26 @@ Suite: **729 passed, 14 skipped, 0 warnings** (146 new tests).
 extraction), active topologies (twin-T, Akerberg-Mossberg, Thomas biquad),
 delay equalizers, ladder synthesis variants (Norton/π/T/Kuroda), Zmatch,
 Smith chart, asymmetrical bandpass / multi-band.
+
+### 2026-12-14 — Elliptic / Chebyshev-II LC realizability theorem (roadmap #9, negative result)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #9 Elliptic/Cheb2 LC ladder | b2fae65 | `lc_elliptic.py` — **transmission-zero theorem**: a doubly-terminated lossless LC *chain* has S21 = 2/Xi with Xi = (A+R_S·C)+(B+R_S·D)/R_L, a rational function whose only poles sit at s = 0 and s = ∞ (every chain element contributes a Laurent polynomial in s whose sole finite pole is the origin).  So S21(jω) can vanish only at ω = 0 or ω = ∞ — **no finite transmission zeros**.  Elliptic and Chebyshev-II prototypes carry transmission zeros at *finite stopband frequencies* by construction (Jacobi-sn / inverse-Chebyshev zeros), so **no pure L/C chain can realize them** (order ≥ 2).  Even order is excluded twice over: it is improper (\|H(∞)\| → 10^(−Rs/20) ≠ 0, a stopband-set feedthrough) while every chain forces S21(∞) = 0.  This **corrects the earlier "odd-n realizable" assumption** from the scratch derivation — the odd-n Cauer-extraction failure ("expected a pole at ∞ in Y_in") is structural, not a bug.  What *does* realize them is resonant arms (series parallel-LC tank open at the zero / shunt series-LC short at the zero) = Commercial Filter CAD' "Classic LC Tank" / "Bridged T" topology (manual ~8640); that transmission-zero extraction is scoped as roadmap work and **not stubbed**.  `elliptic_transmission_zeros` exposes the blocking zeros; `elliptic_lc_refusal` returns a theorem-backed, family-aware (elliptic/Cheb2/hourglass), band-aware (the "second wall": no realizable LP chain exists to band-transform) refusal; CLI `_refuse_stopband_lc` wired into both band and non-band `--lc` paths.  Bessel gets its own honest "unimplemented" note (all-pole → chain-realizable in principle). | Zero anchors N=3..7 (rp=0.5, rs=40): distinct ω_i = {3.103098}, {1.734663, 3.86138}, {1.312605, 1.879956}, {1.14434, 1.362253, 3.156811}, {1.069178, 1.16524, 1.704071}; count = floor(n/2); **\|H(jω_i)\| = 0 to machine precision** at every zero; all zeros stopband (ω > 1).  Odd-n HF decay \|H\|·ω → gain k exactly (k = 0.07845486 / 0.05076923 / 0.04620057, spread < 1.001) = ω⁻¹, vs a real 3rd-order Butterworth L-C-L chain \|S21\|·f³ = 1e9 constant = ω⁻³ (−60 vs −20 dB/decade, a 40 dB gap).  Even-n improper: \|H(10⁵)\| = \|H(10⁶)\| = 10^(−Rs/20) = 0.01 exactly.  Chain has no finite zero: min\|S21\| > 1e-15 over six decades, argmin at the HF end.  Chebyshev-II shares the obstruction (N=5 zeros 1.0515 / 1.7013, both > 1).  CLI refusals end-to-end (LP/HP/BP/BS × elliptic/Cheb2); elliptic digital design unaffected (−0.500 dB at cutoff).  **41 new tests; suite 770 passed, 14 skipped, 0 warnings.** |
+
+Honesty note: this is a **negative result** — the deliverable is a proof plus an
+honest refusal, not a ladder.  The earlier scratch expectation that "odd-n
+elliptic LP/HP/BP/BS are all realizable" was **contradicted by the data**: the
+prototype's HF decay is ω⁻¹ (n−1 finite zeros against n poles), which no
+n-element chain (forced to ω⁻ⁿ) can match, and its finite transmission zeros
+are exactly what a chain's S21 = 2/Xi cannot produce.  The theorem is pinned
+from four independent numeric directions (zero anchors, HF-decay contrast,
+even-n impropriety, a real-chain counterexample).  Commercial Filter CAD itself
+confirms the topology: its elliptic LP/HP stopband filters use "Classic LC
+Tank" / "Bridged T" resonant arms, and its 4th-order elliptic example has
+**five** inductors (> order 4) — resonant structures, not a pure chain.
+
+**Next: Tier 2 continues** — resonant-arm (tank) elliptic/Cheb2 synthesis (the
+remaining half of #9), active topologies (twin-T, Akerberg-Mossberg, Thomas
+biquad), delay equalizers, ladder synthesis variants (Norton/π/T/Kuroda),
+Zmatch, Smith chart, asymmetrical bandpass / multi-band.
