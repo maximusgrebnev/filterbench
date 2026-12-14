@@ -28,6 +28,7 @@ Math references
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,6 +37,41 @@ from scipy import special as _sp
 from .spec import Approximation, FilterSpec, FilterType
 
 __all__ = ["Prototype", "design_prototype", "prototype_for_approx"]
+
+# exp(_LOG_MAX) ~ 1e304 — a safe ceiling below float64 max (~1.8e308).
+# Gains outside e^±_LOG_MAX are not representable; we raise instead of
+# silently clipping (a clipped gain would corrupt every downstream
+# evaluation, and honest failure beats wrong numbers).
+_LOG_MAX = 700.0
+
+
+def _log_ratio(num_terms, den_terms) -> complex:
+    """Π(num) / Π(den) evaluated in the log/angle domain.
+
+    Overflow-proof at any order: only sums of log-magnitudes and angles are
+    accumulated, never products.  The result of a conjugate-symmetric term
+    set is real; the sign is resolved from the accumulated angle.  Raises
+    :class:`OverflowError` when the magnitude leaves the float64 range.
+    """
+    num_terms = np.asarray(num_terms, dtype=complex)
+    den_terms = np.asarray(den_terms, dtype=complex)
+    log_mag = 0.0
+    angle = 0.0
+    if len(num_terms):
+        log_mag += float(np.sum(np.log(np.abs(num_terms))))
+        angle += float(np.sum(np.angle(num_terms)))
+    if len(den_terms):
+        if np.any(den_terms == 0):
+            raise ZeroDivisionError("zero in denominator product")
+        log_mag -= float(np.sum(np.log(np.abs(den_terms))))
+        angle -= float(np.sum(np.angle(den_terms)))
+    if not (-_LOG_MAX <= log_mag <= _LOG_MAX):
+        raise OverflowError(
+            f"product magnitude e^{log_mag:+.1f} is outside the float64 "
+            "range (~1e±308); this design's gain is not representable — "
+            "reduce the order or the frequency scale")
+    mag = float(np.exp(log_mag))
+    return complex(mag if np.cos(angle) >= 0.0 else -mag, 0.0)
 
 
 @dataclass
@@ -88,7 +124,7 @@ def _butterworth_lp(n: int) -> tuple[np.ndarray, np.ndarray, float]:
     theta = np.pi * (2 * k + n - 1) / (2 * n)
     poles = np.exp(1j * theta)
     zeros = np.array([], dtype=complex)
-    gain = float(np.prod(-poles).real)
+    gain = float(_log_ratio(-poles, []).real)
     return zeros, poles, gain
 
 
@@ -103,7 +139,7 @@ def _chebyshev1_lp(n: int, rp_db: float) -> tuple[np.ndarray, np.ndarray, float]
     poles = -np.sinh(beta) * np.sin(theta) + 1j * np.cosh(beta) * np.cos(theta)
     zeros = np.array([], dtype=complex)
     # Normalize so the maximum passband gain is 1 (0 dB).
-    gain = float(np.prod(-poles).real)
+    gain = float(_log_ratio(-poles, []).real)
     if n % 2 == 0:
         gain /= np.sqrt(1.0 + eps**2)
     return zeros, poles, gain
@@ -129,7 +165,7 @@ def _bessel_lp(n: int) -> tuple[np.ndarray, np.ndarray, float]:
     alpha = _bessel_minus3db(poles)       # its -3 dB frequency
     poles = poles / alpha                 # -> -3 dB at 1 rad/s
     zeros = np.array([], dtype=complex)
-    gain = float(np.prod(-poles).real)
+    gain = float(_log_ratio(-poles, []).real)
     return zeros, poles, gain
 
 
@@ -221,7 +257,7 @@ def _chebyshev2_lp(n: int, rs_db: float) -> tuple[np.ndarray, np.ndarray, float]
     theta1 = np.pi * m1 / (2 * n)
     poles = -1.0 / np.sinh(mu + 1j * theta1)
 
-    gain = float(np.real(np.prod(-poles) / np.prod(-zeros)))
+    gain = float(_log_ratio(-poles, -zeros).real)
     return zeros, poles, gain
 
 
@@ -354,7 +390,7 @@ def _elliptic_lp(n: int, rp_db: float, rs_db: float) -> tuple[np.ndarray, np.nda
     else:
         poles = np.concatenate((poles, np.conjugate(poles)))
 
-    gain = float(np.real(np.prod(-poles) / np.prod(-zeros)))
+    gain = float(_log_ratio(-poles, -zeros).real)
     if n % 2 == 0:
         gain /= np.sqrt(1.0 + eps_sq)
     return zeros, poles, gain
@@ -372,7 +408,8 @@ def _lp_to_hp(z: np.ndarray, p: np.ndarray, gain: float, wc: float):
     if m:
         z_hp = np.concatenate([z_hp, wc / z])       # mapped LP zeros
     # Gain so |H| -> gain as w -> inf.  Derived from the substitution:
-    g_hp = gain * ((-1.0) ** (m - n)) * (np.prod(z) if m else 1.0) / np.prod(p)
+    g_hp = (gain * (-1.0) ** (m - n)
+            * _log_ratio(z if m else [], p))
     return z_hp, p_hp, float(np.real(g_hp))
 
 
@@ -446,10 +483,9 @@ def _lp_to_bandstop(z: np.ndarray, p: np.ndarray, gain: float, w0: float, bw: fl
 
 
 def _lp_dc_gain(z: np.ndarray, p: np.ndarray, gain: float) -> complex:
-    """Signed prototype DC gain  H_lp(0) = gain·Π(−z)/Π(−p)."""
-    num = np.prod(-z) if len(z) else 1.0
-    den = np.prod(-p) if len(p) else 1.0
-    return complex(gain) * num / den
+    """Signed prototype DC gain  H_lp(0) = gain·Π(−z)/Π(−p)  (log domain)."""
+    return complex(gain) * _log_ratio(-z if len(z) else [],
+                                      -p if len(p) else [])
 
 
 def _gain_matching(z: np.ndarray, p: np.ndarray, s_ref: complex,
@@ -470,7 +506,12 @@ def _gain_matching(z: np.ndarray, p: np.ndarray, s_ref: complex,
         d = s_ref - p
         log_abs -= float(np.sum(np.log(np.abs(d))))
         angle -= float(np.sum(np.angle(d)))
-    mag = float(np.exp(np.clip(np.log(abs(target)) - log_abs, -700.0, 700.0)))
+    log_mag = np.log(abs(target)) - log_abs
+    if not (-_LOG_MAX <= log_mag <= _LOG_MAX):
+        raise OverflowError(
+            f"matched gain e^{log_mag:+.1f} is outside the float64 range "
+            "(~1e±308); reduce the order or the frequency scale")
+    mag = float(np.exp(log_mag))
     # k must come out real for a real filter: choose the sign whose phase
     # matches the (real) target's.
     return mag if np.cos(np.angle(target) - angle) >= 0.0 else -mag
@@ -522,8 +563,22 @@ def design_prototype(spec: FilterSpec) -> Prototype:
         wc = spec.omega_c()
         n, m = len(p), len(z)
         # Denormalize: poles/zeros scale by wc, and the gain must scale by
-        # wc^(n-m) to preserve the prototype's passband level.
-        g_lp = g * wc ** (n - m)
+        # wc^(n-m) to preserve the prototype's passband level.  Log domain:
+        # wc^(n-m) overflows float64 for high-order, high-frequency designs
+        # (e.g. N=50 at 1 MHz -> ~1e338), where we fail honestly instead of
+        # storing a clipped (and therefore wrong) gain.
+        if g == 0.0:
+            g_lp = 0.0
+        else:
+            log_g = math.log(abs(g)) + (n - m) * math.log(wc)
+            if not (-_LOG_MAX <= log_g <= _LOG_MAX):
+                raise OverflowError(
+                    f"denormalized gain e^{log_g:+.1f} is outside the "
+                    "float64 range (~1e±308): a "
+                    f"{spec.approx.value} order-{order} lowpass at "
+                    f"{spec.cutoff_hz:g} Hz has a gain this large. Reduce "
+                    "the order or the cutoff frequency.")
+            g_lp = math.copysign(math.exp(log_g), g)
         return Prototype(z * wc, p * wc, g_lp, spec.approx, order)
 
     if spec.ftype is FilterType.HIGHPASS:

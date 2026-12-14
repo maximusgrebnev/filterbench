@@ -7,6 +7,7 @@ both the plot widget and any batch/verification script consume.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -29,6 +30,20 @@ class FrequencyResponse:
         """Interpolate (mag_db, phase_deg) at a given frequency."""
         i = int(np.argmin(np.abs(self.f_hz - f_target_hz)))
         return float(self.mag_db[i]), float(self.phase_deg[i])
+
+    def to_csv(self, path: str | Path) -> Path:
+        """Export the sweep as CSV (f_hz, mag_db, phase_deg, group_delay).
+
+        This is the "transfer-function vectors" export: the sampled
+        response any other tool (spreadsheet, Python, MATLAB) can ingest.
+        """
+        path = Path(path)
+        data = np.column_stack((self.f_hz, self.mag_db,
+                                self.phase_deg, self.group_delay))
+        np.savetxt(path, data, delimiter=",", fmt="%.10e",
+                   header="f_hz,mag_db,phase_deg,group_delay_s",
+                   comments="")
+        return path
 
 
 def default_sweep(w_corner: float, points_per_decade: int = 24,

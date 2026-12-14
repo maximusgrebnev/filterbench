@@ -648,7 +648,8 @@ class FilterLabWindow(QMainWindow):
                 "IIR: bilinear transform of the analog prototype (poles "
                 "prewarped onto the unit circle). Pole-zero tab shows the "
                 "z-plane.")
-        except (ValueError, NotImplementedError, MaxOrderError) as e:
+        except (ValueError, NotImplementedError, MaxOrderError,
+                OverflowError) as e:
             self._fail(e)
 
 

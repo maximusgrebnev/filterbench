@@ -19,9 +19,15 @@ from .core import (
     FilterSpec,
     FilterType,
     MaxOrderError,
+    PolynomialOverflowError,
     analyze,
     design_prototype,
+    impulse_response,
+    step_response,
+    transfer_function,
+    tf_from_sos,
 )
+from .core.tf import format_poly, format_poly_zinv
 from .plotting import plot_design
 from .digital import WINDOWS
 from .topology import (
@@ -52,6 +58,10 @@ def _build_parser() -> argparse.ArgumentParser:
     d.add_argument("--rs", type=float, default=40.0, help="stopband attenuation (dB)")
     d.add_argument("--fstop", type=float, default=None, help="stopband edge (Hz)")
     d.add_argument("--plot", type=Path, default=None, help="output PNG path")
+    d.add_argument("--csv", type=Path, default=None,
+                    help="write the response sweep (f, mag, phase, delay) to CSV")
+    d.add_argument("--time", type=Path, default=None,
+                    help="write a step/impulse response figure")
     d.add_argument("--no-plot-file", action="store_true", help="print only, no figure")
     d.add_argument("--components", action="store_true",
                    help="emit per-stage component values (lowpass only for now)")
@@ -73,6 +83,10 @@ def _build_parser() -> argparse.ArgumentParser:
     fi.add_argument("--no-scale", action="store_true",
                    help="do not normalize the passband gain to unity")
     fi.add_argument("--plot", type=Path, default=None, help="output PNG path")
+    fi.add_argument("--csv", type=Path, default=None,
+                    help="write the response sweep to CSV")
+    fi.add_argument("--time", type=Path, default=None,
+                    help="write a step/impulse response figure")
 
     ii = sub.add_parser("iir", help="design a digital IIR filter (bilinear transform)")
     ii.add_argument("--approx", default="butterworth",
@@ -90,6 +104,10 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="stopband edge (Hz), required for --order auto")
     ii.add_argument("--fs", type=float, required=True, help="sample rate (Hz)")
     ii.add_argument("--plot", type=Path, default=None, help="output PNG path")
+    ii.add_argument("--csv", type=Path, default=None,
+                    help="write the response sweep to CSV")
+    ii.add_argument("--time", type=Path, default=None,
+                    help="write a step/impulse response figure")
 
     sub.add_parser("gui", help="launch the desktop GUI")
     return p
@@ -198,7 +216,7 @@ def cmd_design(args: argparse.Namespace) -> int:
     except NotImplementedError as e:
         print(f"not implemented yet: {e}", file=sys.stderr)
         return 3
-    except MaxOrderError as e:
+    except (MaxOrderError, OverflowError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 
@@ -220,6 +238,14 @@ def cmd_design(args: argparse.Namespace) -> int:
         for z in sorted(proto.zeros, key=lambda z: (round(z.imag, 9), z.real)):
             print(f"    {z.real: .6g} {z.imag:+.6g}j")
 
+    try:
+        b, a = transfer_function(proto.zeros, proto.poles, proto.gain)
+        print("  transfer function  H(s) = B(s)/A(s):")
+        print(f"    B(s) = {format_poly(b)}")
+        print(f"    A(s) = {format_poly(a)}")
+    except PolynomialOverflowError as e:
+        print(f"  transfer function: {e}")
+
     # A few useful readouts (exact single-point evaluation, not sweep interp).
     wc = spec.omega_c()
     if spec.ftype is FilterType.LOWPASS:
@@ -231,6 +257,22 @@ def cmd_design(args: argparse.Namespace) -> int:
 
     if args.lc:
         _print_lc(spec, args.r0)
+
+    if args.csv:
+        resp.to_csv(args.csv)
+        print(f"  wrote response CSV -> {args.csv}")
+
+    if args.time:
+        from .plotting import plot_time_response
+        tr_s = step_response(proto)
+        tr_i = impulse_response(proto)
+        fig = plot_time_response(
+            tr_s, tr_i,
+            title=f"{spec.describe()} — step / impulse",
+            out_path=args.time)
+        print(f"  wrote time-domain figure -> {args.time}")
+        import matplotlib.pyplot as plt
+        plt.close(fig)
 
     if args.plot and not args.no_plot_file:
         fig = plot_design(proto, resp, cutoff_hz=spec.cutoff_hz, out_path=args.plot)
@@ -277,6 +319,23 @@ def cmd_fir(args: argparse.Namespace) -> int:
     for f, g in zip(r.f_hz, r.mag_db):
         print(f"  |H({f:g} Hz)| = {g:.2f} dB")
 
+    if args.csv:
+        rr = dig.response()
+        rr.to_csv(args.csv)
+        print(f"  wrote response CSV -> {args.csv}")
+
+    if args.time:
+        from .plotting import plot_time_response
+        tr_s = dig.time_response("step")
+        tr_i = dig.time_response("impulse")
+        fig = plot_time_response(
+            tr_s, tr_i,
+            title=f"{dig.describe()} — step / impulse",
+            out_path=args.time)
+        print(f"  wrote time-domain figure -> {args.time}")
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
     if args.plot:
         from .plotting import plot_digital
         fig = plot_digital(dig, out_path=args.plot)
@@ -302,7 +361,7 @@ def cmd_iir(args: argparse.Namespace) -> int:
             fstop_hz=args.fstop,
         )
         dig = design_iir(spec, args.fs)
-    except (ValueError, NotImplementedError, MaxOrderError) as e:
+    except (ValueError, NotImplementedError, MaxOrderError, OverflowError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 
@@ -313,9 +372,33 @@ def cmd_iir(args: argparse.Namespace) -> int:
     print("  SOS (b0 b1 b2 / 1 a1 a2 per row):")
     for row in dig.sos:
         print("    " + "  ".join(f"{v: .6e}" for v in row))
+    try:
+        b, a = tf_from_sos(dig.sos)
+        print("  overall H(z) in z⁻¹:")
+        print(f"    B(z⁻¹) = {format_poly_zinv(b)}")
+        print(f"    A(z⁻¹) = {format_poly_zinv(a)}")
+    except PolynomialOverflowError as e:
+        print(f"  overall H(z): {e}")
     # Exact -Rp / band-edge readout at the digital cutoff.
     r = dig.response(np.array([args.cutoff]))
     print(f"  |H({args.cutoff:g} Hz)| = {r.mag_db[0]:.3f} dB")
+
+    if args.csv:
+        rr = dig.response()
+        rr.to_csv(args.csv)
+        print(f"  wrote response CSV -> {args.csv}")
+
+    if args.time:
+        from .plotting import plot_time_response
+        tr_s = dig.time_response("step")
+        tr_i = dig.time_response("impulse")
+        fig = plot_time_response(
+            tr_s, tr_i,
+            title=f"{dig.describe()} — step / impulse",
+            out_path=args.time)
+        print(f"  wrote time-domain figure -> {args.time}")
+        import matplotlib.pyplot as plt
+        plt.close(fig)
 
     if args.plot:
         from .plotting import plot_digital

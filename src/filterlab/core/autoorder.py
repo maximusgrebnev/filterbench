@@ -53,6 +53,12 @@ class MaxOrderError(RuntimeError):
     """No order up to the cap meets the specification."""
 
 
+# Sentinel reason marker: meets_spec returns this (prefixed) when the design
+# gain itself is not float64-representable at the candidate order.  auto_order
+# uses it to fail fast — gain grows with order, so no higher N can help.
+_GAIN_OVERFLOW = "gain not representable"
+
+
 def _not_supported(approx: Approximation) -> None:
     if approx is Approximation.BESSEL:
         raise NotImplementedError(
@@ -104,7 +110,10 @@ def meets_spec(spec: FilterSpec, n: int) -> tuple[bool, str]:
         cutoff_hz=spec.cutoff_hz, cutoff2_hz=spec.cutoff2_hz,
         rp_db=spec.rp_db, rs_db=spec.rs_db, fstop_hz=spec.fstop_hz,
     )
-    proto = design_prototype(candidate)
+    try:
+        proto = design_prototype(candidate)
+    except OverflowError as e:
+        return False, f"{_GAIN_OVERFLOW} at order {n}: {e}"
 
     # -- passband checks (equiripple families) ----------------------------
     if spec.approx in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
@@ -166,9 +175,15 @@ def auto_order(spec: FilterSpec) -> int:
     """
     _not_supported(spec.approx)
     for n in range(1, _MAX_ORDER + 1):
-        ok, _reason = meets_spec(spec, n)
+        ok, reason = meets_spec(spec, n)
         if ok:
             return n
+        if reason.startswith(_GAIN_OVERFLOW):
+            raise MaxOrderError(
+                f"the design gain is not float64-representable from order "
+                f"{n} up ({reason}); gain grows with order, so no higher "
+                f"order can be evaluated — reduce the cutoff frequency or "
+                f"the required attenuation")
     raise MaxOrderError(
         f"no order up to {_MAX_ORDER} meets the spec "
         f"(Rp={spec.rp_db:g} dB, Rs={spec.rs_db:g} dB @ {spec.fstop_hz:g} Hz)"

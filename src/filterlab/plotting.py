@@ -16,7 +16,8 @@ import numpy as np
 from .core.prototype import Prototype
 from .core.response import FrequencyResponse
 
-__all__ = ["plot_bode", "plot_pole_zero", "plot_design", "plot_digital"]
+__all__ = ["plot_bode", "plot_pole_zero", "plot_design", "plot_digital",
+           "plot_time_response"]
 
 
 def _freq_axis(f_hz: np.ndarray, cutoff_hz: float | None):
@@ -203,6 +204,44 @@ def plot_digital(dig, out_path: str | Path | None = None) -> plt.Figure:
         ax_right.legend()
         ax_right.set_aspect("equal")
 
+    fig.tight_layout()
+    if out_path:
+        fig.savefig(out_path, dpi=130)
+    return fig
+
+def plot_time_response(step, impulse=None, title: str = "Time response",
+                       out_path: str | Path | None = None) -> plt.Figure:
+    """Step (and optionally impulse) response figure.
+
+    ``step`` / ``impulse`` are :class:`filterlab.core.timedomain.TimeResponse`
+    objects; the x-axis unit is chosen from the time scale (ms / µs / s).
+    """
+    n_rows = 2 if impulse is not None else 1
+    fig, axes = plt.subplots(n_rows, 1, figsize=(9, 3 * n_rows), sharex=True)
+    axes = np.atleast_1d(axes)
+
+    t_max = float(max(step.t[-1], impulse.t[-1] if impulse is not None else 0.0))
+    if t_max >= 1.0:
+        x, unit = step.t, "s"
+        xi = impulse.t if impulse is not None else None
+    elif t_max >= 1e-3:
+        x, unit = step.t * 1e3, "ms"
+        xi = impulse.t * 1e3 if impulse is not None else None
+    else:
+        x, unit = step.t * 1e6, "µs"
+        xi = impulse.t * 1e6 if impulse is not None else None
+
+    axes[0].plot(x, step.y, color="#1f77b4", lw=1.6)
+    axes[0].set_ylabel("Step response")
+    axes[0].grid(True, alpha=0.3)
+    axes[0].set_title(title)
+
+    if impulse is not None:
+        axes[1].plot(xi, impulse.y, color="#d62728", lw=1.6)
+        axes[1].set_ylabel("Impulse response")
+        axes[1].grid(True, alpha=0.3)
+
+    axes[-1].set_xlabel(f"Time ({unit})")
     fig.tight_layout()
     if out_path:
         fig.savefig(out_path, dpi=130)

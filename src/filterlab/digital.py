@@ -92,8 +92,11 @@ def bilinear_zpk(z: np.ndarray, p: np.ndarray, k: float, fs: float):
     zd = np.concatenate((zd, -np.ones(degree, dtype=complex)))
     # Gain compensation: k·Π(fs2 − z_a)/Π(fs2 − p_a)  (zeros at ∞ contribute
     # no factor; the Nyquist zeros are accounted for by the z = -1 factors).
-    kd = float(np.real(k * (np.prod(fs2 - z) if len(z) else 1.0)
-                       / np.prod(fs2 - p)))
+    # Log-domain ratio: the individual products overflow float64 at very high
+    # order even when the ratio itself is modest.
+    from .core.prototype import _log_ratio
+    ratio = _log_ratio(fs2 - z if len(z) else [], fs2 - p)
+    kd = float(np.real(complex(k) * ratio))
     return zd, pd, kd
 
 
@@ -191,6 +194,28 @@ class DigitalFilter:
         else:
             head += f", cutoff {self.info.get('cutoff_hz'):g} Hz"
         return head
+
+    def time_response(self, kind: str = "step", n: int = 1001):
+        """Unit step (``kind="step"``) or impulse (``"impulse"``) response.
+
+        Returns a :class:`filterlab.core.timedomain.TimeResponse` whose
+        ``t`` axis is in seconds (sample index / fs).  FIR responses are
+        exact convolutions with the tap train; IIR responses run the SOS
+        cascade through ``sosfilt`` (section-chained state, no polynomial
+        expansion, so no overflow at any order).
+        """
+        from .core.timedomain import TimeResponse
+
+        if kind not in ("step", "impulse"):
+            raise ValueError(f"kind must be 'step' or 'impulse', got {kind!r}")
+        x = np.ones(n) if kind == "step" else np.zeros(n)
+        if kind == "impulse":
+            x[0] = 1.0
+        if self.kind == "fir":
+            y = _sig.lfilter(self.taps, np.array([1.0]), x)
+        else:
+            y = _sig.sosfilt(self.sos, x)
+        return TimeResponse(t=np.arange(n) / self.fs, y=np.asarray(y))
 
 
 # ---------------------------------------------------------------------------
