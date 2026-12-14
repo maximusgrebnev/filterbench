@@ -41,8 +41,12 @@ __all__ = [
     "butterworth_g",
     "lc_lowpass",
     "lc_highpass",
+    "ladder_abcd",
     "ladder_transfer",
     "ladder_gt_db",
+    "ladder_s_params",
+    "ladder_image_impedances",
+    "with_coil_q",
     "verify_butterworth",
 ]
 
@@ -69,16 +73,32 @@ class LCElement:
 
     ``kind`` is one of ``"L_series"``, ``"C_shunt"``, ``"C_series"``,
     ``"L_shunt"``; ``value`` is in henries or farads (already denormalized).
+
+    ``r_series`` is an optional series resistance (ohms) modelling coil loss
+    (finite Q).  Only inductors carry it — capacitor ESR is neglected here
+    (usually negligible below RF; documented limitation, not silently wrong).
     """
 
     kind: str
     value: float
+    r_series: float = 0.0
+
+    def __post_init__(self):
+        if self.r_series != 0.0 and not self.kind.startswith("L"):
+            raise ValueError(
+                f"r_series (coil loss) is only defined for inductors, got "
+                f"kind {self.kind!r}")
+        if self.r_series < 0.0:
+            raise ValueError("r_series must be non-negative (passivity)")
 
     def describe(self) -> str:
         unit = "H" if self.kind.startswith("L") else "F"
         sym = self.kind[0]
         pos = "series" if "series" in self.kind else "shunt"
-        return f"{sym} = {_si(self.value, unit)}  ({pos})"
+        base = f"{sym} = {_si(self.value, unit)}  ({pos})"
+        if self.r_series != 0.0:
+            base += f", R_s = {self.r_series:,.6g} ohm"
+        return base
 
 
 @dataclass
@@ -159,23 +179,34 @@ def _element_abcd(el: LCElement, s) -> np.ndarray:
     """ABCD matrix of one element at complex frequency ``s`` (scalar or array).
 
     Series elements contribute a series impedance (top-right); shunt elements
-    a shunt admittance (bottom-left).  Returns shape ``s.shape + (2, 2)``.
+    a shunt admittance (bottom-left).  Inductors may carry a series resistance
+    ``r_series`` (finite-Q coil model: Z = R_s + sL).  Returns shape
+    ``s.shape + (2, 2)``.
     """
     s = np.asarray(s, dtype=complex)
     m = np.zeros(s.shape + (2, 2), dtype=complex)
     m[..., 0, 0] = 1.0
     m[..., 1, 1] = 1.0
     if el.kind == "L_series":
-        m[..., 0, 1] = s * el.value
+        m[..., 0, 1] = el.r_series + s * el.value
     elif el.kind == "C_series":
         m[..., 0, 1] = 1.0 / (s * el.value)
     elif el.kind == "C_shunt":
         m[..., 1, 0] = s * el.value
     elif el.kind == "L_shunt":
-        m[..., 1, 0] = 1.0 / (s * el.value)
+        m[..., 1, 0] = 1.0 / (el.r_series + s * el.value)
     else:
         raise ValueError(f"unknown element kind {el.kind}")
     return m
+
+
+def ladder_abcd(ladder: LCLadder, s) -> np.ndarray:
+    """Total cascade ABCD matrix of the ladder (shape ``s.shape + (2, 2)``)."""
+    s = np.asarray(s, dtype=complex)
+    total = np.broadcast_to(np.eye(2, dtype=complex), s.shape + (2, 2)).copy()
+    for el in ladder.elements:
+        total = total @ _element_abcd(el, s)
+    return total
 
 
 def ladder_transfer(ladder: LCLadder, s) -> np.ndarray:
@@ -185,15 +216,89 @@ def ladder_transfer(ladder: LCLadder, s) -> np.ndarray:
     V_th = V_out·[(A + R_S·C) + (B + R_S·D)/R_L], hence
     H = 1 / [(A + R_S·C) + (B + R_S·D)/R_L].
     """
-    s = np.asarray(s, dtype=complex)
-    total = np.broadcast_to(np.eye(2, dtype=complex), s.shape + (2, 2)).copy()
-    for el in ladder.elements:
-        total = total @ _element_abcd(el, s)
+    total = ladder_abcd(ladder, s)
     a, b = total[..., 0, 0], total[..., 0, 1]
     c, d = total[..., 1, 0], total[..., 1, 1]
     rs, rl = ladder.r_source, ladder.r_load
     denom = (a + rs * c) + (b + rs * d) / rl
     return 1.0 / denom
+
+
+def ladder_s_params(ladder: LCLadder, f_hz) -> tuple[np.ndarray, np.ndarray]:
+    """(S11, S21) complex reflection/transmission at frequencies *f_hz* (Hz).
+
+    Conventions (real terminations, port 2 loaded with R_L):
+
+    * ``S11 = (Z_in − R_S)/(Z_in + R_S)`` — input reflection referenced to
+      the source impedance, Z_in = (A·R_L + B)/(C·R_L + D).
+    * ``S21 = 2·sqrt(R_S/R_L)·H`` — power-wave transmission, so the
+      transducer gain is exactly ``G_T = |S21|²`` (power ratio → dB via
+      10·log10).  For a lossless ladder |S11|² + |S21|² = 1 (unitarity),
+      which the test-suite checks to ~1e-12.
+    """
+    f_hz = np.asarray(f_hz, dtype=float)
+    s = 2j * np.pi * f_hz
+    total = ladder_abcd(ladder, s)
+    a, b = total[..., 0, 0], total[..., 0, 1]
+    c, d = total[..., 1, 0], total[..., 1, 1]
+    rs, rl = ladder.r_source, ladder.r_load
+    z_in = (a * rl + b) / (c * rl + d)
+    s11 = (z_in - rs) / (z_in + rs)
+    h = 1.0 / ((a + rs * c) + (b + rs * d) / rl)
+    s21 = 2.0 * np.sqrt(rs / rl) * h
+    return s11, s21
+
+
+def ladder_image_impedances(ladder: LCLadder, f_hz):
+    """Image impedances (Z01, Z02) from the cascade ABCD, per port.
+
+    For ABCD = [[A, B], [C, D]] (reciprocal):
+
+        Z01 = sqrt(A·B / (C·D)),   Z02 = sqrt(B·D / (A·C))
+
+    Z01 is the input impedance when port 2 is terminated in Z02 (and vice
+    versa) — the defining fixed-point property, checked in the tests.  The
+    principal square root is used; for passive ladders below resonance both
+    come out with positive real part.  Requires C·D ≠ 0 and A·C ≠ 0 (a lone
+    series or shunt element is degenerate — raises).
+    """
+    f_hz = np.asarray(f_hz, dtype=float)
+    s = 2j * np.pi * f_hz
+    total = ladder_abcd(ladder, s)
+    a, b = total[..., 0, 0], total[..., 0, 1]
+    c, d = total[..., 1, 0], total[..., 1, 1]
+    if np.any(c * d == 0) or np.any(a * c == 0):
+        raise ValueError(
+            "image impedances are degenerate for this ladder (needs at "
+            "least one series and one shunt element)")
+    z01 = np.sqrt(a * b / (c * d))
+    z02 = np.sqrt(b * d / (a * c))
+    return z01, z02
+
+
+def with_coil_q(ladder: LCLadder, q: float, at_hz: float | None = None) -> LCLadder:
+    """Return a copy of *ladder* with finite coil Q as series resistance.
+
+    Each inductor gets  R_s = ω_ref·L / Q  with ω_ref = 2π·``at_hz``
+    (default: the ladder cutoff).  This is the classic constant-resistance
+    approximation of frequency-dependent coil loss, evaluated at the band
+    edge where Q matters most.  Q → ∞ reproduces the lossless ladder
+    exactly (verified in the tests); capacitors are untouched (ESR
+    neglected — see :class:`LCElement`).
+    """
+    if q <= 0:
+        raise ValueError("q must be positive")
+    at_hz = ladder.cutoff_hz if at_hz is None else at_hz
+    w_ref = 2.0 * np.pi * at_hz
+    els = []
+    for el in ladder.elements:
+        if el.kind.startswith("L"):
+            els.append(LCElement(el.kind, el.value,
+                                 r_series=w_ref * el.value / q))
+        else:
+            els.append(el)
+    return LCLadder(els, ladder.r_source, ladder.r_load,
+                    ladder.cutoff_hz, ladder.order, ladder.response)
 
 
 def ladder_gt_db(ladder: LCLadder, f_hz) -> np.ndarray:
