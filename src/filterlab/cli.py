@@ -71,6 +71,13 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--r0", type=float, default=50.0,
                    help="source/load impedance in ohms for the LC ladder (default 50)")
+    d.add_argument("--lc-q", type=float, default=None,
+                    help="finite coil Q for the LC ladder analysis (series "
+                         "R_s = 2*pi*fc*L/Q per inductor)")
+    d.add_argument("--lc-eseries", default=None,
+                    choices=["E6", "E12", "E24", "E48", "E96"],
+                    help="round LC ladder elements to an IEC 60063 series "
+                         "and report the re-verified degradation")
 
     fi = sub.add_parser("fir", help="design a windowed-sinc FIR filter")
     fi.add_argument("--taps", type=int, required=True, help="number of taps (odd for HP/BS)")
@@ -165,9 +172,11 @@ def _print_components(proto, spec: FilterSpec, cap: float) -> None:
             print(f"    stage {i}: (skipped: {e})")
 
 
-def _print_lc(spec: FilterSpec, r0: float) -> None:
+def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
+              eseries: str | None = None) -> None:
     """Print a passive LC ladder (Butterworth LP/HP), self-verified."""
-    from .lc import lc_highpass, lc_lowpass, verify_butterworth
+    from .lc import (ladder_gt_db, ladder_s_params, lc_highpass, lc_lowpass,
+                     verify_butterworth, with_coil_q)
 
     if spec.approx is not Approximation.BUTTERWORTH:
         print("  LC ladder: only Butterworth g-values are implemented and "
@@ -192,6 +201,27 @@ def _print_lc(spec: FilterSpec, r0: float) -> None:
     err = verify_butterworth(lad, f)
     print(f"  verified: ABCD re-analysis matches Butterworth G_T to "
           f"{err:.1e} dB (G_T(fc) = -3.01 dB)")
+
+    if q is not None:
+        lossy = with_coil_q(lad, q)
+        print(f"  finite-Q analysis (coil Q = {q:g} at fc, "
+              f"R_s = 2*pi*fc*L/Q):")
+        for el in lossy.elements:
+            if el.kind.startswith("L") and el.r_series != 0.0:
+                print(f"    {el.kind}: R_s = {el.r_series:,.6g} ohm")
+        gt_fc = ladder_gt_db(lossy, np.array([spec.cutoff_hz]))[0]
+        print(f"    G_T(fc) = {gt_fc:.3f} dB  (ideal -3.010 dB → "
+              f"insertion loss {-3.0102999566398140 - gt_fc:.3f} dB)")
+        s11, s21 = ladder_s_params(lossy, f)
+        pmax = float(np.max(np.abs(s11) ** 2 + np.abs(s21) ** 2))
+        print(f"    passivity check: max(|S11|^2 + |S21|^2) = {pmax:.6f} "
+              f"({'ok' if pmax <= 1.0 + 1e-9 else 'VIOLATED'})")
+
+    if eseries is not None:
+        from .eseries import round_ladder
+        rounded, report = round_ladder(lad, eseries)
+        print()
+        print(report.describe())
 
 
 def cmd_design(args: argparse.Namespace) -> int:
@@ -256,7 +286,7 @@ def cmd_design(args: argparse.Namespace) -> int:
         _print_components(proto, spec, args.cap)
 
     if args.lc:
-        _print_lc(spec, args.r0)
+        _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries)
 
     if args.csv:
         resp.to_csv(args.csv)
