@@ -147,6 +147,18 @@ def _build_parser() -> argparse.ArgumentParser:
     mt.add_argument("--highpass", action="store_true",
                     help="high-pass form (series C, shunt L) instead of low-pass")
 
+    ap = sub.add_parser("allpass",
+                        help="all-pass section / group delay (delay-equalizer block)")
+    ap.add_argument("--f0", type=float, required=True,
+                    help="resonance / design frequency (Hz)")
+    ap.add_argument("--order", type=int, default=2, choices=[1, 2],
+                    help="section order (default 2)")
+    ap.add_argument("--q", type=float, default=None,
+                    help="pole Q for a 2nd-order section")
+    ap.add_argument("--delay", type=float, default=None,
+                    help="target group delay (s) at f0 for a 2nd-order section "
+                         "(sets Q = delay·w0/4; alternative to --q)")
+
     sub.add_parser("gui", help="launch the desktop GUI")
     return p
 
@@ -697,6 +709,53 @@ def cmd_match(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_allpass(args: argparse.Namespace) -> int:
+    from .allpass import (allpass_1st, allpass_2nd, allpass_2nd_for_delay,
+                          verify_allpass)
+
+    f0 = args.f0
+    if f0 <= 0:
+        print("error: --f0 must be positive", file=sys.stderr)
+        return 2
+    w0 = 2.0 * np.pi * f0
+
+    try:
+        if args.order == 1:
+            if args.q is not None or args.delay is not None:
+                print("error: --q/--delay apply to a 2nd-order section only",
+                      file=sys.stderr)
+                return 2
+            sec = allpass_1st(w0)
+        else:
+            if (args.q is None) == (args.delay is None):
+                print("error: a 2nd-order section needs exactly one of "
+                      "--q or --delay", file=sys.stderr)
+                return 2
+            sec = (allpass_2nd_for_delay(w0, args.delay)
+                   if args.delay is not None else allpass_2nd(w0, args.q))
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    print(sec.describe())
+    print(f"  poles (rad/s): {np.array2string(sec.poles, precision=6)}")
+    print(f"  zeros (rad/s): {np.array2string(sec.zeros, precision=6)}")
+    w = np.logspace(np.log10(w0) - 3, np.log10(w0) + 3, 20001)
+    dev = verify_allpass(sec, w)
+    tau0 = sec.group_delay(np.array([w0]))[0]
+    print(f"  verified: |H(jw)| = 1 to {dev:.1e} over 6 decades; "
+          f"group delay tau(f0) = {tau0:.6e} s")
+    if args.order == 1:
+        print(f"  tau(0) = {sec.group_delay(np.array([0.0]))[0]:.6e} s "
+              f"(= 2/w0);  tau(w) = 2·w0/(w^2 + w0^2)")
+    else:
+        print(f"  tau(w0) = 4·Q/w0 = {4 * sec.q / w0:.6e} s "
+              "(design rule: Q = delay·w0/4)")
+    print("  note: |H| = 1 everywhere — cascading with a filter shapes its "
+          "group delay without touching magnitude (delay equalization).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.cmd == "design":
@@ -707,6 +766,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_iir(args)
     if args.cmd == "match":
         return cmd_match(args)
+    if args.cmd == "allpass":
+        return cmd_allpass(args)
     if args.cmd == "gui":
         from .ui import run
         return run()
