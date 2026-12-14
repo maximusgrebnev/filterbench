@@ -114,7 +114,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | 1st-order RC / HP | ✅ |
 | Band-stop (SK LP + HP summed) | ✅ honest "notch = summed LP+HP" framing |
 | Cheb2/elliptic stage synthesis (notch stages) | 🟡 honest roadmap note printed; poles/zeros listed — Tier 2 |
-| Twin-T notch | ✅ passive balanced twin-T (6b57edd — R1=R2=R, R3=R/2, C1=C2=C, C3=2C; 3rd-order raw → 2nd-order via pole-zero cancellation at s=−ω₀, Q=¼ fixed; derived by 3-node KCL + Cramer, verified 2 independent ways ~1e-15; bootstrapped Q-enhancement Q=(1+R5/R4)/4 documented) |
+| Twin-T notch | ✅ passive balanced twin-T (6b57edd — R1=R2=R, R3=R/2, C1=C2=C, C3=2C; 3rd-order raw → 2nd-order via pole-zero cancellation at s=−ω₀, Q=¼ fixed; derived by 3-node KCL + Cramer, verified 2 independent ways ~1e-15).  Bootstrapped Q-enhancement: the MT-225 ratio Q=(1+R5/R4)/4 is **cited but unverified** — first-principles nodal derivations (buffered and unbuffered) do not reproduce it; left open pending the exact circuit connectivity, not stubbed |
 | Leapfrog (with Tx zeros) | ⬜ missing (Tier 2/3) |
 | GIC stages / ladders / bridged | ⬜ missing (Tier 3) |
 | Akerberg-Mossberg / Thomas biquad / Miller integrator | ⬜ missing (Tier 2 — published equations) |

@@ -465,10 +465,15 @@ class TwinTNotch:
 
     The fixed, low Q = 1/4 is intrinsic to the *passive* twin-T (a wide,
     shallow notch).  The classic Q-enhancement is positive feedback: drive
-    the shunt-element reference from a divider off Vout instead of ground,
-    giving Q = (1 + R5/R4)/4  (Zumbahlen, ADI MT-225).  That active variant
-    is not synthesized here; for an arbitrary-Q notch see :func:`bandstop_pair`
-    (active, Q-controllable).
+    the shunt-element reference from a divider off Vout instead of ground
+    (Q = (1 + R5/R4)/4 per Zumbahlen, ADI MT-225).  **That formula is cited
+    but NOT verified in FilterLab**: a first-principles nodal derivation of
+    the buffered-bootstrapped variant gives H(s) = (s²+w0²)/(s²+(4−2k)w0·s+w0²)
+    with Q = 1/(4−2k) ≤ 1/2 for feedback fraction k ∈ [0,1), and the
+    unbuffered-divider nodal system moves the zeros off the jω axis — neither
+    reproduces the MT-225 ratio, so the classic circuit's exact connectivity
+    is needed before any formula is synthesized here.  Left open, not stubbed.
+    For an arbitrary-Q notch see :func:`bandstop_pair` (active, Q-controllable).
 
     Contrast with the lossless-LC theorem (:mod:`filterlab.lc_elliptic`): a
     passive *RC* network is lossy, so it *can* place a transmission zero at a
