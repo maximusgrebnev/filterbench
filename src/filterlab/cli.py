@@ -130,6 +130,23 @@ def _build_parser() -> argparse.ArgumentParser:
     ii.add_argument("--time", type=Path, default=None,
                     help="write a step/impulse response figure")
 
+    mt = sub.add_parser("match", help="lumped L / Pi / T impedance matching")
+    mt.add_argument("--rs", type=float, required=True,
+                    help="source resistance (ohm)")
+    mt.add_argument("--rl", type=float, required=True,
+                    help="load resistance (ohm)")
+    mt.add_argument("--f0", type=float, required=True,
+                    help="design / match frequency (Hz)")
+    mt.add_argument("--topology", default="l", choices=["l", "pi", "t"],
+                    help="matching network: l (2-element), pi / t (3-element)")
+    mt.add_argument("--q", type=float, default=None,
+                    help="design Q for pi/t (sets the virtual resistance; "
+                         "must exceed the inherent L-match Q_min)")
+    mt.add_argument("--rv", type=float, default=None,
+                    help="virtual resistance (ohm) for pi/t, instead of --q")
+    mt.add_argument("--highpass", action="store_true",
+                    help="high-pass form (series C, shunt L) instead of low-pass")
+
     sub.add_parser("gui", help="launch the desktop GUI")
     return p
 
@@ -640,6 +657,46 @@ def cmd_iir(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_match(args: argparse.Namespace) -> int:
+    from .matching import l_match, match_q_min, pi_match, t_match
+
+    rs, rl, f0 = args.rs, args.rl, args.f0
+    if rs <= 0 or rl <= 0 or f0 <= 0:
+        print("error: --rs, --rl and --f0 must be positive", file=sys.stderr)
+        return 2
+    w0 = 2.0 * np.pi * f0
+    lowpass = not args.highpass
+    topo = args.topology
+
+    try:
+        if topo == "l":
+            m = l_match(rs, rl, w0, lowpass=lowpass)
+        elif topo == "pi":
+            m = pi_match(rs, rl, w0, rv=args.rv, q=args.q, lowpass=lowpass)
+        else:
+            m = t_match(rs, rl, w0, rv=args.rv, q=args.q, lowpass=lowpass)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    print(m.describe())
+    z = m.z_in(w0)
+    resid = abs(z - rs)
+    qmin = match_q_min(rs, rl)
+    ratio = max(rs, rl) / min(rs, rl)
+    print(f"  verified: Z_in(f0) = {z.real:.6f} {z.imag:+.1e}j ohm  "
+          f"(target R_S = {rs:g} ohm),  |Z_in - R_S| = {resid:.2e}")
+    print(f"  inherent L-match Q_min = sqrt(R_hi/R_lo - 1) = {qmin:.4f} "
+          f"(R_hi:R_lo = {ratio:g}:1)")
+    if topo == "l":
+        print("  note: the 2-element L-match has no free Q; use --topology pi "
+              "or t with --q/--rv to trade bandwidth for harmonic rejection.")
+    else:
+        print("  note: lossless + reciprocal, so the load port simultaneously "
+              "sees R_L looking back (both ports matched).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.cmd == "design":
@@ -648,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fir(args)
     if args.cmd == "iir":
         return cmd_iir(args)
+    if args.cmd == "match":
+        return cmd_match(args)
     if args.cmd == "gui":
         from .ui import run
         return run()
