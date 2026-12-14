@@ -108,6 +108,25 @@ HELP = {
         "requirements and Chebyshev II order from the notch placement, which "
         "the spec model does not cover."
     ),
+    "asym": (
+        "Asymmetrical bandpass (LP·HP cascade)\n\n"
+        "Builds the bandpass by cascading two independent legs: a low-pass "
+        "leg at f2 (Order = LP-leg order; owns the high-frequency stopband) "
+        "and a high-pass leg at f1 (HP-leg order; owns the low-frequency "
+        "stopband).  Realized order = LP + HP.  Butterworth / Chebyshev I "
+        "legs only.\n\n"
+        "Passband caveat: each leg contributes its own ripple, so the "
+        "composite worst case reaches 2·Rp — set Rp/2 per leg to hold Rp.  "
+        "This is the wideband construction: for narrow, symmetric bands use "
+        "the plain bandpass response (band transform) instead.  (Filter "
+        "Solutions' 'frequency asymmetrical bandpass'.)"
+    ),
+    "order_hi": (
+        "HP-leg order\n\n"
+        "Order of the high-pass leg of an asymmetrical bandpass (cutoff f1, "
+        "owns the low-frequency stopband).  Realized total order = LP-leg "
+        "order + this."
+    ),
     "cutoff": (
         "Cutoff / lower edge f1 (Hz)\n\n"
         "Butterworth & Bessel: the -3 dB corner. Chebyshev I: end of the "
@@ -432,6 +451,8 @@ class FilterLabWindow(QMainWindow):
         for ft in FilterType:
             self.cb_type.addItem(ft.value, ft)
         self._row(form, "Response", self.cb_type, "type")
+        # Asym-BP row visibility depends on the response type.
+        self.cb_type.currentIndexChanged.connect(self._apply_domain_visibility)
 
         self.sp_order = QSpinBox()
         self.sp_order.setRange(1, 64)
@@ -448,6 +469,18 @@ class FilterLabWindow(QMainWindow):
         order_lay.addWidget(self.sp_order, 1)
         order_lay.addWidget(self.ck_auto_order)
         self._row(form, "Order", order_wrap, "order")
+
+        self.ck_asym = QCheckBox("LP·HP cascade")
+        self.ck_asym.setToolTip(
+            "Frequency-asymmetrical bandpass: cascade an LP leg (at f2) "
+            "with an HP leg (at f1)")
+        self.ck_asym.toggled.connect(self._on_asym_toggled)
+        self._row(form, "Asym BP", self.ck_asym, "asym")
+
+        self.sp_order_hi = QSpinBox()
+        self.sp_order_hi.setRange(1, 64)
+        self.sp_order_hi.setValue(4)
+        self._row(form, "HP-leg order", self.sp_order_hi, "order_hi")
 
         self.sp_cutoff = QDoubleSpinBox()
         self.sp_cutoff.setRange(1, 1e7)
@@ -568,6 +601,16 @@ class FilterLabWindow(QMainWindow):
     def _on_domain_changed(self):
         self._apply_domain_visibility()
 
+    def _on_asym_toggled(self, checked: bool):
+        """Asym BP needs explicit leg orders — no joint auto-order search
+        yet, so checking it disables the auto-order checkbox."""
+        if checked:
+            self.ck_auto_order.setChecked(False)
+            self.ck_auto_order.setEnabled(False)
+        else:
+            self.ck_auto_order.setEnabled(True)
+        self._apply_domain_visibility()
+
     def _apply_domain_visibility(self):
         domain = self.cb_domain.currentData()
         rows = {"analog": self._ROWS_ANALOG,
@@ -581,6 +624,15 @@ class FilterLabWindow(QMainWindow):
         if "window" in rows:
             self.rows["beta"].setVisible(
                 self.cb_window.currentData() == "kaiser")
+        # Asym BP: analog/iir domains with a bandpass response; the HP-leg
+        # order row only while the cascade is checked.  (The blanket loop
+        # above hides these keys — they are not in the per-domain sets —
+        # and this controls them individually.)
+        is_bp = self.cb_type.currentData() == FilterType.BANDPASS
+        asym_ok = is_bp and domain in ("analog", "iir")
+        self.rows["asym"].setVisible(asym_ok)
+        self.rows["order_hi"].setVisible(
+            asym_ok and self.ck_asym.isChecked())
         self.sp_cutoff.setSuffix(" Hz (digital)" if domain != "analog" else " Hz")
 
     def _render_all(self, proto, resp, cutoff_hz, digital=False):
@@ -606,6 +658,10 @@ class FilterLabWindow(QMainWindow):
         # coerce explicitly so downstream `is` comparisons are safe.
         ftype = FilterType(self.cb_type.currentData())
         is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+        # Asym BP is a bandpass-only cascade construction (gated again here
+        # so a stale checkbox can never leak into a non-band spec).
+        asym = bool(is_band and ftype is FilterType.BANDPASS
+                    and self.ck_asym.isChecked())
 
         try:
             if domain == "fir":
@@ -641,6 +697,8 @@ class FilterLabWindow(QMainWindow):
                     rp_db=self.sp_rp.value(),
                     rs_db=self.sp_rs.value(),
                     fstop_hz=self.sp_fstop.value(),
+                    asymmetric=asym,
+                    order_hi=(self.sp_order_hi.value() if asym else None),
                 )
                 dig = design_iir(spec, self.sp_fs.value())
             else:
@@ -653,6 +711,8 @@ class FilterLabWindow(QMainWindow):
                     rp_db=self.sp_rp.value(),
                     rs_db=self.sp_rs.value(),
                     fstop_hz=self.sp_fstop.value(),
+                    asymmetric=asym,
+                    order_hi=(self.sp_order_hi.value() if asym else None),
                 )
                 proto = design_prototype(spec)
                 resp = analyze(proto)

@@ -170,3 +170,75 @@ def test_bessel_auto_order_shows_error(win):
     win.on_design()
     assert "red" in win.lbl_info.text()          # graceful error, no crash
     assert "Bessel" in win.lbl_info.text()
+
+# -- asymmetrical bandpass (LP·HP cascade) controls ------------------------
+
+def _set_bandpass(win):
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.BANDPASS))
+
+
+def test_asym_rows_visibility(win):
+    _set_domain(win, "analog")
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    assert win.rows["asym"].isHidden()          # lowpass: no asym row
+    _set_bandpass(win)
+    assert not win.rows["asym"].isHidden()
+    assert win.rows["order_hi"].isHidden()      # cascade not checked yet
+    win.ck_asym.setChecked(True)
+    assert not win.rows["order_hi"].isHidden()
+    assert not win.ck_auto_order.isEnabled()    # auto order needs explicit legs
+    _set_domain(win, "fir")
+    assert win.rows["asym"].isHidden()          # FIR has no approximation
+    _set_domain(win, "iir")
+    assert not win.rows["asym"].isHidden()
+
+
+def test_analog_asym_design(win):
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(
+        win.cb_approx.findData(Approximation.CHEBYSHEV1))
+    _set_bandpass(win)
+    win.ck_asym.setChecked(True)
+    win.sp_order.setValue(3)
+    win.sp_order_hi.setValue(5)
+    win.sp_cutoff.setValue(1000)
+    win.sp_cutoff2.setValue(10000)
+    win.sp_rp.setValue(0.25)                    # Rp/2 per leg: composite Rp
+    win.on_design()
+    info = win.lbl_info.text()
+    assert "asym-bandpass N=3+5" in info
+    assert "realized order: 8" in info
+
+
+def test_iir_asym_design(win):
+    _set_domain(win, "iir")
+    _set_bandpass(win)
+    win.ck_asym.setChecked(True)
+    win.sp_order.setValue(3)
+    win.sp_order_hi.setValue(5)
+    win.sp_cutoff.setValue(1000)
+    win.sp_cutoff2.setValue(10000)
+    win.sp_fs.setValue(100000)
+    win.on_design()
+    assert "stable: True" in win.lbl_info.text()
+
+
+def test_asym_unsupported_family_fails_loudly(win):
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
+    _set_bandpass(win)
+    win.ck_asym.setChecked(True)
+    win.on_design()
+    assert "red" in win.lbl_info.text()          # graceful error, no crash
+    assert "Butterworth / Chebyshev-I" in win.lbl_info.text()
+
+
+def test_asym_stale_checkbox_cannot_leak(win):
+    """A checked cascade with a non-bandpass response designs the plain
+    response (the spec-level gate), never an error."""
+    _set_domain(win, "analog")
+    win.ck_asym.setChecked(True)
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.on_design()
+    assert "asym" not in win.lbl_info.text()
+    assert "realized order" in win.lbl_info.text()
