@@ -148,7 +148,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Delay equalizers (ch. 6) | ⬜ missing (Tier 2 — all-pass synthesis) |
 | Arithmetic frequency symmetry (ch. 7) | ⬜ missing (Tier 3) |
 | Parts libraries (ch. 9) | ⬜ missing (Tier 2-lite: E-series tables cover 90% of the need) |
-| Zmatch impedance matching (ch. 10) | ⬜ missing (Tier 2.5 — lumped single/double/triple element is classical) |
+| Zmatch impedance matching (ch. 10) | ✅ lumped L / Pi / T (28f63fb — virtual-resistance method, orientation theorem, Z_in=R_S verified <1e-13, reciprocity, single-element impossibility proven; CLI `match`).  Distributed/stub/multi-point/broadband ⬜ (ch. 13 territory) |
 | Distributed filters (ch. 13) | ⛔ out of scope (needs substrate stackups + EM solver coupling; not the verification use case) |
 | FilterQuick wizard (ch. 2) | 🟡 GUI form + help popups serve the same role; wizard UX later |
 
@@ -201,7 +201,9 @@ defining property always (edge exactness, stability, symmetry, limits).
 15. **Delay equalizers** (all-pass).
 16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
     element splitting; complex terminations.
-17. **Zmatch** lumped impedance matching (single/double/triple element).
+17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
+     (28f63fb — virtual-resistance method; single-element proven impossible for
+     distinct real resistances); distributed/stub/multi-point/broadband ⬜.
 18. Smith chart + polar display.
 
 ### Tier 3 — digital depth & extras
@@ -351,7 +353,20 @@ keeps the Q-controllable active Sallen-Key pair (the twin-T's Q is fixed at
 (active, Q-enhanced) twin-T and the Akerberg-Mossberg / Thomas biquads remain
 as #14 follow-ups.
 
+### 2026-12-14 — Lumped impedance matching: L / Pi / T (roadmap #17, Zmatch)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #17 Zmatch (lumped) | 28f63fb | `matching.py` — `l_match` / `pi_match` / `t_match` synthesize lossless reactive matching networks that make Z_in (from the source, terminated by R_L) exactly R_S at ω₀.  Built from L-sections meeting at a **virtual resistance R_v**; the one orientation rule — *shunt across the larger resistance, series on the smaller side* (section Q = √(R_hi/R_lo−1)) — fixes every variant.  **Pi**: shunts at the ports + shared series arm, sections step DOWN to R_v ⇒ R_v < min(R_S,R_L).  **T**: series arms at the ports + shunt at the center, sections step UP to R_v ⇒ R_v > max(R_S,R_L) (center shunt = parallel sum of the two section shunts).  Low/high-pass only swap element type (L↔C).  Pi/T take the design point as R_v **or** design Q (Q→R_v inversion: Pi R_hi/(1+Q²), T R_lo·(1+Q²)).  `match_q_min` = inherent L-match Q.  CLI `filterlab match --rs --rl --f0 [--topology l\|pi\|t] [--q\|--rv] [--highpass]`, self-verifying. | Every synthesis verified by reconstructing Z_in(ω₀) from component values: \|Z_in−R_S\| < **1e-13** across L/Pi/T × low/high-pass × both directions; **reciprocity** (load port sees R_L) confirmed; Q/R_v relationships exact; rv-path ≡ q-path.  **Single-element impossibility proven** (series: Z_in=R_L+jX needs X=0 ∧ R_L=R_S; shunt: Im≠0 unless X=0) + brute-force sweep (closest approach bounded far from zero; series floor \|R_L−R_S\| exact).  The T's R_v > max orientation was caught by the rule after a first attempt (R_v < min) produced NaN — the orientation theorem is the safety net.  75 new tests; suite **853 passed, 14 skipped, 0 warnings**. |
+
+Honesty note: **Q is the section/design Q that sets R_v**, not asserted as a
+half-power bandwidth Q — a matching network's match-maintenance bandwidth
+depends on the chosen return-loss/VSWR threshold, so no single universal number
+is claimed.  Distributed matching (stubs, multi-point, broadband) is ch. 13
+territory and stays ⬜.  Zmatch is library + CLI (the GUI's Analog domain does
+no component synthesis, matching the LC/twin-T precedent).
+
 **Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
 bootstrapped twin-T, delay equalizers / all-pass (#15), resonant-arm
 elliptic/Cheb2 synthesis (the remaining half of #9), ladder synthesis variants
-(Norton/π/T/Kuroda), Zmatch, Smith chart, asymmetrical bandpass / multi-band.
+(Norton/π/T/Kuroda), Smith chart (#18), asymmetrical bandpass / multi-band.
