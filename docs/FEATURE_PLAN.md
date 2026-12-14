@@ -248,8 +248,10 @@ defining property always (edge exactness, stability, symmetry, limits).
      N·sin(π/2N) + mirror theorem pinned); ST Butterworth BP/BS ✅ (c7cb9ac —
      band transform of the ST LP prototype = the manual's diplexer
      construction; resonators at f0, order-aware verify, band-level mirror
-     pinned); ST other families + complex terminations ⬜; element
-     splitting ✅ (089b10f).
+     pinned); ST open current source ✅ (895220d — R_S=∞ mode = J-dual of the
+     load side, Z_t = r0·H verified grid-free, all three manual modes done);
+     ST other families + complex terminations + current-driven bands ⬜;
+     element splitting ✅ (089b10f).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
      (28f63fb — virtual-resistance method; single-element proven impossible for
      distinct real resistances); distributed/stub/multi-point/broadband ⬜.
@@ -743,3 +745,37 @@ shared-port topology (roadmap #12), not new synthesis.
 **Next:** Tier 2: multi-band/diplexer assembly (#12 — the ST leg engines are
 done), asym-BP second half, active-stage SPICE export, ST complex
 terminations (rest of #16).
+
+### 2026-12-15 — Singly-terminated open current source mode (roadmap #16)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #16 ST open current source | 895220d | `singly_terminated.py`: `side="current"` — the manual's third singly-terminated mode ("shorted voltage sources, **open current sources**, and open loads"): R_S = ∞ (ideal current source), R_L = r0, LP/HP.  **No new synthesis math — the J-dual of the load side.**  Dualizing every element kind in place (same g-values, same order) conjugates the chain ABCD by J = [[0,1],[1,0]] (in normalized units every series Z and shunt Y is g·s, and J·[[1,Z],[0,1]]·J = [[1,0],[Z,1]]), so M_current = J·M_load·J swaps A↔D, B↔C: the transimpedance requirement C + D = B_N(s) reads off the **same Cauer continued fraction** as the load side's voltage requirement A + B = B_N.  The g-table is shared (`st_lowpass_g(n,"current") == st_lowpass_g(n,"load")`, endpoint identities included); the ladder starts **shunt** — the ideal current source absorbs input *series* elements (they carry the full source current, unobservable in Z_t), the exact mirror of the shorted voltage source absorbing input shunts.  Metric: transimpedance Z_t = V_out/I_src = 1/(C + D/r0) — the only defined quantity for a drive with no EMF; `transfer()` refuses side="current" and `transfer_zt()` refuses the voltage-driven sides (no silently meaningless numbers).  `verify` branches on the side: the current target is the same Butterworth response offset by 20·log10(r0) dB-ohm, order-aware tolerance unchanged.  Band ladders **refuse** side="current" honestly (the band engine's \|H\| metric is undefined for current drive; a transimpedance band verify Z_t = r0/B_N(Ω) must be derived and pinned first).  CLI: `--st current` (LP/HP), G_T-refusal message names the Z_t metric, band+current refused exit 2, verified line prints \|Z_t(fc)\| = 20·log10(r0) − 3.010 dB-ohm. | **Anchors, all pinned (48 new tests)**: the cross-identity **Z_t(current) == r0·H(load-side)** — mode 2 tied pointwise to the *shipped, independently verified* voltage-driven engine (worst 2.9e-15 relative, n≤8 both responses, random complex s; this one line makes the J-duality claim empirical *and* regression-proof against the load side); grid-free Z_t(s) = r0/B_N(s/wc) / r0·(s/wc)^N/B_N(s/wc) (worst 2.3e-15); hand-derived N≤3 element values both responses (n=1: C = 1/(r0·wc) / L = r0/wc; n=3 load-side g [3/2, 4/3, 1/2] dualized → [C 3/2, L 4/3, C 1/2]); Z_t(0) = r0 (LP) / 0 (HP), Z_t(∞) = 0 / r0, \|Z_t(wc)\|² = r0²/2 exactly; dB fidelity digit-for-digit the LP law (4.8e-12 @ N=16, 2.6e-10 @ N=24, 3.1e-8 @ N=30 dB-ohm); shunt-first structural gate; +1% tamper caught by the Z_t re-analysis; CLI pins (C1 = 4.77465 µF / L2 = 10.6103 mH / C3 = 1.59155 µF at r0=50; 34.491 dB-ohm at r0=75). |
+
+Design notes worth keeping: (a) the mode was found by re-reading the manual's
+ST section after the band work — all three modes ("shorted voltage sources,
+open current sources, and open loads") were promised, two were shipped, and
+the missing one turned out to need **zero new math** because Commercial Filter CAD'
+own construction is a duality (the diplexer legs share one g-table for the
+same reason); (b) the derivation that made it obvious: for an ideal current
+source I_in = I_src and I_out = V_out/r0, so ABCD gives I_src =
+V_out·(C + D/r0) — Z_t is the *second row* of the cascade read against the
+load, where H is the *first row* read against the source; J-conjugation is
+exactly the swap that turns one into the other; (c) **two checker bugs, zero
+math bugs** — the exploration script evaluated at `2j·W2PI·f` (double omega:
+the dB check "failed" by exactly 20·log10(2) = 6.02 dB asymptotically while
+the grid-free identity passed to 4e-13, and the mismatch *shape* — constant
+offset, identical slope — is what identified it as an evaluation-point bug,
+not a synthesis bug), and the anchor test's `2j·wc` probe put |Z_t(wc)|² at
+r0²/5 (the sn = 2j value) instead of r0²/2.  The discipline keeps paying:
+when an identity check and a grid check disagree, suspect the grid — and
+build identity probes from dimensionless sn·wc, never a hand-rolled
+2j·π·f. (d) the current-side g-table being *identical*
+to the load side (not reversed like the source side) is a testable
+statement and is pinned for n = 1..10 — a future "optimization" that
+regenerates g-values per side would break it loudly.
+
+**Next:** Tier 2: multi-band/diplexer assembly (#12 — the ST leg engines are
+done for all three modes), asym-BP second half, active-stage SPICE export,
+current-driven band ladders (Z_t = r0/B_N(Ω) verify), ST other families +
+complex terminations (rest of #16).
