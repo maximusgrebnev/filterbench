@@ -326,9 +326,10 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
 
 
 def _refuse_stopband_lc(spec: FilterSpec) -> None:
-    """Print the theorem-backed refusal for a transmission-zero LC ladder
-    (elliptic / Chebyshev-II): no pure L/C chain can realize finite stopband
-    zeros — they need resonant (tank) arms.  See :mod:`filterlab.lc_elliptic`."""
+    """Print the honest refusal for a *band* elliptic / Chebyshev-II LC
+    request: the band forms need the LP→BP transformation of the verified
+    odd-n π/T ladder (roadmap), and even orders are structurally impossible
+    at any response.  See :mod:`filterlab.lc_elliptic`."""
     from .lc_elliptic import elliptic_lc_refusal
     if spec.approx is Approximation.CHEBYSHEV2:
         fam = "Chebyshev II"
@@ -336,7 +337,45 @@ def _refuse_stopband_lc(spec: FilterSpec) -> None:
         fam = "Elliptic"
     else:
         fam = spec.approx.value
-    print(elliptic_lc_refusal(spec.order, spec.ftype.value, approx=fam))
+    print(elliptic_lc_refusal(spec.order, spec.ftype.value, approx=fam,
+                              rp_db=spec.rp_db, rs_db=spec.rs_db))
+
+
+def _stopband_lc(spec: FilterSpec, r0: float):
+    """Synthesize and print the odd-n order-3 stopband-zero LC ladder
+    (elliptic / Chebyshev-II — the Commercial Filter CAD "Classic LC Tank" form),
+    self-verified by ABCD re-analysis; or print the honest refusal.
+
+    Returns ``(ladder, freqs)`` on success so the caller can fall through to
+    the finite-Q / E-series / MC / export block, ``None`` on refusal.
+    """
+    from .lc_elliptic import (StopbandLCError, stopband_lc_ladder,
+                              stopband_target, verify_stopband_lc)
+    approx = ("Chebyshev II" if spec.approx is Approximation.CHEBYSHEV2
+              else "Elliptic")
+    f = np.logspace(np.log10(spec.cutoff_hz / 100),
+                    np.log10(spec.cutoff_hz * 100), 2000)
+    try:
+        lad = stopband_lc_ladder(spec.order, approx, spec.ftype.value, r0,
+                                 spec.cutoff_hz, spec.rp_db, spec.rs_db)
+    except StopbandLCError as exc:
+        print(f"  LC ladder: {exc}")
+        return None
+    print(lad.describe(approx=approx))
+    tgt = stopband_target(spec.order, approx, spec.rp_db, spec.rs_db)
+    wc = 2.0 * math.pi * spec.cutoff_hz
+    err, dc = verify_stopband_lc(lad, f, tgt, wc, spec.ftype.value)
+    print(f"  verified: ABCD re-analysis matches the {approx} stopband "
+          f"target |gain·N_R/D_T|² to {err:.1e} (S21(0) = {dc:.12g})")
+    if spec.ftype is FilterType.LOWPASS:
+        fz = tgt.wz * spec.cutoff_hz          # zero at ω = w_z·ω_c
+    else:
+        fz = spec.cutoff_hz / tgt.wz          # HP: ω = ω_c / w_z
+    zs = ", ".join(f"{x:.6g}" for x in fz)
+    print(f"  note: tuned tank arms resonate at the transmission zeros "
+          f"({zs} Hz) — \"Classic LC Tank\" topology (π gate); the T dual "
+          "is available from the library API (topology='t').")
+    return lad, f
 
 
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
@@ -457,16 +496,19 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                   "formulas.  Use Butterworth / Chebyshev-I for LC "
                   "ladders, or --components for cascaded active stages "
                   "(both families are all-pole and stage-synthesizable).")
+            return
+        if spec.approx in (Approximation.CHEBYSHEV2,
+                           Approximation.ELLIPTIC):
+            result = _stopband_lc(spec, r0)
+            if result is None:
+                return
+            lad, f = result
         else:
-            if spec.approx in (Approximation.CHEBYSHEV2,
-                               Approximation.ELLIPTIC):
-                _refuse_stopband_lc(spec)
-            else:
-                print("  LC ladder: Bessel g-value synthesis is unimplemented "
-                      "(all-pole, hence chain-realizable in principle — "
-                      "roadmap); not stubbed with unverified formulas.  Use "
-                      "Butterworth / Chebyshev-I, or design digitally.")
-        return
+            print("  LC ladder: Bessel g-value synthesis is unimplemented "
+                  "(all-pole, hence chain-realizable in principle — "
+                  "roadmap); not stubbed with unverified formulas.  Use "
+                  "Butterworth / Chebyshev-I, or design digitally.")
+            return
 
     if q is not None:
         _print_finite_q(lad, spec, q, f)
