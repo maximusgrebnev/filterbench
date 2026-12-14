@@ -62,10 +62,10 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Custom filters (user S-transform / mag-freq / G-values) | ⬜ missing (designer-facing; Tier 3+) |
 | Raised cosine / root-raised cosine | ⬜ missing (Tier 3 — closed-form, cheap) |
 | Matched / delay FIR | ⬜ missing (Tier 3) |
-| Asymmetrical bandpass (direct characteristic eq.) | 🟡 LP·HP cascade ✅ (ef1f61f + 97bfcf6 — `--asym`: order = LP leg, `--order-hi` = HP leg, Butterworth/Cheb-I legs, digital + GUI with context help; auto-order and `--lc`/`--components` honestly refuse).  Direct characteristic-equation synthesis + stage-bank / cheb2 / elliptic legs = remaining half |
+| Asymmetrical bandpass (direct characteristic eq.) | 🟡 LP·HP cascade ✅ (ef1f61f + 97bfcf6 — `--asym`: order = LP leg, `--order-hi` = HP leg, Butterworth/Cheb-I legs, digital + GUI with context help; auto-order and `--lc` honestly refuse).  `--components` ✅ since 94d7513 (the cascade engine's CR/SK-HP/MFB-BP assignment consumes the mixed origin-zero budget exactly).  Direct characteristic-equation synthesis + cheb2 / elliptic legs = remaining half |
 | Multi-band (ch. 11) | ⬜ missing (Tier 2) |
 | Auto order synthesis from Rp/Rs/fstop | ✅ done (d2887de — `auto_order` direct-verification search for Butterworth/cheb1/elliptic; Bessel & cheb2 honestly refused; GUI checkbox) |
-| User stopband / transmission-zero placement | ⬜ missing (Tier 2) |
+| User stopband / transmission-zero placement | ✅ (94d7513 — `--notch-hz F1,F2,...` + `--notch-q`: user jω zeros appended to the prototype as exact ±j·2πf transmission zeros hosted by SK pole pairs; the whole design — printout, TF, response, stages — reflects them) |
 | Source-resistor restrictions/compensation | 🟡 only via doubly-terminated LC assumption |
 
 ### 2.2 Analysis & visualization (ch. 5)
@@ -113,7 +113,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | State-variable | ✅ |
 | 1st-order RC / HP | ✅ |
 | Band-stop (SK LP + HP summed) | ✅ honest "notch = summed LP+HP" framing |
-| Cheb2/elliptic stage synthesis (notch stages) | 🟡 honest roadmap note printed; poles/zeros listed — Tier 2 |
+| Cheb2/elliptic stage synthesis (notch stages) | ✅ (94d7513 — the active-cascade engine realizes every family's exact transmission zeros: notch sections = SK LP+HP summer whose zero frequency is set by the summer resistor ratio independently of the poles; elliptic/Cheb2 `--components` shipped, the old per-family recipes' flaws fixed — see the 2026-12-14 #13 log entry) |
 | Twin-T notch | ✅ passive balanced twin-T (6b57edd — R1=R2=R, R3=R/2, C1=C2=C, C3=2C; 3rd-order raw → 2nd-order via pole-zero cancellation at s=−ω₀, Q=¼ fixed; derived by 3-node KCL + Cramer, verified 2 independent ways ~1e-15).  Bootstrapped Q-enhancement: the MT-225 ratio Q=(1+R5/R4)/4 is **cited but unverified** — first-principles nodal derivations (buffered and unbuffered) do not reproduce it; left open pending the exact circuit connectivity, not stubbed |
 | Leapfrog (with Tx zeros) | ⬜ missing (Tier 2/3) |
 | GIC stages / ladders / bridged | ⬜ missing (Tier 3) |
@@ -211,11 +211,20 @@ defining property always (edge exactness, stability, symmetry, limits).
     stopband zeros — unrealizable with ideal LC, per the manual).
 12. **Asymmetrical bandpass**; **multi-band** (parallel responses).
     → asym-BP first half ✅ (ef1f61f + 97bfcf6 — LP·HP cascade: order =
-    LP leg, --order-hi = HP leg, Butterworth/Cheb-I legs, digital + GUI;
-    auto-order / --lc / --components refuse honestly).  Remaining:
-    stage-bank synthesis + cheb2/elliptic legs; multi-band.
-13. **Transmission-zero placement** (user jω zeros; active notch stages for
-    cheb2/elliptic component synthesis).
+    LP leg, --order-hi = HP leg, Butterworth/Cheb-I legs, digital + GUI).
+    Second half partially: --components now synthesizes asym-BP exactly
+    (94d7513 — the cascade engine's CR/SK-HP/MFB-BP assignment consumes
+    the mixed origin-zero budget; --lc still refuses honestly).
+    Remaining: cheb2/elliptic legs; multi-band.
+13. **Transmission-zero placement** ✅ (94d7513 + 87132c3 — active-cascade
+    engine: notch sections (SK LP+HP summer, zero frequency set by the
+    summer resistor ratio independently of the poles) realize every
+    family's exact transmission zeros — elliptic/Cheb2 component
+    synthesis shipped, the old per-family recipes' flaws fixed (odd-order
+    HP missing an origin zero + HF roll-off; band-stop notches at the
+    wrong frequency; no gain normalization); user jω zeros via
+    --notch-hz/--notch-q; three-leg verification (coefficient identity +
+    multiplicity-aware roots + response grid) gates every output).
 14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
      cancellation derivation); Tow-Thomas (Thomas) biquad ✅ (a6fe8b8 —
      nodal-verified BP + 2 LP outputs); Akerberg-Mossberg ✅ (d78a62d —
@@ -650,3 +659,30 @@ resonator-frequency == image-set match, not the dip depth.
 **Next:** Tier 2: user stopband / transmission-zero placement (#13),
 singly-terminated LC variants (rest of #16), asym-BP second half +
 multi-band (#12).
+
+### 2026-12-14 — Transmission-zero placement: the verified active-cascade engine (roadmap #13)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #13 SK-HP numerator fix | 87132c3 | `topology.py`: the Sallen-Key HP docstring carried `H = K·s²/D` without the R1R2C1C2 factor — dimensionally wrong (implied HF gain K·w0² diverges with w0 instead of equalling K).  A 3×3 nodal solve of the actual circuit pins the true form `K·R1R2C1C2·s²/D`; the pole-only tests could not see a numerator scale, so the bug survived until the notch cascade needed the LP+HP sum to land its zeros at ±j·w0 (with the old form they landed at s² = −1).  `h(s)` added to both SK classes (transfer straight from component values). | Nodal LP/HP transfer match to 1e-10 over two decades (HF endpoint at 1e11 rad/s pins the scale); `bandstop_pair` sum ≡ documented `K(s²+w0²)/D̃` notch; dead `or True` assertion removed |
+| #13 cascade engine + CLI | 94d7513 | `active_cascade.py`: **one construction replaces every per-family `--components` recipe**, for every response the analog prototype supports.  `NotchSection` = two Sallen-Key sections sharing identical R/C/K (one denominator D̃) summed by an inverting summer — `H = −K(Rf/Ra + Rf·a0·s²/Rb)/D`; zeros at ω_z = ω0·√(Rb/Ra), set by the summer resistor ratio **independently of the poles** (the decoupling is the whole trick); 3 op-amps.  `FirstOrderHP` (passive CR) = origin zero + real pole — the stage the old odd-order HP recipe lacked.  `GainStage` = inverting / non-inverting / buffered-divider, polynomial taken from the *resistors* (a tampered Rf fails verification like a tampered Rb).  Structural assignment: origin zeros ↔ real poles → CR; axis zero pairs ↔ complex pole pairs → notch; leftover pairs → SK-HP / MFB-BP / SK-LP / RC; the gain stage closes the identity exactly via the leading-coefficient ratio (no s0 evaluation).  MFB centre gain **solved** for R2 > 0 (gain < 2Q²) — the asym-BP's low-Q HP-leg pair needs it.  CLI: `--components` routes every family (elliptic/Cheb2 included; asym-BP now synthesizes too) and prints stages + verified metrics + op-amp count; `--notch-hz F1,F2,...` / `--notch-q` append user jω zeros to the prototype (exact ±j·2πf zeros hosted by SK pole pairs) so printout/TF/response/stages all reflect them; validated early (exit 2), requires `--components`. | Three-leg `verify()` gates every output: coefficient identity G·Π N·P ≡ gain·Z·Π D (the rigorous leg), multiplicity-aware root sets (band-stop carries n-fold zeros at ±jω0; np.roots resolves m-fold roots only to ~eps^(1/m) — measured 6e-4 at m=5), response grid masked at deep nulls.  **83 of 84 family configs** (7 approximations × n=3/4/5 × LP/HP/BP/BS — the exception, cheb2 n=3 wide-band BS, is the documented structural refusal, covered by its own test) **plus both asym-BP legs** synthesize + verify at ~1e-16 identity; **tamper test**: Rb or Rf off 1–2% → loud refusal; structural refusals with reasons (complex zeros, kz>kp — cheb2 BS n=3 wide band leaves 2 real poles + 3 zero pairs, RHP/jω poles, non-conjugate sets, zero gain, Q ≤ 0.5, resistor ranges).  60/180 Hz Q=10 notches on a 1 kHz Butterworth LP: nulls < −100 dB, passband kept to ~0.02 dB.  139 new tests; suite **1421 passed, 14 skipped** |
+
+Design notes worth keeping: (a) the **gain stage solves the leading-coefficient
+ratio** G = gain·Πlc_D/Πlc_N — exact, no polynomial evaluation at a trial s0 —
+because the section numerators carry the prototype's zeros and its denominators
+its poles, so both cross-multiplied sides are the *same* polynomial up to that
+ratio.  (b) The engine's own `verify()` runs before `active_cascade` returns —
+an unverified cascade never escapes; a verification failure means a bug (the
+construction is exact by algebra), so it raises rather than ships.  (c) The
+**MFB centre gain is a free parameter** the closing gain stage re-balances, so
+the engine solves `gain = min(1, 0.9·Q²)` to keep R2 positive for *every* Q —
+the hardcoded gain=1 the old recipe used fails for the low-Q (0.618) pair of a
+Butterworth HP n=5 leg.  (d) The old per-family recipes were not merely
+incomplete but **wrong** where they ran: Butterworth HP n=3 via the old recipe
+carried 2 of 3 origin zeros and rolled off −78 dB at 1e8 rad/s where the target
+is flat; band-stop notches sat at each section's own ω0 rather than the
+prototype's zeros; no recipe normalized gain.  All now flow through the one
+verified engine.
+
+**Next:** Tier 2: singly-terminated LC variants (rest of #16), asym-BP
+cheb2/elliptic legs + multi-band (#12), active-stage SPICE export.
