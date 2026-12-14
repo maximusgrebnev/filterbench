@@ -120,7 +120,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Akerberg-Mossberg / Thomas biquad / Miller integrator | ⬜ missing (Tier 2 — published equations) |
 | Parallel / differential stages | ⬜ missing (Tier 3) |
 | Op-amp non-idealities (parasitics, real GBW) | ⬜ missing (Tier 3) |
-| Sensitivity / Monte-Carlo for active | ⬜ missing (Tier 2, shares Tier-1 infra) |
+| Sensitivity / Monte-Carlo for active | ✅ done (1b9ff17 — `monte_carlo_stage` / `stage_sensitivity`: R*/C* field walks (nested sections too), closed-form log-sensitivity anchors, uniform/gaussian draws, yield + percentiles; stage gain K held nominal, documented) |
 | SPICE export of active stages | ⬜ missing — LC-ladder netlist shipped (c4e8ec8); active-stage netlist pending |
 
 ### 2.5 Digital (ch. 16 + 15 z-transforms)
@@ -197,7 +197,8 @@ defining property always (edge exactness, stability, symmetry, limits).
     cheb2/elliptic component synthesis).
 14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
      cancellation derivation); Akerberg-Mossberg, Thomas biquad ⬜; stage
-     sensitivity/Monte-Carlo ⬜.  Bootstrapped (Q-enhanced) twin-T ⬜.
+     sensitivity/Monte-Carlo ✅ (1b9ff17).  Bootstrapped (Q-enhanced)
+     twin-T ⬜.
 15. **Delay equalizers** (all-pass): sections ✅ (ddfea07 — 1st/2nd-order,
      τ(ω₀)=4Q/ω₀ design rule, cascade); equalize-one-filter-to-target ⬜.
 16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
@@ -412,6 +413,17 @@ its slot labels and values crossed (pair1 carried m[0,1] = S12 under an S21
 label).  Byte-identical for reciprocal ladders — but the writer now assigns
 S21 = m[1,0] / S12 = m[0,1] per the spec, so writer and reader are both
 faithful for any matrix, not just reciprocal ones.
+
+### 2026-12-14 — Active-stage sensitivity + Monte-Carlo (roadmap #14)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #14 Stage MC | 1b9ff17 | `monte_carlo_stage` / `stage_sensitivity` / `stage_elements`: walk any stage dataclass's passive R*/C* fields (recursing into nested sections like `BandStopPair.section`), rebuild perturbed stages with `dataclasses.replace`, evaluate a metric (callable or attribute name) — yield fraction in [lo, hi], p5/p50/p95, uniform ±t or gaussian σ=t/3 draws, seed-reproducible. | Checked against **algebra**: closed-form log-sensitivities of the stage defining equations — SK LP ω₀ = −½ per element; 1st-order RC = −1; SV ω₀ = +½ (Rf), −½ (Rb), −1 (Rint/Cint), 0 (Rin/Rq); MFB BP invariants S_R3 = −½, S_C = −1, S_R1+S_R2 = −½ with the split tracking the synthesis ratios.  Central-difference error O(h²)=1e-6 at h=1e-3 → 1e-5 anchor tolerance.  Zero-tol identity; seed reproducibility; yield monotone in tol; nested + duck-typed stages.  18 tests; suite **981 passed**. |
+
+Honesty note: the Sallen-Key / MFB-LP stage gain K is held at nominal — the
+study models passive-part tolerance with a trimmed gain network; `fields=`
+can perturb a subset explicitly.  The Akerberg-Mossberg / Thomas biquads and
+the bootstrapped twin-T remain open on #14.
 
 **Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
 bootstrapped twin-T, full delay-equalizer-to-target synthesis (#15), resonant-arm
