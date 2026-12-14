@@ -16,6 +16,10 @@ Topologies implemented
                          w0 = 1/(R C).  Fixed Q = 1/4 (the raw network is
                          3rd-order and reduces to 2nd-order by a pole-zero
                          cancellation — see the section docstring).
+* ``tow_thomas``       — Tow-Thomas (Thomas) biquad: band-pass + two
+                         low-pass outputs from a lossy-integrator loop;
+                         nodal-equation-verified closed forms, R3 sets Q,
+                         R1 sets BP gain (see the class docstring).
 
 Every routine is accompanied by a ``*_poles`` helper that reconstructs the
 section's pole locations from the returned component values, so the synthesis
@@ -34,6 +38,7 @@ __all__ = [
     "MFBLP",
     "MFBBP",
     "StateVariable",
+    "TowThomas",
     "BandStopPair",
     "TwinTNotch",
     "first_order_rc",
@@ -43,6 +48,8 @@ __all__ = [
     "mfb_bp",
     "svf",
     "svf_poles",
+    "tow_thomas",
+    "tow_thomas_poles",
     "bandstop_pair",
     "twin_t_notch",
     "twin_t_notch_poles",
@@ -403,6 +410,134 @@ def svf_poles(s: StateVariable) -> np.ndarray:
     a1 = s.c * s.tau
     a0 = s.b
     return np.roots([a2, a1, a0])
+
+
+# ---------------------------------------------------------------------------
+# Tow-Thomas (Thomas) biquad: BP + two LP outputs from one loop
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TowThomas:
+    """Tow-Thomas biquad (J. Tow 1968; L. C. Thomas, "The Biquad", 1971 —
+    the circuit carries both names; see ADI MT-205).
+
+    Three ideal op-amps, every inverting input at virtual ground:
+
+    * **A1** — inverting *lossy* summing integrator.  Its summing node
+      receives ``Vin`` through ``R1`` and ``V3`` through ``R2``; the feedback
+      is ``R3`` in parallel with ``C1``.  Output ``V1`` is the **band-pass**.
+    * **A2** — inverting lossless integrator: ``V1`` enters through ``R4``,
+      feedback ``C2``.  Output ``V2`` is a **low-pass** (non-inverting).
+    * **A3** — inverting amplifier: ``V2`` enters through ``R5``, feedback
+      ``R6``.  Output ``V3`` is the **inverting low-pass**, fed back to A1's
+      summing node through ``R2`` — the loop that sets omega0.
+
+    Nodal equations (ideal op-amps; the test suite solves these numerically
+    as a 3x3 complex linear system and checks them against the closed forms
+    below, so the algebra is verified against the circuit, not just itself):
+
+        V1·(1/R3 + s·C1) = −(Vin/R1 + V3/R2)
+        V2 = −V1/(s·R4·C2)
+        V3 = −(R6/R5)·V2
+
+    Solution (band-pass / low-pass numerators match the published Tow-Thomas
+    forms −s/(R1·C1) and −R6/(R1·R4·R5·C1·C2); the D(s) coefficients are for
+    the connectivity documented above):
+
+        D(s) = s^2 + s/(R3·C1) + R6/(R2·R4·R5·C1·C2)
+        H_BP  = V1/Vin = −(s/(R1·C1)) / D(s)
+        H_LP2 = V2/Vin =   (1/(R1·R4·C1·C2)) / D(s)
+        H_LP  = V3/Vin = −(R6/(R1·R4·R5·C1·C2)) / D(s)
+
+        omega0^2 = R6/(R2·R4·R5·C1·C2),    Q = omega0·R3·C1
+
+    Gains:  H_LP(0) = −R2/R1,  H_LP2(0) = +R2·R5/(R1·R6) — the two low-pass
+    outputs are 180° apart ("in phase" / "out of phase", as in MT-205);
+    H_BP(j·omega0) = −Q/(omega0·R1·C1);  the band-pass −3 dB bandwidth is
+    exactly omega0/Q = 1/(R3·C1).
+
+    Tuning (exact dependencies in this form; MT-205 prescribes the same
+    *sequential* procedure — frequency, then Q, then gain — because the knobs
+    are not fully orthogonal): R3 trims Q with omega0 and both low-pass gains
+    untouched, but the band-pass centre gain rides along (−R3/R1) — re-trim
+    R1 to hold it; R1 scales *both* gain families (∝ 1/R1) leaving omega0/Q
+    untouched; R4 and R2 set omega0 with a Q ∝ 1/√ coupling — re-trim R3
+    after; uniform C1 = C2 scaling moves omega0 alone (Q is C-invariant);
+    with R5 = R6 the inverter ratio cancels from every transfer function.
+    A plain Tow-Thomas has **no high-pass output** (MT-205: adding one costs
+    a fourth op-amp); for HP use :class:`SallenKeyHP` or :class:`StateVariable`.
+    """
+
+    R1: float
+    R2: float
+    R3: float
+    R4: float
+    R5: float
+    R6: float
+    C1: float
+    C2: float
+
+    @property
+    def omega0(self) -> float:
+        return float(np.sqrt(
+            self.R6 / (self.R2 * self.R4 * self.R5 * self.C1 * self.C2)))
+
+    @property
+    def q(self) -> float:
+        return self.omega0 * self.R3 * self.C1
+
+    @property
+    def bandwidth(self) -> float:
+        """Band-pass −3 dB bandwidth, omega0/Q = 1/(R3·C1)."""
+        return 1.0 / (self.R3 * self.C1)
+
+    @property
+    def centre_gain(self) -> float:
+        """H_BP(j·omega0) — real and inverting."""
+        return -self.q / (self.omega0 * self.R1 * self.C1)
+
+    def _d(self, s):
+        return s**2 + s / (self.R3 * self.C1) + self.omega0**2
+
+    def h_bp(self, s):
+        return -(s / (self.R1 * self.C1)) / self._d(s)
+
+    def h_lp2(self, s):
+        return (1.0 / (self.R1 * self.R4 * self.C1 * self.C2)) / self._d(s)
+
+    def h_lp(self, s):
+        return -(self.R6 / (self.R1 * self.R4 * self.R5 * self.C1 * self.C2)) / self._d(s)
+
+
+def tow_thomas(omega0: float, q: float, bp_gain: float = 1.0,
+               lp_gain: float = 1.0, cap: float = 10e-9,
+               r_fb: float = 10e3) -> TowThomas:
+    """Synthesize a Tow-Thomas biquad for (omega0, Q).
+
+    ``bp_gain`` is the band-pass centre magnitude |H_BP(j·omega0)|;
+    ``lp_gain`` the DC magnitude of *both* low-pass outputs.  C1 = C2 =
+    ``cap`` and R5 = R6 = ``r_fb``: with R5 = R6 the inverter ratio cancels
+    from every transfer function (MT-205 leaves R5 as a free design choice;
+    in the ideal model it only scales A3's own operating point).
+
+    Design equations (inverting the section's closed forms):
+        R1 = Q/(omega0·cap·bp_gain),   R3 = Q/(omega0·cap),
+        R2 = lp_gain·R1,               R4 = 1/(omega0^2·R2·cap^2).
+    """
+    if (omega0 <= 0 or q <= 0 or cap <= 0 or bp_gain <= 0 or lp_gain <= 0
+            or r_fb <= 0):
+        raise ValueError("omega0, q, cap, bp_gain, lp_gain, r_fb must be "
+                         "positive")
+    R1 = q / (omega0 * cap * bp_gain)
+    R3 = q / (omega0 * cap)
+    R2 = lp_gain * R1
+    R4 = 1.0 / (omega0**2 * R2 * cap**2)
+    return TowThomas(R1=R1, R2=R2, R3=R3, R4=R4, R5=r_fb, R6=r_fb,
+                     C1=cap, C2=cap)
+
+
+def tow_thomas_poles(tt: TowThomas) -> np.ndarray:
+    return np.roots([1.0, 1.0 / (tt.R3 * tt.C1), tt.omega0**2])
 
 
 # ---------------------------------------------------------------------------
