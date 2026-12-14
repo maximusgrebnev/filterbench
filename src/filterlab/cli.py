@@ -83,7 +83,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--st", default=None, choices=["load", "source", "current"],
                    help="singly-terminated LC ladder (Butterworth "
-                         "LP/HP/BP/BS; 'current' LP/HP only): "
+                         "LP/HP/BP/BS): "
                          "'load' = R_S 0 (shorted — ideal voltage source) "
                          "+ R_L = --r0; "
                          "'source' = R_S = --r0 + open load (R_L = inf); "
@@ -427,10 +427,16 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
         edge = lad.transfer_db(np.array([f1, f2]))
         omega = ("Omega = (f^2-f0^2)/(B*f)" if spec.ftype is FilterType.BANDPASS
                  else "Omega = B*f/(f0^2-f^2)")
-        print(f"  verified: ABCD re-analysis matches the Butterworth band "
-              f"target |H|^2 = 1/(1+|Omega|^2N) with {omega} to {err:.1e} dB "
-              f"over f1/100..f2*100 (band edges: {edge[0]:.3f} / "
-              f"{edge[1]:.3f} dB)")
+        if side == "current":
+            print(f"  verified: ABCD re-analysis matches the Butterworth "
+                  f"band transimpedance |Z_t|^2 = r0^2/(1+|Omega|^2N) with "
+                  f"{omega} to {err:.1e} dB-ohm over f1/100..f2*100 (band "
+                  f"edges: {edge[0]:.3f} / {edge[1]:.3f} dB-ohm)")
+        else:
+            print(f"  verified: ABCD re-analysis matches the Butterworth "
+                  f"band target |H|^2 = 1/(1+|Omega|^2N) with {omega} to "
+                  f"{err:.1e} dB over f1/100..f2*100 (band edges: "
+                  f"{edge[0]:.3f} / {edge[1]:.3f} dB)")
     else:
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
@@ -656,14 +662,6 @@ def cmd_design(args: argparse.Namespace) -> int:
         if not args.lc:
             print("error: --st selects the LC ladder's terminations — use "
                   "it together with --lc", file=sys.stderr)
-            return 2
-        if args.st == "current" and args.type in ("bandpass", "bandstop"):
-            print("error: --st current (open current source) covers LP/HP "
-                  "ladders — current-driven band ladders are roadmap (the "
-                  "band engine's verified metric |H| = V_out/V_src is "
-                  "undefined for current drive; a transimpedance verify "
-                  "Z_t = r0/B_N(Omega) must be derived and pinned first)",
-                  file=sys.stderr)
             return 2
         blocked = [flag for flag, on in (
             ("--lc-q", args.lc_q is not None),

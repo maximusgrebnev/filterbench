@@ -1081,15 +1081,17 @@ def test_current_structural_gates():
     # bad side value mentions all three modes
     with pytest.raises(ValueError, match="load.*source.*current"):
         st_lowpass(3, 50.0, 1000.0, "drain")
-    # band ladders refuse the current drive (the |H| band metric is
-    # undefined for current — honest refusal, not a stub)
-    with pytest.raises(ValueError, match="roadmap"):
-        st_bandpass(3, 50.0, 900.0, 1100.0, "current")
-    with pytest.raises(ValueError, match="roadmap"):
-        st_bandstop(2, 50.0, 900.0, 1100.0, "current")
-    with pytest.raises(ValueError, match="roadmap"):
-        STBandLadder([LCElement("L_series", 1e-3), LCElement("C_series", 1e-9)],
-                     "current", 50.0, (900.0, 1100.0), 1, "bandpass")
+    # band ladders are the J-dual of the load side too: the current-side
+    # band ladder starts shunt (reversing the load-side band ladder is a
+    # different network and is refused)
+    bp = st_bandpass(3, 50.0, 900.0, 1100.0, "current")
+    with pytest.raises(ValueError, match="structure mismatch"):
+        STBandLadder(list(bp.elements)[::-1], "current", 50.0,
+                     (900.0, 1100.0), 3, "bandpass")
+    # even order: current band still starts shunt (unlike the source side,
+    # which starts series for even N)
+    bp2 = st_bandpass(2, 50.0, 900.0, 1100.0, "current")
+    assert [e.kind for e in bp2.elements][:2] == ["L_shunt", "C_shunt"]
 
 
 def test_current_verify_rejects_tampered_elements():
@@ -1149,19 +1151,54 @@ def test_cli_current_highpass(capsys):
     assert "verified:" in out
 
 
-def test_cli_current_refuses_band(capsys):
+def test_cli_current_bandpass(capsys):
     from filterlab.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
-               "--lc", "--st", "current"])
-    assert rc == 2
-    err = capsys.readouterr().err
-    assert "roadmap" in err and "LP/HP" in err
+               "--lc", "--st", "current", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "R_S = inf (open — ideal current source)" in out
+    assert "prototype N=3" in out and "realized order 6" in out
+    # hand-checked: arms [shunt 3/2, series 4/3, shunt 1/2], B = 2π·200
+    assert "L = 1.07175 mH" in out     # B·r0/(g·w0²), g = 3/2
+    assert "C = 23.8732 µF" in out     # g/(r0·B), g = 3/2
+    assert "L = 53.0516 mH" in out     # g·r0/B, g = 4/3
+    assert "C = 482.288 nF" in out     # B/(g·r0·w0²), g = 4/3
+    assert "L = 3.21525 mH" in out     # B·r0/(g·w0²), g = 1/2
+    assert "C = 7.95775 µF" in out     # g/(r0·B), g = 1/2
+    assert "verified:" in out
+    # band edges: |Z_t| = r0/√2 -> 20·log10(50) − 3.010 = 30.969 dB-ohm
+    assert "30.969 / 30.969 dB-ohm" in out
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in out
+
+
+def test_cli_current_bandstop(capsys):
+    from filterlab.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandstop",
                "--order", "2", "--cutoff", "4000", "--cutoff2", "6000",
-               "--lc", "--st", "current"])
-    assert rc == 2
-    assert "roadmap" in capsys.readouterr().err
+               "--lc", "--st", "current", "--r0", "600"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "R_S = inf" in out and "singly terminated at the load" in out
+    # the J-dual of the source-side ladder: same element values, kinds
+    # reversed (shunt branch first, tank second)
+    assert "33.7619 mH + 31.261 nF" in out
+    assert "5.62698 mH || 187.566 nF" in out
+    assert "verified:" in out
+    # band edges: 20·log10(600) − 3.010 = 52.553 dB-ohm
+    assert "52.553 / 52.553 dB-ohm" in out
+
+
+def test_cli_current_band_auto_order(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
+               "--order", "auto", "--cutoff", "900", "--cutoff2", "1100",
+               "--fstop", "2000", "--rs", "40", "--lc", "--st", "current"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "singly-terminated" in out
+    assert "verified:" in out
 
 
 @pytest.mark.parametrize("flag", ["--lc-q", "--lc-eseries", "--lc-mc",
@@ -1205,3 +1242,211 @@ def test_cli_current_auto_order(capsys):
     assert rc == 0
     assert "singly-terminated" in out
     assert "verified:" in out
+
+
+# ---------------------------------------------------------------------------
+# current-driven band ladders — the J-duality commutes with the band
+# transform (it acts element-wise on NORMALIZED immittances: BP makes both
+# arm kinds g·Omega, BS both g·B²/(w0²·Omega)), so the current-side band
+# ladder is the J-dual of the load-side one and
+#     Z_t_band = r0 · H_band(load) = r0 / B_N(Omega(s)).
+# ---------------------------------------------------------------------------
+
+def test_current_band_hand_derived_values():
+    """Hand-derived element values, N = 1 and 2, both responses — the
+    current-side arms (shunt-first) with the BP/BS resonator formulas:
+    series g -> L' = g·r0/B, C' = B/(g·r0·w0²) [BP]; tank Lp = g·r0·B/w0²,
+    Cp = 1/(g·r0·B) [BS]; shunt g -> L' = B·r0/(g·w0²), C' = g/(r0·B) [BP];
+    branch Ls = r0/(g·B), Cs = g·B/(r0·w0²) [BS]."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    w0sq = (2 * math.pi * f1) * (2 * math.pi * f2)
+    bw = 2 * math.pi * (f2 - f1)
+    S2 = math.sqrt(2.0)
+
+    bp1 = st_bandpass(1, r0, f1, f2, "current")
+    assert [e.kind for e in bp1.elements] == ["L_shunt", "C_shunt"]
+    assert [e.value for e in bp1.elements] == pytest.approx(
+        [bw * r0 / w0sq, 1.0 / (r0 * bw)], rel=1e-12)
+    bs1 = st_bandstop(1, r0, f1, f2, "current")
+    assert [e.kind for e in bs1.elements] == ["LsCs_shunt"]
+    assert bs1.elements[0].value == pytest.approx(r0 / bw, rel=1e-12)
+    assert bs1.elements[0].value2 == pytest.approx(bw / (r0 * w0sq),
+                                                   rel=1e-12)
+
+    # N=2: current arms [shunt g=sqrt2, series g=1/sqrt2]
+    bp2 = st_bandpass(2, r0, f1, f2, "current")
+    assert [e.kind for e in bp2.elements] == ["L_shunt", "C_shunt",
+                                              "L_series", "C_series"]
+    assert [e.value for e in bp2.elements] == pytest.approx(
+        [bw * r0 / (S2 * w0sq), S2 / (r0 * bw),
+         r0 / (S2 * bw), S2 * bw / (r0 * w0sq)], rel=1e-12)
+    bs2 = st_bandstop(2, r0, f1, f2, "current")
+    assert [e.kind for e in bs2.elements] == ["LsCs_shunt", "LpCp_series"]
+    assert [e.value for e in bs2.elements] == pytest.approx(
+        [r0 / (S2 * bw), r0 * bw / (S2 * w0sq)], rel=1e-12)
+    assert [e.value2 for e in bs2.elements] == pytest.approx(
+        [S2 * bw / (r0 * w0sq), S2 / (r0 * bw)], rel=1e-12)
+
+
+def test_current_band_identity_grid_free():
+    """Grid-free: Z_t(s) = r0/B_N(Omega(s)) at random complex s — measured
+    worst 3.9e-15 relative over N = 1..13, both responses."""
+    rng = np.random.default_rng(7)
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    for n in (1, 2, 3, 5, 8):
+        bn = _butterworth_poly(n)
+        for response in ("bandpass", "bandstop"):
+            lad = _band_build(n, r0, f1, f2, "current", response)
+            for _ in range(25):
+                s = complex(rng.uniform(-5.0, 5.0) * 2 * math.pi * 1000.0,
+                            rng.uniform(0.3, 30.0) * 2 * math.pi * 1000.0)
+                om = _band_omega_s(s, f1, f2, response)
+                want = r0 / np.polyval(bn, om)
+                got = complex(lad.transfer_zt(s).item())
+                assert abs(got - want) / max(abs(want), 1e-300) < 1e-10
+
+
+def test_current_band_cross_identity_load_side():
+    """Z_t_band(current) == r0 · H_band(load-side) — ties the current band
+    ladder pointwise to the shipped load-side engine (measured 1.2e-15)."""
+    rng = np.random.default_rng(11)
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    for n in (1, 2, 3, 5, 8):
+        for response in ("bandpass", "bandstop"):
+            cur = _band_build(n, r0, f1, f2, "current", response)
+            volt = _band_build(n, r0, f1, f2, "load", response)
+            for _ in range(20):
+                s = complex(rng.uniform(-5.0, 5.0) * 2 * math.pi * 1000.0,
+                            rng.uniform(0.5, 20.0) * 2 * math.pi * 1000.0)
+                zt = complex(cur.transfer_zt(s).item())
+                h = complex(volt.transfer(s).item())
+                assert abs(zt - r0 * h) / max(abs(r0 * h), 1e-300) < 1e-12
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 8])
+@pytest.mark.parametrize("response", ["bandpass", "bandstop"])
+def test_current_band_resonators_at_f0(n, response):
+    """Every resonator rings at exactly f0 = sqrt(f1·f2) — the band
+    transform of the (shared) g-table guarantees L·C = 1/w0²."""
+    lad = _band_build(n, 50.0, 900.0, 1100.0, "current", response)
+    w0sq = (2 * math.pi * 900.0) * (2 * math.pi * 1100.0)
+    if response == "bandpass":
+        prods = [lad.elements[i].value * lad.elements[i + 1].value
+                 for i in range(0, len(lad.elements), 2)]
+    else:
+        prods = [e.value * e.value2 for e in lad.elements]
+    for p in prods:
+        assert p * w0sq == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("n", [1, 3, 5])
+@pytest.mark.parametrize("response", ["bandpass", "bandstop"])
+def test_current_band_edges_minus_3db_ohm(n, response):
+    """Omega = ∓1 at the band edges -> |Z_t|² = r0²/2 (dB-ohm:
+    20·log10(r0) − 3.010)."""
+    r0 = 50.0
+    lad = _band_build(n, r0, 900.0, 1100.0, "current", response)
+    z = lad.transfer_zt(np.array([2j * math.pi * 900.0, 2j * math.pi * 1100.0]))
+    assert np.abs(np.abs(z) ** 2 - r0 ** 2 / 2).max() < 1e-9 * r0 ** 2
+
+
+@pytest.mark.parametrize("response", ["bandpass", "bandstop"])
+def test_current_bandstop_center_null(response):
+    """The rejection pole at f0: |Z_t| → 0 (sampled off the exact
+    singularity, where the float evaluation is nan by construction)."""
+    lad = st_bandstop(3, 50.0, 900.0, 1100.0, "current")
+    for eps in (1e-6, -1e-6):
+        z = lad.transfer_zt(np.array([2j * math.pi * lad.f0 * (1.0 + eps)]))
+        assert abs(z[0]) < 1e-4 * 50.0
+
+
+def test_current_bandpass_geometric_symmetry():
+    """|Z_t| is invariant under w → w0²/w (Omega fixed by the involution)."""
+    lad = st_bandpass(3, 50.0, 900.0, 1100.0, "current")
+    w0sq = (2 * math.pi * 900.0) * (2 * math.pi * 1100.0)
+    w = 2j * math.pi * np.array([700.0, 1300.0, 2500.0])
+    z1 = np.abs(lad.transfer_zt(w))
+    z2 = np.abs(lad.transfer_zt(w0sq / w))
+    assert np.abs(z1 - z2).max() < 1e-12 * max(z1.max(), 1e-30)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 8])
+@pytest.mark.parametrize("ratio", [1.25, 2.0, 10.0])
+def test_current_band_verify_sweep(n, ratio):
+    """|Z_t| re-analysis (dB-ohm) vs the composed band spec, narrow to
+    wide bands."""
+    fa, fb = 1000.0, 1000.0 * ratio
+    for response in ("bandpass", "bandstop"):
+        lad = _band_build(n, 50.0, fa, fb, "current", response)
+        f = np.geomspace(fa / 100.0, fb * 100.0, 4001)
+        assert lad.verify(f) <= 1e-9
+
+
+@pytest.mark.parametrize("n", [20, 24, 30])
+def test_current_band_high_order(n):
+    """The order-aware tolerance carries over digit-for-digit (measured
+    2.6e-10 @ N=24, 3.1e-8 @ N=30 dB-ohm — the B_N coefficient limit,
+    which the band mapping does not touch)."""
+    fa, fb = 1000.0, 2000.0
+    lim = {20: 1e-9, 24: 1e-8, 30: 1e-6}[n]
+    for response in ("bandpass", "bandstop"):
+        lad = _band_build(n, 50.0, fa, fb, "current", response)
+        f = np.geomspace(fa / 100.0, fb * 100.0, 4001)
+        assert lad.verify(f) <= lim
+
+
+def test_current_band_describe():
+    text = st_bandpass(3, 50.0, 900.0, 1100.0, "current").describe()
+    assert "R_S = inf (open — ideal current source)" in text
+    assert "singly terminated at the load" in text
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in text
+    text_s = st_bandstop(2, 600.0, 4000.0, 6000.0, "current").describe()
+    assert "shunt resonator" in text_s and "series resonator" in text_s
+
+
+def test_current_band_to_ladder_bridge():
+    lad = st_bandstop(2, 600.0, 4000.0, 6000.0, "current")
+    ll = lad.to_ladder()
+    assert ll.r_source == math.inf and ll.r_load == 600.0
+    assert ll.order == 2 * lad.order == 4
+    assert ll.response == "bandstop"
+    assert ll.band == (4000.0, 6000.0)
+    assert ll.cutoff_hz == pytest.approx(math.sqrt(4000.0 * 6000.0),
+                                         rel=1e-12)
+    assert lad.realized_order == 4
+    assert lad.f0 == pytest.approx(math.sqrt(4000.0 * 6000.0), rel=1e-12)
+
+
+def test_current_band_metric_strictness():
+    cur = st_bandpass(3, 50.0, 900.0, 1100.0, "current")
+    volt = st_bandpass(3, 50.0, 900.0, 1100.0, "load")
+    with pytest.raises(ValueError, match="undefined for current drive"):
+        cur.transfer(2j)
+    with pytest.raises(ValueError, match=r"side='current'"):
+        volt.transfer_zt(2j)
+
+
+def test_current_band_verify_rejects_tampered_elements():
+    """Resonance-preserving tamper (L×1.01, C÷1.01 keeps L·C·w0² = 1 but
+    breaks the impedance level) — the structural gate passes, the Z_t
+    re-analysis must fail loudly."""
+    lad = st_bandpass(3, 50.0, 900.0, 1100.0, "current")
+    els = list(lad.elements)
+    els[2] = LCElement("L_series", els[2].value * 1.01)
+    els[3] = LCElement("C_series", els[3].value / 1.01)
+    tampered = STBandLadder(els, "current", 50.0, (900.0, 1100.0), 3,
+                            "bandpass")
+    f = np.geomspace(9.0, 110000.0, 4001)
+    with pytest.raises(STSynthesisError):
+        tampered.verify(f)
+
+
+def test_cli_current_band_refuses_undefined_tools(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--lc", "--st", "current", "--lc-q", "50"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "not defined" in err
+    assert "|Z_t| = |V_out/I_src|" in err

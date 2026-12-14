@@ -142,10 +142,16 @@ f1/100..f2·100 in the log domain, with the same order-aware tolerance as
 the LP/HP engine: the limiting precision is B_N's coefficients, which the
 mapping does not touch — measured band fidelity tracks the LP fidelity to
 the last digit for N ≤ 40 (7.1e-5 dB at N = 40, both responses).
-Current-driven band ladders are roadmap: the band engine's verified metric
-is |H| = V_out/V_src, undefined for current drive (a transimpedance verify,
-Z_t = r0/B_N(Omega), must be derived and pinned first) — the band
-synthesizers refuse side="current" rather than verify nothing.
+The current-driven mode extends to bands for free: the band transform acts
+element-wise on *normalized* immittances (series Z/r0, shunt Y·r0), and for
+BP both arm kinds become g·Omega(s) while for BS both become
+g·B²/(w0²·Omega(s)) — so the dualized (current-side) prototype transforms
+into arms whose normalized immittances are identical element-wise, and
+J-duality commutes with the transform: M_band(current) = J·M_band(load)·J.
+Hence Z_t_band = r0·H_band(load) = r0/B_N(Omega(s)) (measured 3.9e-15
+grid-free over N = 1..13, both responses; the cross-identity against the
+load-side engine holds to 1.2e-15), verified in dB-ohm with the same
+order-aware tolerance.
 
 Scope: Butterworth only (the synthesis targets B_N(s); other families are
 roadmap — not stubbed with unverified formulas).  Finite-Q / E-series /
@@ -625,7 +631,8 @@ class STBandLadder:
     ``band`` = (f1, f2) Hz.  As with :class:`STLadder`, only the element-
     chain analysis is meaningful here: transducer gain / S-parameters are
     undefined for this termination; the verified metric is
-    |H| = |V_out/V_src| against
+    |H| = |V_out/V_src| (voltage-driven sides) or |Z_t| = |V_out/I_src|
+    (side="current", dB-ohm — the J-dual of the load side) against
 
         |H|² = 1 / (1 + |Omega|^{2N}),   Omega = (w²−w0²)/(B·w)  (bandpass)
                                          Omega = B·w/(w0²−w²)    (bandstop)
@@ -643,12 +650,6 @@ class STBandLadder:
             raise ValueError(
                 f"side must be 'load', 'source', or 'current' "
                 f"(got {self.side!r})")
-        if self.side == "current":
-            raise ValueError(
-                "current-driven (R_S = inf) band ladders are roadmap — the "
-                "band engine's verified metric is |H| = V_out/V_src, "
-                "undefined for current drive; a transimpedance verify "
-                "(Z_t = r0/B_N(Omega)) must be derived and pinned first")
         if self.response not in ("bandpass", "bandstop"):
             raise ValueError(
                 "response must be 'bandpass' or 'bandstop' — a band ladder "
@@ -663,10 +664,14 @@ class STBandLadder:
                 f"{self.order!r})")
         # The (side, order) ST lowpass arm pattern, input->output: the load
         # side starts series; the source side ends shunt (odd N therefore
-        # starts shunt, even N starts series).  The band transform preserves
-        # arm position and series/shunt character, so this pattern — mapped
-        # to resonator kinds — is exactly what the ladder must look like.
-        start_series = (self.side == "load") or (self.order % 2 == 0)
+        # starts shunt, even N starts series); the current side is the J-dual
+        # of the load side and always starts shunt (an input series element
+        # is absorbed by the ideal current source).  The band transform
+        # preserves arm position and series/shunt character, so this pattern
+        # — mapped to resonator kinds — is exactly what the ladder must look
+        # like.
+        start_series = (self.side == "load"
+                        or (self.side == "source" and self.order % 2 == 0))
         arms = [(i % 2 == 0) if start_series else (i % 2 == 1)
                 for i in range(self.order)]
         if self.response == "bandpass":
@@ -737,13 +742,16 @@ class STBandLadder:
 
     @property
     def r_source(self) -> float:
-        """0.0 (load side — ideal voltage source) or r0 (source side)."""
-        return 0.0 if self.side == "load" else self.r0
+        """0.0 (load — ideal voltage source), ∞ (current — ideal current
+        source), or r0 (source side)."""
+        if self.side == "load":
+            return 0.0
+        return math.inf if self.side == "current" else self.r0
 
     @property
     def r_load(self) -> float:
-        """r0 (load side) or ∞ (source side — open load)."""
-        return self.r0 if self.side == "load" else math.inf
+        """r0 (load / current sides) or ∞ (source side — open load)."""
+        return math.inf if self.side == "source" else self.r0
 
     def to_ladder(self) -> LCLadder:
         """Bridge to the shared ABCD machinery.
@@ -758,22 +766,57 @@ class STBandLadder:
                         band=(self.band[0], self.band[1]))
 
     def transfer(self, s) -> np.ndarray:
-        """H(s) = V_out / V_src = 1/B_N(Omega(s)) — grid-free exact."""
+        """H(s) = V_out / V_src = 1/B_N(Omega(s)) — grid-free exact
+        (voltage-driven sides).  Undefined for side="current" (an ideal
+        current source has no EMF) — use :meth:`transfer_zt` there."""
+        if self.side == "current":
+            raise ValueError(
+                "voltage transfer H = V_out/V_src is undefined for current "
+                "drive (R_S = ∞ — the ideal current source has no EMF); the "
+                "defined metric is the transimpedance Z_t = V_out/I_src = "
+                "r0/B_N(Omega(s)), see transfer_zt()")
         return ladder_transfer(self.to_ladder(), s)
 
+    def transfer_zt(self, s) -> np.ndarray:
+        """Z_t(s) = V_out / I_src = r0/B_N(Omega(s)) (side="current").
+
+        The J-dual of the load-side band ladder (the band transform acts
+        element-wise on normalized immittances, so dualizing the prototype
+        dualizes the band ladder): I_in = I_src and I_out = V_out/r0 give
+        Z_t = 1/(C + D/r0), and the dual ABCD's C + D equals the load
+        ladder's A + B — which is exactly B_N(Omega) for the band response.
+        Units: ohm.
+        """
+        if self.side != "current":
+            raise ValueError(
+                f"transimpedance is the defined metric for side='current' "
+                f"(got side={self.side!r}); the 'load'/'source' sides are "
+                "voltage-driven — use transfer() for H = V_out/V_src")
+        total = ladder_abcd(self.to_ladder(), s)
+        c, d = total[..., 1, 0], total[..., 1, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return 1.0 / (c + d / self.r_load)
+
     def transfer_db(self, f_hz) -> np.ndarray:
-        """20·log10|H| in dB.  A bandstop ladder is singular at exactly
-        f0 (the shunt resonator's admittance diverges, H → 0): the honest
-        −∞/nan limit — keep verification grids off-exact-center (verify
-        masks the point) or read the shoulders."""
+        """20·log10 of the side's metric: |H| in dB (voltage-driven) or
+        |Z_t| in dB-ohm (current-driven).  A bandstop ladder is singular
+        at exactly f0 on every side (Omega → ±inf; the network's evaluation
+        there is the honest −∞/nan limit — keep verification grids
+        off-exact-center, verify masks the point, or read the shoulders)."""
         f = np.atleast_1d(np.asarray(f_hz, dtype=float))
         with np.errstate(divide="ignore", invalid="ignore"):
-            mag = np.abs(self.transfer(2j * np.pi * f))
+            if self.side == "current":
+                mag = np.abs(self.transfer_zt(2j * np.pi * f))
+            else:
+                mag = np.abs(self.transfer(2j * np.pi * f))
             return 20.0 * np.log10(mag)
 
     def describe(self) -> str:
         if self.side == "load":
             term = (f"R_S = 0 (shorted — ideal voltage source), "
+                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+        elif self.side == "current":
+            term = (f"R_S = inf (open — ideal current source), "
                     f"R_L = {self.r0:g} ohm — singly terminated at the load")
         else:
             term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
@@ -786,9 +829,11 @@ class STBandLadder:
         lines = [head]
         for i, el in enumerate(self.elements, start=1):
             lines.append(f"  {i}. {el.describe()}")
+        metric = ("|Z_t| = |V_out/I_src| (dB-ohm)"
+                  if self.side == "current" else "|H| = |V_out/V_src|")
         lines.append("  note: S-parameters / transducer gain are undefined "
-                     "for singly-terminated ladders; the verified metric is "
-                     "|H| = |V_out/V_src|")
+                     f"for singly-terminated ladders; the verified metric is "
+                     f"{metric}")
         return "\n".join(lines)
 
     def verify(self, f_hz=None, tol_db: float | None = None) -> float:
@@ -818,6 +863,9 @@ class STBandLadder:
             raise ValueError("verify frequencies must be positive and finite")
         omega = band_map_omega(f, self.band[0], self.band[1], self.response)
         target_db = _butterworth_spec_db(self.order, omega)
+        if self.side == "current":
+            # |Z_t|² = r0²/(1+|Omega|^2N) — the same target in dB-ohm
+            target_db = target_db + 20.0 * math.log10(self.r0)
         got_db = self.transfer_db(f)
         mask = ~np.isfinite(got_db) & ~np.isfinite(target_db)
         if self.response == "bandstop":
@@ -908,15 +956,10 @@ def _st_band(n: int, r0: float, f1: float, f2: float, side: str,
 
     Verification is doubly chained: ``st_lowpass`` self-verifies the
     normalized LP prototype (order-aware tolerance), then the band ladder
-    re-verifies against the composed band spec |H|² = 1/(1+|Omega|^{2N}).
+    re-verifies against the composed band spec |H|² = 1/(1+|Omega|^{2N})
+    (or |Z_t|² = r0²/(1+|Omega|^{2N}) for the current-driven side).
     """
     _check_order_side(n, side)
-    if side == "current":
-        raise ValueError(
-            "current-driven (R_S = inf) band ladders are roadmap — the "
-            "band engine's verified metric is |H| = V_out/V_src, undefined "
-            "for current drive; a transimpedance verify "
-            "(Z_t = r0/B_N(Omega)) must be derived and pinned first")
     _validate_band(f1, f2)
     _check_scale(r0, math.sqrt(f1 * f2))
     # normalized prototype: wc = 2π·fc = 1 rad/s  ⇒  fc = 1/(2π) Hz
@@ -941,8 +984,11 @@ def st_bandpass(n: int, r0: float, f1: float, f2: float,
 
     with B = 2π(f2−f1), w0² = (2πf1)(2πf2).  ``side`` selects the
     terminations exactly as for LP/HP ("load": R_S = 0, R_L = r0;
-    "source": R_S = r0, R_L = ∞).  Realized order = 2·n; the verified
-    metric is |H|² = 1/(1+|Omega|^{2N}), Omega = (w²−w0²)/(B·w).
+    "source": R_S = r0, R_L = ∞; "current": R_S = ∞, R_L = r0 — verified
+    via the transimpedance |Z_t|² = r0²/(1+|Omega|^{2N}), dB-ohm, the
+    J-dual of the load side).  Realized order = 2·n; the verified metric
+    for the voltage-driven sides is |H|² = 1/(1+|Omega|^{2N}),
+    Omega = (w²−w0²)/(B·w).
     """
     return _st_band(n, r0, f1, f2, side, "bandpass")
 
@@ -957,7 +1003,9 @@ def st_bandstop(n: int, r0: float, f1: float, f2: float,
         BS series arm g  ->  tank Lp = g·r0·B/w0²,  Cp = 1/(g·r0·B)  (series)
         BS shunt  arm g  ->  branch Ls = r0/(g·B),  Cs = g·B/(r0·w0²)  (shunt)
 
-    Realized order = 2·n; |H|² = 1/(1+|Omega|^{2N}), Omega = B·w/(w0²−w²).
-    The ladder is singular (H → 0) at exactly f0 — the rejection pole.
+    Realized order = 2·n; |H|² = 1/(1+|Omega|^{2N}), Omega = B·w/(w0²−w²)
+    (voltage-driven sides; side="current" verifies |Z_t|² =
+    r0²/(1+|Omega|^{2N}) in dB-ohm).  The ladder is singular (metric → 0)
+    at exactly f0 — the rejection pole.
     """
     return _st_band(n, r0, f1, f2, side, "bandstop")
