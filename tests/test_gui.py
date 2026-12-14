@@ -275,3 +275,172 @@ def test_asym_stale_checkbox_cannot_leak(win):
     win.on_design()
     assert "asym" not in win.lbl_info.text()
     assert "realized order" in win.lbl_info.text()
+
+
+# -- SPICE export affordance ------------------------------------------------
+
+def _analog_lp(win, order=3):
+    """Switch to a clean analog lowpass design (no red caption)."""
+    _set_domain(win, "analog")
+    win.sp_order.setValue(order)
+    win.on_design()
+    assert "red" not in win.lbl_info.text()
+
+
+def test_spice_export_button_and_help(win):
+    assert "SPICE" in win.btn_spice.text()
+    from filterlab.ui.main_window import HELP
+    assert "export" in HELP
+    # the help text must carry the model disclosures, not just the pitch
+    assert "Tow-Thomas" in HELP["export"]
+    assert "unity buffers" in HELP["export"]
+
+
+def test_default_spice_name():
+    from filterlab.core import FilterSpec
+    from filterlab.ui.main_window import _default_spice_name
+    spec = FilterSpec(approx=Approximation.BUTTERWORTH,
+                      ftype=FilterType.LOWPASS, order=5, cutoff_hz=1e3)
+    assert (_default_spice_name(spec, 5)
+            == "filterlab_butterworth_lowpass_5.cir")
+    spec = FilterSpec(approx=Approximation.CHEBYSHEV1,
+                      ftype=FilterType.BANDPASS, order=3, order_hi=5,
+                      cutoff_hz=1e3, cutoff2_hz=1e4, rp_db=0.25,
+                      asymmetric=True)
+    assert (_default_spice_name(spec, 8)
+            == "filterlab_chebyshev1_bandpass_3x5.cir")
+
+
+def test_export_spice_writes_verified_netlist(win, tmp_path):
+    _analog_lp(win, order=3)
+    p = tmp_path / "out.cir"
+    m = win._export_spice(p, n_grid=401)
+    assert m["verified"] and m["deviation"] <= 1e-10
+    text = p.read_text()
+    assert text.startswith("* FilterLab")
+    assert "VS in 0 AC 1" in text
+    assert text.rstrip().endswith(".end")
+
+
+def test_export_spice_default_grid_is_the_ship_contract(win, tmp_path):
+    """No n_grid override: the writer's own default grid — what the button
+    actually ships.  Pinned by matching an explicit default-sized run."""
+    _analog_lp(win, order=4)
+    p = tmp_path / "ship.cir"
+    m_default = win._export_spice(p)
+    assert m_default["verified"] and m_default["deviation"] <= 1e-10
+    m_explicit = win._export_spice(p, n_grid=4001)
+    assert m_default["n_grid"] == m_explicit["n_grid"]
+
+
+def test_export_spice_asym_bp_carries_tt_disclosure(win, tmp_path):
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(
+        win.cb_approx.findData(Approximation.CHEBYSHEV1))
+    _set_bandpass(win)
+    win.ck_asym.setChecked(True)
+    win.sp_order.setValue(3)
+    win.sp_order_hi.setValue(5)
+    win.sp_cutoff.setValue(1000)
+    win.sp_cutoff2.setValue(10000)
+    win.sp_rp.setValue(0.25)
+    win.on_design()
+    assert "asym-bandpass N=3+5" in win.lbl_info.text()
+    p = tmp_path / "asym.cir"
+    m = win._export_spice(p, n_grid=401)
+    assert m["verified"] and m["deviation"] <= 1e-10
+    assert "Tow-Thomas" in p.read_text()   # MFB slot disclosure
+
+
+def test_export_spice_refuses_digital_domains(win, tmp_path):
+    for domain in ("iir", "fir"):
+        _set_domain(win, domain)
+        with pytest.raises(ValueError, match="analog"):
+            win._export_spice(tmp_path / f"{domain}.cir")
+        assert not (tmp_path / f"{domain}.cir").exists()
+
+
+def test_export_spice_refuses_invalid_form(win, tmp_path):
+    """A form that cannot design cannot export: the same loud refusal the
+    Design button shows, never a stale or wrong netlist."""
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(
+        win.cb_approx.findData(Approximation.ELLIPTIC))
+    _set_bandpass(win)
+    win.ck_asym.setChecked(True)
+    win.sp_order.setValue(3)
+    win.sp_order_hi.setValue(3)
+    win.sp_cutoff.setValue(1000)
+    win.sp_cutoff2.setValue(3000)
+    win.sp_rp.setValue(3.0)
+    win.sp_rs.setValue(1.0)                  # rs <= rp: invalid
+    win.on_design()
+    assert "red" in win.lbl_info.text()
+    p = tmp_path / "bad.cir"
+    with pytest.raises(ValueError, match="rs_db"):
+        win._export_spice(p)
+    assert not p.exists()
+
+
+def test_export_button_writes_and_reports(win, tmp_path, monkeypatch):
+    import filterlab.ui.main_window as mw
+    _analog_lp(win, order=3)
+    p = tmp_path / "via_button.cir"
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(p), "")))
+    win._on_export_spice()                   # must not raise
+    assert p.exists()
+    msg = win.statusBar().currentMessage()
+    assert "verified by simulation" in msg
+    assert str(p) in msg
+
+
+def test_export_button_cancel_writes_nothing(win, tmp_path, monkeypatch):
+    import filterlab.ui.main_window as mw
+    _analog_lp(win, order=3)
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: ("", "")))
+    win._on_export_spice()                   # must not raise
+    assert win.statusBar().currentMessage() == ""
+    assert not any(tmp_path.iterdir())
+
+
+def test_export_button_reports_verification_failure(win, tmp_path,
+                                                    monkeypatch):
+    """A failed verification is reported, not hidden — and the message says
+    the file must not be used."""
+    import filterlab.exports as exports_mod
+    import filterlab.ui.main_window as mw
+    from filterlab.spice_sim import SpiceVerificationError
+    _analog_lp(win, order=3)
+    p = tmp_path / "doomed.cir"
+
+    def boom(cascade, path, **kwargs):
+        raise SpiceVerificationError(
+            "max |H_sim/H_ref - 1| = 9e1 > tol 1e-10 — refusing to ship "
+            "(test)")
+
+    monkeypatch.setattr(exports_mod, "write_active_spice", boom)
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(p), "")))
+    win._on_export_spice()                   # must not raise
+    msg = win.statusBar().currentMessage()
+    assert "failed" in msg and "refusing to ship" in msg
+    assert "do not use" in msg
+
+
+def test_export_button_digital_shows_red_not_crash(win, monkeypatch):
+    """Digital domain: the refusal goes to the red caption before any dialog
+    is even opened (a save dialog for a digital design would be a lie —
+    there is nothing to export)."""
+    import filterlab.ui.main_window as mw
+
+    def no_dialog(*a, **k):                  # must never be reached
+        raise AssertionError("save dialog opened for a digital domain")
+
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
+                        staticmethod(no_dialog))
+    _set_domain(win, "fir")
+    win._on_export_spice()
+    assert "red" in win.lbl_info.text()
+    assert "analog" in win.lbl_info.text()

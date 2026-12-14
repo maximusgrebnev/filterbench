@@ -4,6 +4,11 @@ The chart section is a QTabWidget: a combined "Summary" tab plus one tab per
 chart (magnitude / phase / group-delay / pole-zero).  Each tab has its own
 canvas and zoom toolbar.  Context help ``?`` popups sit beside every parameter
 control; a caption above the tabs describes the current design.
+
+Below the form, "Export SPICE…" writes the current analog design as a
+simulation-verified netlist (the same contract as the CLI's ``--spice``:
+write, re-read from disk, simulate, compare against the cascade transfer
+before the file counts as shipped).
 """
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -205,6 +211,25 @@ HELP = {
         "Kaiser). Typical range 2-10: beta ≈ 2 gives ~-30 dB stopband, "
         "beta ≈ 6 gives ~-60 dB, beta ≈ 9 gives ~-100 dB."
     ),
+    "export": (
+        "Export SPICE netlist\n\n"
+        "Writes the current analog design as a SPICE netlist of the active "
+        "cascade (Sallen-Key / MFB / Tow-Thomas / RC stages + gain stage), "
+        "then RE-SIMULATES the written file and compares V(vout) against "
+        "the verified cascade transfer before the export counts as shipped "
+        "— the status line reports the measured worst deviation and the "
+        "frequency where it occurs.\n\n"
+        "Model disclosures (also written into the netlist header): op-amps "
+        "are ideal E sources; inverting gain blocks are G+E pairs; passive "
+        "CR/RC stages drive unity buffers (raw chaining loads adjacent "
+        "stages); MFB band-pass slots are equivalent Tow-Thomas blocks. "
+        "Device set is the linear .ac subset R/C/L/V/I/E/G that ngspice "
+        "and LTspice both accept.\n\n"
+        "Digital IIR / FIR designs have no SPICE export — the export "
+        "covers the analog active cascade; digital filters are z-domain "
+        "objects with no analog circuit to netlist. The same export is "
+        "available headlessly as 'design --spice PATH' on the CLI."
+    ),
 }
 
 CHART_HELP = (
@@ -219,6 +244,22 @@ CHART_HELP = (
     "(poles inside the unit circle ⇒ stable). For FIR, the impulse response.\n"
     "Digital designs use a linear frequency axis from 0 to fs/2 (Nyquist)."
 )
+
+
+def _default_spice_name(spec: FilterSpec, realized_order: int) -> str:
+    """Predictable default filename for the SPICE save dialog.
+
+    ``filterlab_<approx>_<type>_<order>.cir`` — the order tag is the
+    realized pole count, except for asymmetrical bandpass where the leg
+    pair (``<lo>x<hi>``) is the meaningful identity (the realized order is
+    their sum, recoverable from the legs).
+    """
+    if (spec.asymmetric and spec.order is not None
+            and spec.order_hi is not None):
+        tag = f"{spec.order}x{spec.order_hi}"
+    else:
+        tag = str(realized_order)
+    return f"filterlab_{spec.approx.value}_{spec.ftype.value}_{tag}.cir"
 
 
 class HelpDialog(QDialog):
@@ -544,7 +585,18 @@ class FilterLabWindow(QMainWindow):
 
         self.btn_design = QPushButton("Design")
         self.btn_design.clicked.connect(self.on_design)
-        form.addRow(self.btn_design)
+        self.btn_spice = QPushButton("Export SPICE…")
+        self.btn_spice.setToolTip(
+            "Write a simulation-verified SPICE netlist of the current "
+            "analog design (active cascade)")
+        self.btn_spice.clicked.connect(self._on_export_spice)
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(6)
+        btn_row.addWidget(self.btn_design, 1)
+        btn_row.addWidget(self.btn_spice, 1)
+        btn_row.addWidget(self._help_button("export"))
+        form.addRow(btn_row)
 
         self.lbl_info = QLabel("")
         self.lbl_info.setWordWrap(True)
@@ -658,16 +710,104 @@ class FilterLabWindow(QMainWindow):
         self.lbl_chart_desc.setText("")
         self._clear_all()
 
+    # -- SPICE export -----------------------------------------------------
+    # Capacitor choice for the active-cascade export — the same default the
+    # CLI uses; the netlist header discloses it ("C = ... nF").
+    CAP = 10e-9
+
+    def _spec_from_form(self) -> FilterSpec:
+        """FilterSpec for the current widget state (analog/IIR form rows)."""
+        ftype = FilterType(self.cb_type.currentData())
+        is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+        # Asym BP is a bandpass-only cascade construction (gated here so a
+        # stale checkbox can never leak into a non-band spec).
+        asym = bool(is_band and ftype is FilterType.BANDPASS
+                    and self.ck_asym.isChecked())
+        return FilterSpec(
+            approx=Approximation(self.cb_approx.currentData()),
+            ftype=ftype,
+            order=self._order_value(),
+            cutoff_hz=self.sp_cutoff.value(),
+            cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
+            rp_db=self.sp_rp.value(),
+            rs_db=self.sp_rs.value(),
+            fstop_hz=self.sp_fstop.value(),
+            asymmetric=asym,
+            order_hi=(self.sp_order_hi.value() if asym else None),
+        )
+
+    def _build_export(self):
+        """``(cascade, spec)`` for the *current form state* — analog only.
+
+        The cascade is rebuilt from the widgets on every call: the export
+        always corresponds to what the window would design right now, never
+        to a stale cache.  Raises on a digital domain, an invalid spec, or a
+        synthesis refusal — the caller displays and ships nothing.
+        """
+        domain = self.cb_domain.currentData()
+        if domain != "analog":
+            raise ValueError(
+                "SPICE export covers the analog active cascade — switch the "
+                f"domain from {domain!r} to analog first")
+        from ..active_cascade import ActiveSynthesisError, active_cascade
+        spec = self._spec_from_form()
+        proto = design_prototype(spec)
+        try:
+            casc = active_cascade(proto.poles, proto.zeros, proto.gain,
+                                  cap=self.CAP)
+        except (ActiveSynthesisError, ValueError, NotImplementedError) as e:
+            raise ValueError(f"component synthesis: {e}") from e
+        return casc, spec
+
+    def _export_spice(self, path, **kwargs):
+        """Write the verified SPICE netlist for the current design to
+        *path*; returns :func:`write_active_spice`'s metrics dict.
+
+        Raises on any domain / design / synthesis / simulator failure —
+        never writes a file it cannot stand behind.  (Tests and scripts call
+        this directly; the button handler adds the save dialog.)
+        """
+        from ..exports import write_active_spice
+        casc, _ = self._build_export()
+        return write_active_spice(casc, path, **kwargs)
+
+    def _on_export_spice(self):
+        try:
+            casc, spec = self._build_export()
+        except (ValueError, NotImplementedError, MaxOrderError,
+                OverflowError) as e:
+            self._fail(e)                    # red caption, charts cleared
+            return
+        from ..exports import write_active_spice
+        from ..spice_sim import (SpiceParseError, SpiceSingularError,
+                                 SpiceVerificationError)
+        default = _default_spice_name(spec, len(casc.poles))
+        path, _flt = QFileDialog.getSaveFileName(
+            self, "Save SPICE netlist", default,
+            "SPICE netlist (*.cir);;All files (*)")
+        if not path:
+            return                           # cancelled: nothing written,
+                                             # nothing claimed
+        try:
+            m = write_active_spice(casc, path)
+        except (SpiceParseError, SpiceSingularError,
+                SpiceVerificationError, OSError) as e:
+            self.statusBar().showMessage(
+                f"SPICE export failed: {e}  —  any file at that path is "
+                "unverified; do not use it", 15000)
+            return
+        self.statusBar().showMessage(
+            f"Wrote {path}  —  verified by simulation: max "
+            f"|H_sim/H_ref - 1| = {m['deviation']:.3e} over {m['n_grid']} "
+            f"points (tol {m['tol']:.0e}, worst at {m['f_worst']:.6g} Hz)",
+            20000)
+
     def on_design(self):
         domain = self.cb_domain.currentData()
         # currentData() hands back plain strings for str-Enum payloads —
         # coerce explicitly so downstream `is` comparisons are safe.
         ftype = FilterType(self.cb_type.currentData())
         is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
-        # Asym BP is a bandpass-only cascade construction (gated again here
-        # so a stale checkbox can never leak into a non-band spec).
-        asym = bool(is_band and ftype is FilterType.BANDPASS
-                    and self.ck_asym.isChecked())
 
         try:
             if domain == "fir":
@@ -694,32 +834,10 @@ class FilterLabWindow(QMainWindow):
                 return
 
             if domain == "iir":
-                spec = FilterSpec(
-                    approx=Approximation(self.cb_approx.currentData()),
-                    ftype=ftype,
-                    order=self._order_value(),
-                    cutoff_hz=self.sp_cutoff.value(),
-                    cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
-                    rp_db=self.sp_rp.value(),
-                    rs_db=self.sp_rs.value(),
-                    fstop_hz=self.sp_fstop.value(),
-                    asymmetric=asym,
-                    order_hi=(self.sp_order_hi.value() if asym else None),
-                )
+                spec = self._spec_from_form()
                 dig = design_iir(spec, self.sp_fs.value())
             else:
-                spec = FilterSpec(
-                    approx=Approximation(self.cb_approx.currentData()),
-                    ftype=ftype,
-                    order=self._order_value(),
-                    cutoff_hz=self.sp_cutoff.value(),
-                    cutoff2_hz=(self.sp_cutoff2.value() if is_band else None),
-                    rp_db=self.sp_rp.value(),
-                    rs_db=self.sp_rs.value(),
-                    fstop_hz=self.sp_fstop.value(),
-                    asymmetric=asym,
-                    order_hi=(self.sp_order_hi.value() if asym else None),
-                )
+                spec = self._spec_from_form()
                 proto = design_prototype(spec)
                 resp = analyze(proto)
                 self._render_all(proto, resp, spec.cutoff_hz)
