@@ -138,13 +138,11 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
     path = Path(path)
     els = ladder.elements
     n_nodes = len(els)
-    head = (f"* FilterLab: Butterworth {ladder.response} LC ladder, "
-            f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, "
-            f"R_S=R_L={ladder.r_source:g} ohm"
+    term = (f"R_S=R_L={ladder.r_source:g} ohm"
             if ladder.r_source == ladder.r_load else
-            f"* FilterLab: Butterworth {ladder.response} LC ladder, "
-            f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, "
             f"R_S={ladder.r_source:g}, R_L={ladder.r_load:g} ohm")
+    head = (f"* FilterLab: {ladder.response} LC ladder, "
+            f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, {term}")
     lines = [head,
              f"VS in 0 AC 1",
              f"RS in n1 {ladder.r_source:.6g}"]

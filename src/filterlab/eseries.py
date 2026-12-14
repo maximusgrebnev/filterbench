@@ -94,7 +94,8 @@ class RoundingReport:
     series: str
     elements: list[ElementRounding]
     max_abs_deviation_pct: float
-    fc_shift_pct: float          # realized -3 dB point shift, % (nan: n/a)
+    fc_shift_pct: float          # -3.01 dB point shift (rounded vs nominal),
+                                 # % — nan when not bracketed (honest n/a)
     passband_max_delta_db: float  # max |ΔG_T| over [0.2·fc, fc]
     stopband_delta_db: float      # ΔG_T at 2·fc (rounded − nominal)
 
@@ -104,7 +105,7 @@ class RoundingReport:
         lines.extend(e.describe() for e in self.elements)
         lines.append(f"  max element deviation: {self.max_abs_deviation_pct:.2f} %")
         fc = "n/a" if math.isnan(self.fc_shift_pct) else f"{self.fc_shift_pct:+.2f} %"
-        lines.append(f"  -3 dB point shift: {fc}")
+        lines.append(f"  -3 dB point shift (vs nominal): {fc}")
         lines.append(f"  passband G_T change (0.2fc..fc): up to "
                      f"{self.passband_max_delta_db:.3f} dB")
         lines.append(f"  stopband G_T change: {self.stopband_delta_db:+.3f} dB "
@@ -135,6 +136,29 @@ def round_ladder(ladder, series: str = "E24"):
     return rounded_ladder, report
 
 
+def _minus3db_point(ladder, fc: float, target: float) -> float:
+    """Bisection-locate the ladder's *target*-dB point near *fc*.
+
+    G_T is monotonic in the transition region for LP and HP ladders, so a
+    bracketed bisection converges; returns nan when the target is not
+    bracketed within [fc/8, fc·8] (honest "n/a" instead of a wild guess).
+    """
+    from .lc import ladder_gt_db
+    lo, hi = fc / 8.0, fc * 8.0
+    g_lo = ladder_gt_db(ladder, np.array([lo]))[0]
+    g_hi = ladder_gt_db(ladder, np.array([hi]))[0]
+    if not ((g_lo <= target <= g_hi) or (g_hi <= target <= g_lo)):
+        return float("nan")
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        g_mid = ladder_gt_db(ladder, np.array([mid]))[0]
+        if (g_lo <= target) == (g_mid <= target):
+            lo, g_lo = mid, g_mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def _reverify(nominal, rounded, series, entries) -> RoundingReport:
     from .lc import ladder_gt_db
 
@@ -147,21 +171,16 @@ def _reverify(nominal, rounded, series, entries) -> RoundingReport:
     d_stop = float(ladder_gt_db(rounded, f_stop)[0]
                    - ladder_gt_db(nominal, f_stop)[0])
 
-    # Realized -3 dB point by bisection (G_T is monotonic for LP and HP).
+    # Realized -3 dB point by bisection (G_T is monotonic for LP and HP),
+    # measured as a *shift*: rounded point vs the nominal ladder's own -3 dB
+    # point.  For Butterworth the nominal point is the cutoff itself; for
+    # Chebyshev it sits beyond the -Rp band edge, and comparing against the
+    # cutoff would fold that natural offset into the "rounding" number.
     target = -3.0102999566398140
-    lo, hi = fc / 8.0, fc * 8.0
-    g_lo = ladder_gt_db(rounded, np.array([lo]))[0]
-    g_hi = ladder_gt_db(rounded, np.array([hi]))[0]
-    if g_lo <= target <= g_hi or g_hi <= target <= g_lo:
-        for _ in range(80):
-            mid = 0.5 * (lo + hi)
-            g_mid = ladder_gt_db(rounded, np.array([mid]))[0]
-            if (g_lo <= target) == (g_mid <= target):
-                lo, g_lo = mid, g_mid
-            else:
-                hi = mid
-        fc_realized = 0.5 * (lo + hi)
-        fc_shift = 100.0 * (fc_realized - fc) / fc
+    fc_realized = _minus3db_point(rounded, fc, target)
+    fc_nominal = _minus3db_point(nominal, fc, target)
+    if math.isfinite(fc_realized) and math.isfinite(fc_nominal):
+        fc_shift = 100.0 * (fc_realized - fc_nominal) / fc_nominal
     else:
         fc_shift = float("nan")
 

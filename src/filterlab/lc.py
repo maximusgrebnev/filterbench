@@ -116,9 +116,12 @@ class LCLadder:
     def cutoff_rad(self) -> float:
         return 2.0 * np.pi * self.cutoff_hz
 
-    def describe(self) -> str:
-        head = (f"Butterworth {self.response} LC ladder, N={self.order}, "
-                f"fc={self.cutoff_hz:g} Hz, R_S=R_L={self.r_source:g} ohm:")
+    def describe(self, approx: str = "Butterworth") -> str:
+        term = (f"R_S=R_L={self.r_source:g} ohm"
+                if self.r_source == self.r_load else
+                f"R_S={self.r_source:g}, R_L={self.r_load:g} ohm")
+        head = (f"{approx} {self.response} LC ladder, N={self.order}, "
+                f"fc={self.cutoff_hz:g} Hz, {term}:")
         lines = [head]
         for el in self.elements:
             lines.append(f"  {el.describe()}")
