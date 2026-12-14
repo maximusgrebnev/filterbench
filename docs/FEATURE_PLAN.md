@@ -96,8 +96,8 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Finite-Q analysis (coil Q as series R) | ✅ done (ba78e53 — `LCElement.r_series` + `with_coil_q`; Q→∞ recovers the ideal ladder <1e-6 dB; passivity G_T+|S11|²≤1) |
 | Sensitivity & Monte-Carlo (element tolerance yield) | ✅ done (42967d2 — `montecarlo.py` central-difference sensitivity + full non-linear MC yield; zero-tol = nominal exactly) |
 | Part tolerances / E-series selection (CapCompute/ResisSelect analog) | ✅ done (f64ac54 — `eseries.py` IEC 60063 tables, `round_ladder` degradation report, fc-shift bisection) |
-| Element splitting/balancing, negative elements | ⬜ missing (Tier 2) |
-| Norton / π / T / Kuroda / Richards / LC transforms | ⬜ missing (Tier 2 — classical, verifiable) |
+| Element splitting/balancing, negative elements | 🟡 splitting ✅ (089b10f — `split_element`: n identical arms sharing the immittance, S-identical <1e-13; composites refused).  Balancing + negative-element *display* open — Norton absorbs negatives where realizable and refuses otherwise (089b10f) |
+| Norton / π / T / Kuroda / Richards / LC transforms | 🟡 Norton ✅ + π↔T ✅ + scaling ✅ (089b10f — `lc_transforms.py`: `norton_transform` both sides, `pi_to_t`/`t_to_pi` star-delta, `scale_impedance`/`scale_frequency`; ABCD theorem M'=[[A/n,nB],[C/n,nD]] ⇒ S11/S21/G_T pointwise identical, G3OTK published anchor exact; Kuroda/Richards **open** — need distributed TL resonators/90° segments, outside the lumped chain model) |
 | Complex terminations | ⬜ missing (Tier 2) |
 | Parasitic models (lead L, shunt C, node C) | 🟡 engine supports arbitrary RLC branches; no curated models yet |
 | S-parameter / SPICE import-export, Touchstone | ✅ export + import — export (c4e8ec8 — `.s2p` column-major 2-port + SPICE netlist for LC ladders); import (656ef53 — v1 reader: RI/MA/DB × HZ/KHZ/MHZ/GHZ, spec-verified column-major 2-port order, honest refusal of v2 / ≥3-port / malformed; `filterlab s2p` inspect CLI) |
@@ -204,8 +204,14 @@ defining property always (edge exactness, stability, symmetry, limits).
      τ(ω₀)=4Q/ω₀ design rule, cascade); equalize-one-filter-to-target ✅
      (3de17e7 — least-squares section fit + flat target, multi-start, honest
      refusal above tolerance).
-16. **LC transforms**: Norton/π/T, Kuroda, Richards; singly-terminated variants;
-    element splitting; complex terminations.
+16. **LC transforms**: Norton/π/T ✅ (089b10f — `lc_transforms.py`:
+     `norton_transform` load+source sides with absorb-or-refuse negative
+     branches, `pi_to_t`/`t_to_pi` star-delta, `split_element`,
+     `scale_impedance`/`scale_frequency`; ABCD theorem + G3OTK published
+     anchor + first-principles Y-matrix verification); Kuroda, Richards ⬜
+     (distributed-element transforms — out of the lumped chain model);
+     singly-terminated variants ⬜; complex terminations ⬜; element
+     splitting ✅ (089b10f).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
      (28f63fb — virtual-resistance method; single-element proven impossible for
      distinct real resistances); distributed/stub/multi-point/broadband ⬜.
@@ -467,3 +473,39 @@ left open, not stubbed.
 first), resonant-arm elliptic/Cheb2 synthesis (the remaining half of #9),
 ladder synthesis variants (Norton/π/T/Kuroda), asymmetrical bandpass /
 multi-band.
+
+### 2026-12-14 — LC ladder transforms: Norton / π↔T / splitting / scaling (roadmap #16)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #16 Norton transformation | 089b10f | `lc_transforms.py` — `norton_transform(ladder, index, ratio, side=…)`: series arm Z → π of like reactances (Z_A = nZ/(n−1), Z_B = nZ, Z_C = −n²Z/(n−1); C: CA=C(n−1)/n, CB=C/n, CC=C(1−n)/n²; L: CA=Ln/(n−1), CB=Ln, CC=Ln²/(1−n)) with everything right of the arm + R_L scaled by n²; `side="source"` mirrors via reverse→transform→reverse (R_S scaled — the manual's Set-Source-Res / zigzag source-resistance operation). Negative branches absorb into same-family lossless shunt neighbours or the transform **refuses** (Commercial Filter CAD' "not realizable" case); `NortonTransform` report carries raw branch values + absorption flags. | **Theorem (derived + tested)**: M′ = [[A/n, nB], [C/n, nD]] for ANY left/right networks (π ABCD = diag(1/n,n)·[[1,n²Z],[0,1]] via the identity Y_A(1+nZ·Y_C)+Y_C = 0; right-scaling conjugates by diag(n,1/n)) ⇒ Z_in unchanged ⇒ **S11, S21, G_T pointwise identical**, H′ = n·H (load) / H/n (source), delivered power invariant. Checked on `ladder_abcd` at complex s to 1e-12; S-invariance <1e-12 over sweeps; **published G3OTK anchor reproduced exactly**: series C 8.93 p, n=√2.2 → branches 2.9094/6.0206/−1.9615 pF (published 2.91/6.02/−1.96), absorbed 238.31/109.13 pF (238.3/109.1), scaled L 2.2 µ + R_L 5588 Ω (2.2µ/5588). Source side: R_S′=n²R_S, S11/S21 identical (⇒ S22 too, lossless reciprocal S22=−S11), H′=H/n. |
+| #16 Star-delta π↔T | 089b10f | `pi_to_t`/`t_to_pi`: three like **lossless** reactances in shunt–series–shunt / series–shunt–series windows; L: L₁₂=L_l+L_r+L_lL_r/L_g family; C: C₁₂=C_lC_r/(C_l+C_r+C_g) family (delta→star: L product-of-adjacent/sum, C pairwise-sum/opposite). Lossy arms, mixed families, composites, short windows all refuse. | First-principles 3-terminal **Y-matrices** (Δ direct, Y Kron-reduced at the star node) at two complex s, both families, both directions, <1e-10·scale; value round-trips 1e-12; S11/S21 identical <1e-12 on real ladder sections (C π on the G3OTK ladder, L π on a 3-element ladder). |
+| #16 Splitting + scaling | 089b10f | `split_element` (n identical arms sharing the immittance: series L→n×(L/n,R_s/n), series C→n×nC, shunt C→n×(C/n), shunt L→n×(nL,nR_s); composites refuse); `scale_impedance` (L·k, C/k, R_s·k, R_S/R_L·k — composites keep f₀); `scale_frequency` (all L,C ÷k — S_new(k·f)=S_old(f), cutoff/band ×k). | Split: S-identity <1e-13 for every pure kind × {3,4}, element/order/termination bookkeeping exact. Impedance scale: S-invariant <1e-13 + **end-to-end `verify_butterworth`** still passes on the scaled N=5 ladder (same G_T ⇒ same error <1e-12); composite resonances invariant 1e-12 over k∈{0.5,2.5,10}. Frequency scale: S_new(kf)=S_old(f) <1e-13 + Butterworth re-verification at the new cutoff. Norton∘split composition stays invariant. |
+
+Honesty caught by the tests (again): the first cut absorbed **inductor**
+branches by linear value addition — wrong; parallel inductances combine as
+admittances (1/L = 1/L₁ + 1/L₂: 200 µ ∥ −8 µ = −8.33 µ, *not* 192 µ).  The
+L-family ABCD/S-invariance anchors failed loudly (diff ~10³), the fix
+(`_absorb_shunt`, family-aware, lossy-neighbour and singular-combination
+refusals) is now pinned by hand-computed absorbed values (1 µ∥3 µ = 0.75 µ;
+4.5 µ∥−9 µ = 9 µ; 1 µ∥−2 µ = 2 µ).  Capacitor absorption (plain addition)
+was always right — the G3OTK anchor never caught the L-family bug because
+its π is all-capacitor.
+
+Structural finding worth recording: in a strictly alternating LP/HP ladder
+the neighbours of a series arm are always opposite-family shunts, so the
+negative π branch can never be absorbed — Norton on a plain Butterworth
+ladder **refuses at every position and ratio** (tested).  That is exactly
+why Commercial Filter CAD' Set-Source-Res workflow says "adding one capacitor and
+performing a Norton transformation" — the same-family shunt must exist
+first.  Kuroda/Richards stay open: both convert between lumped elements and
+distributed transmission-line stubs/90° segments (manual p. 12-91…93),
+outside the lumped chain model.
+
+Suite: **1067 passed, 14 skipped, 0 warnings** (+37).
+
+**Next: Tier 2 continues** — resonant-arm elliptic/Cheb2 synthesis (the
+remaining half of #9), Akerberg-Mossberg biquad (#14, connectivity first),
+asymmetrical bandpass / multi-band (#12), user stopband / transmission-zero
+placement (#13), singly-terminated LC variants + complex terminations
+(rest of #16).
