@@ -20,6 +20,11 @@ Topologies implemented
                          low-pass outputs from a lossy-integrator loop;
                          nodal-equation-verified closed forms, R3 sets Q,
                          R1 sets BP gain (see the class docstring).
+* ``akerberg_mossberg`` — Akerberg-Mossberg biquad (1974): band-pass +
+                          inverting low-pass from a lossy-integrator loop
+                          whose second integration is a matched Miller pair;
+                          nodal-equation-verified closed forms anchored to
+                          Raut & Swamy eqs. 8.37a/b (see the class docstring).
 
 Every routine is accompanied by a ``*_poles`` helper that reconstructs the
 section's pole locations from the returned component values, so the synthesis
@@ -39,6 +44,7 @@ __all__ = [
     "MFBBP",
     "StateVariable",
     "TowThomas",
+    "AkerbergMossberg",
     "BandStopPair",
     "TwinTNotch",
     "first_order_rc",
@@ -50,6 +56,8 @@ __all__ = [
     "svf_poles",
     "tow_thomas",
     "tow_thomas_poles",
+    "akerberg_mossberg",
+    "akerberg_mossberg_poles",
     "bandstop_pair",
     "twin_t_notch",
     "twin_t_notch_poles",
@@ -538,6 +546,152 @@ def tow_thomas(omega0: float, q: float, bp_gain: float = 1.0,
 
 def tow_thomas_poles(tt: TowThomas) -> np.ndarray:
     return np.roots([1.0, 1.0 / (tt.R3 * tt.C1), tt.omega0**2])
+
+
+# ---------------------------------------------------------------------------
+# Akerberg-Mossberg biquad (Miller-integrator loop)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AkerbergMossberg:
+    """Akerberg-Mossberg biquad (D. Akerberg & K. Mossberg, IEEE Trans. CAS-21
+    pp. 75-78, 1974 — the canonical LP+BP form drawn in Raut & Swamy,
+    "Modern Analog Filter Analysis and Design", Fig. 8.29; element names and
+    closed forms follow that figure and its eqs. 8.37a/b).
+
+    Three ideal op-amps.  A2 and A3 form the *Miller integrator* pair: a
+    matched inverting integrator followed by an inverting amplifier whose
+    outputs are equal and opposite when ``r1 = r2`` — the pairing that lets
+    op-amp imperfection errors cancel (the topology's raison d'etre; it shows
+    up only in finite-gain analysis, which is out of scope for the ideal
+    model used throughout this module).  Every element has one terminal at a
+    virtual-ground node:
+
+    * **A1** — inverting *lossy* summing integrator.  Its summing node
+      receives ``Vi`` through ``R`` and ``Vo2`` through ``R2``; the feedback
+      is ``R1`` in parallel with ``C1``.  Output ``Vo1`` is the **band-pass**.
+    * **A2** — inverting lossless integrator: ``Vo1`` enters through ``r``,
+      feedback ``C2``.  Output is the internal **low-pass** node, exposed
+      here as :meth:`h_lp2` (180 degrees from ``h_lp``).
+    * **A3** — inverting amplifier: ``Vo2i`` enters through ``r2``, feedback
+      ``r1``.  Output ``Vo2`` is the **inverting low-pass**, fed back to A1's
+      summing node through ``R2`` — the loop that sets omega0.
+
+    Nodal equations (the test suite solves these numerically as a 3x3 complex
+    linear system and checks them against the closed forms below, so the
+    algebra is verified against the circuit, not just itself):
+
+        Vo1·(1/R1 + s·C1) = −(Vi/R + Vo2/R2)
+        Vo2i·s·C2         = −Vo1/r
+        Vo2·(1/r1)        = −Vo2i·(1/r2)
+
+    Solution (the published eqs. 8.37a/b — anchored in the tests, which also
+    check the equal-element design against Carter SLOA058 / TI SNAA287 and
+    the Biolkova ICT00 numeric example):
+
+        D(s) = s^2 + s/(R1·C1) + r1/(C1·C2·r·r2·R2)
+        H_BP  = Vo1/Vi = −(s/(R·C1)) / D(s)
+        H_LP  = Vo2/Vi = −(r1/(C1·C2·R·r·r2)) / D(s)
+        H_LP2 = Vo2i/Vi =  (1/(R·r·C1·C2)) / D(s)
+
+        omega0^2 = r1/(C1·C2·r·r2·R2),    Q = omega0·R1·C1
+
+    Gains:  H_BP(j·omega0) = −R1/R (inverting, like Tow-Thomas);
+    H_LP(0) = −R2/R (inverting);  H_LP2(0) = +R2·r2/(R·r1), equal to +R2/R
+    when the Miller pair is matched (r1 = r2) — the two low-pass outputs are
+    180 degrees apart, exactly as in Tow-Thomas.  The band-pass −3 dB
+    bandwidth is exactly omega0/Q = 1/(R1·C1).
+
+    Tuning (exact dependencies in this form): R1 trims Q with omega0 and both
+    low-pass gains untouched, but the band-pass centre gain (−R1/R) rides
+    along — re-trim R to hold it; R scales *both* gain families (∝ 1/R)
+    leaving omega0/Q untouched; R2 sets the LP gain but rides omega0
+    (∝ 1/√R2) and Q (∝ 1/√R2) — the same non-orthogonality Tow-Thomas has;
+    r1 moves omega0 and Q together (∝ √r1 each); uniform C1 = C2 scaling
+    moves omega0 alone (Q is C-invariant).
+
+    In the ideal-op-amp model this topology is Tow-Thomas relabelled
+    (R↔R1_TT, R1↔R3_TT, R2↔R2_TT, r↔R4_TT, r2↔R5_TT, r1↔R6_TT); the Miller
+    pair's error-cancellation advantage requires finite op-amp gain modelling
+    and is **not** claimed here (documented limitation, not silently wrong).
+    The 1974 canonical form has no high-pass output; feed-forward input
+    networks add HP/notch variants (TI SNAA287 Fig. 1, Carter SLOA058
+    Figs. 27-30) — deferred, connectivity not pinned from public sources.
+    """
+
+    R: float
+    R1: float
+    R2: float
+    r: float
+    r1: float
+    r2: float
+    C1: float
+    C2: float
+
+    @property
+    def omega0(self) -> float:
+        return float(np.sqrt(
+            self.r1 / (self.C1 * self.C2 * self.r * self.r2 * self.R2)))
+
+    @property
+    def q(self) -> float:
+        return self.omega0 * self.R1 * self.C1
+
+    @property
+    def bandwidth(self) -> float:
+        """Band-pass −3 dB bandwidth, omega0/Q = 1/(R1·C1)."""
+        return 1.0 / (self.R1 * self.C1)
+
+    @property
+    def centre_gain(self) -> float:
+        """H_BP(j·omega0) — real and inverting (−R1/R)."""
+        return -self.R1 / self.R
+
+    def _d(self, s):
+        return s**2 + s / (self.R1 * self.C1) + self.omega0**2
+
+    def h_bp(self, s):
+        return -(s / (self.R * self.C1)) / self._d(s)
+
+    def h_lp(self, s):
+        return -(self.r1 / (self.C1 * self.C2 * self.R * self.r * self.r2)) \
+            / self._d(s)
+
+    def h_lp2(self, s):
+        return (1.0 / (self.R * self.r * self.C1 * self.C2)) / self._d(s)
+
+
+def akerberg_mossberg(omega0: float, q: float, bp_gain: float = 1.0,
+                      lp_gain: float = 1.0, cap: float = 10e-9) -> AkerbergMossberg:
+    """Synthesize an Akerberg-Mossberg biquad for (omega0, Q).
+
+    ``bp_gain`` is the band-pass centre magnitude |H_BP(j·omega0)| = R1/R;
+    ``lp_gain`` the DC magnitude of the (inverting) low-pass output, R2/R.
+    C1 = C2 = ``cap``; the Miller pair is synthesized **matched**
+    (r = r1 = r2) — the topology's defining constraint (SNAA287 sec. 3:
+    matched pair for stability; Commercial Filter CAD: the pair's outputs are
+    "equal and opposite"), and it makes the two low-pass outputs symmetric
+    (±lp_gain), exactly as the Tow-Thomas synthesizer's R5 = R6 choice does.
+
+    Design equations (inverting the section's closed forms; with r1 = r2 the
+    omega0 relation collapses to omega0^2 = 1/(C1·C2·r·R2)):
+        R1 = Q/(omega0·cap),
+        R  = R1/bp_gain = Q/(omega0·cap·bp_gain),
+        R2 = lp_gain·R,
+        r = r1 = r2 = 1/(omega0^2·cap^2·R2).
+    """
+    if (omega0 <= 0 or q <= 0 or cap <= 0 or bp_gain <= 0 or lp_gain <= 0):
+        raise ValueError("omega0, q, cap, bp_gain, lp_gain must be positive")
+    R1 = q / (omega0 * cap)
+    R = R1 / bp_gain
+    R2 = lp_gain * R
+    r_m = 1.0 / (omega0**2 * cap**2 * R2)
+    return AkerbergMossberg(R=R, R1=R1, R2=R2, r=r_m, r1=r_m, r2=r_m,
+                            C1=cap, C2=cap)
+
+
+def akerberg_mossberg_poles(am: AkerbergMossberg) -> np.ndarray:
+    return np.roots([1.0, 1.0 / (am.R1 * am.C1), am.omega0**2])
 
 
 # ---------------------------------------------------------------------------

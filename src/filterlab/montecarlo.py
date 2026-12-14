@@ -251,7 +251,10 @@ def stage_elements(stage) -> list[tuple[str, float]]:
             path = f"{prefix}{f.name}"
             if _dc.is_dataclass(val) and not isinstance(val, type):
                 _walk(val, path + ".")
-            elif f.name[:1] in ("R", "C") and isinstance(val, float):
+            elif f.name[:1].upper() in ("R", "C") and isinstance(val, float):
+                # case-insensitive on purpose: the Akerberg-Mossberg Miller
+                # pair uses the literature's lowercase r/r1/r2 (Raut & Swamy
+                # Fig. 8.29); no pre-existing stage has lowercase r*/c* fields
                 out.append((path, val))
 
     _walk(stage, "")
