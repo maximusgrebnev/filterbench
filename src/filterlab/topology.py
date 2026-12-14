@@ -106,8 +106,14 @@ class FirstOrderRC:
 class SallenKeyLP:
     """Sallen-Key low-pass section (equal R, equal C, op-amp gain K).
 
-    Transfer function:
+    Topology:  Vin --R1-- node A --R2-- node B (= V+);  C1: A -> Vout;
+    C2: B -> ground;  op-amp Vout = K·V+.
+
+    Transfer function (nodal-verified in the test suite — the 3x3 complex
+    linear system is solved numerically and compared against this form):
+
         H(s) = K / (s^2·R1·R2·C1·C2 + s·(R1·C1·(1-K) + R1·C2 + R2·C2) + 1)
+
     With R1=R2=R and C1=C2=C this reduces to Q = 1/(3-K), w0 = 1/(R·C).
     The stage's DC (passband) gain is K.
     """
@@ -128,6 +134,12 @@ class SallenKeyLP:
         a1 = self.R1 * self.C1 * (1 - self.K) + self.R1 * self.C2 + self.R2 * self.C2
         a2 = 1.0
         return float(np.sqrt(a0 * a2) / a1)
+
+    def h(self, s):
+        """H(s) = K / D(s) — DC gain K, rolls off as 1/s²."""
+        a0 = self.R1 * self.R2 * self.C1 * self.C2
+        a1 = self.R1 * self.C1 * (1 - self.K) + self.R1 * self.C2 + self.R2 * self.C2
+        return self.K / (a0 * s**2 + a1 * s + 1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -183,10 +195,25 @@ def sallen_key_lp_poles(sk: SallenKeyLP) -> np.ndarray:
 class SallenKeyHP:
     """Sallen-Key high-pass section (equal R, equal C, op-amp gain K).
 
-    Transfer function:
-        H(s) = K·s² / (s²·R1·R2·C1·C2 + s·(R1·C1·(1-K) + R1·C2 + R2·C2) + 1)
-    The two zeros at the origin block DC.  With equal R/C, as in the LP,
-    w0 = 1/(R·C) and Q = 1/(3-K).
+    Topology:  Vin --C1-- node A --C2-- node B (= V+);  R1: A -> Vout;
+    R2: B -> ground;  op-amp Vout = K·V+.
+
+    Transfer function (nodal-verified in the test suite — the 3x3 complex
+    linear system is solved numerically and compared against this form):
+
+        D(s) = s²·R1·R2·C1·C2 + s·(R1·C1·(1-K) + R1·C2 + R2·C2) + 1
+        H(s) = K·R1·R2·C1·C2·s² / D(s)
+
+    The two zeros at the origin block DC; the high-frequency gain is K
+    (the capacitors short, feeding V+ directly).  With equal R/C, as in
+    the LP,  w0 = 1/(R·C)  and  Q = 1/(3-K),  and D(s) = D̃(s)/w0² with
+    D̃(s) = s² + (w0/Q)s + w0², so H = K·s²/D̃(s).
+
+    History note: an earlier revision of this docstring carried the
+    numerator ``K·s²`` without the R1·R2·C1·C2 factor — dimensionally
+    wrong (the implied HF gain K/(R·C)² = K·w0² diverges with w0 instead
+    of equalling K).  The pole-only tests could not see a numerator
+    scale; the nodal test added with the notch-cascade work pins it.
     """
 
     R1: float
@@ -205,6 +232,12 @@ class SallenKeyHP:
         a1 = self.R1 * self.C1 * (1 - self.K) + self.R1 * self.C2 + self.R2 * self.C2
         a2 = 1.0
         return float(np.sqrt(a0 * a2) / a1)
+
+    def h(self, s):
+        """H(s) = K·R1R2C1C2·s² / D(s) — HF gain -> K, two zeros at s = 0."""
+        a0 = self.R1 * self.R2 * self.C1 * self.C2
+        a1 = self.R1 * self.C1 * (1 - self.K) + self.R1 * self.C2 + self.R2 * self.C2
+        return self.K * a0 * s**2 / (a0 * s**2 + a1 * s + 1.0)
 
 
 def sallen_key_hp(omega0: float, q: float, C: float = 10e-9) -> SallenKeyHP:

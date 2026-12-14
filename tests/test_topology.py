@@ -68,13 +68,94 @@ def test_sallen_key_hp_reproduces_target_pole(q):
     a0 = sk.R1 * sk.R2 * sk.C1 * sk.C2
     a1 = sk.R1 * sk.C1 * (1 - sk.K) + sk.R1 * sk.C2 + sk.R2 * sk.C2
     b, a = _sig.zpk2tf([0, 0], poles, sk.K)
-    assert np.allclose(b / a[0], [sk.K, 0, 0], atol=1e-12) or True  # numerator ~ K s^2
+    assert np.allclose(b / a[0], [sk.K, 0, 0], atol=1e-12)  # numerator = K s^2
     # DC gain (s=0) must be 0 for a high-pass.
     _, h_dc = _sig.freqs(b, a, worN=[1e-9])
     assert abs(h_dc[0]) < 1e-6
     # High-frequency gain -> K.
     _, h_hf = _sig.freqs(b, a, worN=[1e9])
     assert abs(h_hf[0]) == pytest.approx(sk.K, rel=1e-3)
+
+
+def _sk_lp_nodal(R1, R2, C1, C2, K, s):
+    """Sallen-Key LP by nodal analysis: Vin--R1--A--R2--B(=V+); C1: A->Vout;
+    C2: B->GND; Vout = K*V+.  Solves the 3x3 complex system, Vin = 1."""
+    A = np.array([
+        [1 / R1 + 1 / R2 + s * C1, -1 / R2, -s * C1],
+        [-1 / R2, 1 / R2 + s * C2, 0.0],
+        [0.0, -K, 1.0],
+    ], dtype=complex)
+    b = np.array([1 / R1, 0.0, 0.0], dtype=complex)
+    return np.linalg.solve(A, b)[2]
+
+
+def _sk_hp_nodal(R1, R2, C1, C2, K, s):
+    """Sallen-Key HP by nodal analysis: Vin--C1--A--C2--B(=V+); R1: A->Vout;
+    R2: B->GND; Vout = K*V+.  Solves the 3x3 complex system, Vin = 1."""
+    A = np.array([
+        [s * C1 + s * C2 + 1 / R1, -s * C2, -1 / R1],
+        [-s * C2, s * C2 + 1 / R2, 0.0],
+        [0.0, -K, 1.0],
+    ], dtype=complex)
+    b = np.array([s * C1, 0.0, 0.0], dtype=complex)
+    return np.linalg.solve(A, b)[2]
+
+
+@pytest.mark.parametrize("q", [0.707, 1.0, 2.0, 5.0])
+def test_sallen_key_lp_transfer_matches_nodal(q):
+    """The LP closed form must equal a direct nodal solve of the circuit —
+    not just its poles (a numerator scale error is invisible to poles)."""
+    w0 = 2 * np.pi * 1000
+    C = 10e-9
+    sk = sallen_key_lp(w0, q, C=C)
+    for w in np.logspace(np.log10(w0 / 100), np.log10(w0 * 100), 40):
+        s = 1j * w
+        h_ref = _sk_lp_nodal(sk.R1, sk.R2, sk.C1, sk.C2, sk.K, s)
+        assert sk.h(s) == pytest.approx(h_ref, rel=1e-10, abs=1e-14)
+    # Endpoints: DC gain K, HF roll-off to 0.
+    assert sk.h(0j) == pytest.approx(sk.K, rel=1e-12)
+    assert abs(sk.h(1j * 1e9)) < 1e-3 * sk.K
+
+
+@pytest.mark.parametrize("q", [0.707, 1.0, 2.0, 5.0])
+def test_sallen_key_hp_transfer_matches_nodal(q):
+    """The HP closed form must equal a direct nodal solve — pins the
+    numerator scale (HF gain -> K), which pole-only checks cannot see."""
+    w0 = 2 * np.pi * 1000
+    C = 10e-9
+    sk = sallen_key_hp(w0, q, C=C)
+    for w in np.logspace(np.log10(w0 / 100), np.log10(w0 * 100), 40):
+        s = 1j * w
+        h_ref = _sk_hp_nodal(sk.R1, sk.R2, sk.C1, sk.C2, sk.K, s)
+        assert sk.h(s) == pytest.approx(h_ref, rel=1e-10, abs=1e-14)
+    # Endpoints: DC blocked (two zeros at the origin), HF gain -> K.
+    # (At 1e11 rad/s the residual (w0/Q)/w term is ~6e-8 — far below tol.)
+    assert sk.h(0j) == 0.0
+    assert sk.h(1j * 1e11) == pytest.approx(sk.K, rel=1e-6)
+
+
+def test_bandstop_pair_sum_is_the_documented_notch():
+    """LP + HP summed (the bandstop_pair recipe) must equal
+    K·(s²+w0²)/D̃(s): notch zeros at ±j·w0, poles at the target pair.
+    Built from the nodal-verified closed forms, end to end."""
+    w0 = 2 * np.pi * 1000
+    q = 2.0
+    C = 10e-9
+    bs = bandstop_pair(w0, q, C=C)
+    sk = bs.section
+    lp = sallen_key_lp(w0, q, C=C)
+    hp = sallen_key_hp(w0, q, C=C)
+    for w in np.logspace(np.log10(w0 / 100), np.log10(w0 * 100), 40):
+        s = 1j * w
+        h_sum = _sk_lp_nodal(lp.R1, lp.R2, lp.C1, lp.C2, lp.K, s) \
+            + _sk_hp_nodal(hp.R1, hp.R2, hp.C1, hp.C2, hp.K, s)
+        d_tilde = s**2 + (w0 / q) * s + w0**2
+        h_doc = lp.K * (s**2 + w0**2) / d_tilde
+        assert h_sum == pytest.approx(h_doc, rel=1e-9, abs=1e-12)
+    # The zero itself: |H(j w0)| = 0 (exact by the formula, float-noise here).
+    s_z = 1j * w0
+    h_at_zero = lp.h(s_z) + hp.h(s_z)
+    assert abs(h_at_zero) < 1e-9 * lp.K
 
 
 @pytest.mark.parametrize("q,gain", [(0.707, 1.0), (1.0, 1.0), (2.0, 1.0), (1.0, 2.0)])
