@@ -242,7 +242,11 @@ defining property always (edge exactness, stability, symmetry, limits).
      `scale_impedance`/`scale_frequency`; ABCD theorem + G3OTK published
      anchor + first-principles Y-matrix verification); Kuroda, Richards ⬜
      (distributed-element transforms — out of the lumped chain model);
-     singly-terminated variants ⬜; complex terminations ⬜; element
+     singly-terminated Butterworth LP/HP ✅ (9e0f0cb — `singly_terminated.py`:
+     Cauer method-I on the even/odd split of B_N; R_S=0 load side + open-load
+     source side; ABCD-verified, endpoint identities g = sin(π/2N) /
+     N·sin(π/2N) + mirror theorem pinned); ST band ladders + other families ⬜;
+     complex terminations ⬜; element
      splitting ✅ (089b10f).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
      (28f63fb — virtual-resistance method; single-element proven impossible for
@@ -686,3 +690,26 @@ verified engine.
 
 **Next:** Tier 2: singly-terminated LC variants (rest of #16), asym-BP
 cheb2/elliptic legs + multi-band (#12), active-stage SPICE export.
+
+### 2026-12-14 — Singly-terminated Butterworth LC ladders (roadmap #16)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #16 singly-terminated Butterworth LP/HP | 9e0f0cb | `singly_terminated.py`: the manual's two voltage-driven terminations — **"Source Res 0 / Voltage source"** (`side="load"`: R_S = 0 ideal source, R_L = r0; the shorted source absorbs input shunts, so the ladder **starts series**) and **"Load Res Inf"** (`side="source"`: R_S = r0, open load — "no loads or reactive loads absorbed by the last element"; the open absorbs output series elements, so the ladder **ends shunt**, odd n therefore starts shunt).  Synthesis is **exact Cauer method I, not fitted**: \|H\|² = 1/(1+w^2N) forces the ladder denominator A+B (load) / A+C (source) to equal B_N(s) — unique polynomial spectral factor (P·P⁻ = 1+w^2N ⇒ P = ±B_N), sign fixed by P(0) = 1; **ladder parity** (A, D even / B, C odd — induction over the chain) splits that into A = even(B_N), B/C = odd(B_N); the driving-point immittances **Z_out = B/A** (source shorted, seen from the load) and **Z_in = A/C** (load open, seen from the source) are **exact reciprocals**, and their continued-fraction quotients — each a pure positive multiple of s for an LC reactance function — read off every g-value.  Highpass = element-wise dual v → 1/(v·wc²).  Endpoint identities **g = sin(π/2N)** near the termination and **g = N·sin(π/2N)** at the input end (exact for all N tested; interior g-values have no simpler closed form — the CF is the closed form).  CLI: `design --lc --st {load,source}` (Butterworth LP/HP; exit-2 refusals for band, other families, and — the honesty leg — `--lc-q/--lc-eseries/--lc-mc/--lc-s2p/--lc-spice`, all G_T/S-parameter tools that are **undefined** for this termination: the manual itself says "S parameters are not defined for singly terminated filters"; the verified metric is \|H\| = \|V_out/V_src\`).  `STLadder` structural gates: start-series / end-shunt / alternation / kind mapping / positivity / order-count, each with a reason-carrying refusal. | **Independent anchors, all pinned**: hand-derived N≤3 closed forms (N=2 load [√2, 1/√2]; N=3 load [3/2, 4/3, 1/2], source [1/2, 4/3, 3/2] — each re-derived twice by coefficient match and nodal check); the endpoint identities to 1e-11; the **mirror theorem** g_source(n) == reverse(g_load(n)) for n=1..30; \|H(fc)\|² = 1/2 to 1e-12; −20N dB/decade slope; **ABCD re-analysis through the shared `ladder_transfer`** (the same verified machinery as `lc.py`) over four decades: ≤ 2e-12 dB for N ≤ 14, 5.5e-11 at N=20, 2.6e-10 at N=24, 3.1e-8 at N=30, 7.1e-5 at N=40.  The growth tracks max\|B_N coef\| (5e6 at N=30) — inherent to double-precision B_N (coefficients are algebraic irrationals; no exact rational recurrence exists — checked via M(u)²−uK(u)² = 1±u^N), so the **default verify tolerance is order-aware** (strict 1e-9 dB to N=20, scaling by max coef/1e4 beyond) and the **measured error is always printed** — fidelity never masked.  Tamper test: +1% on L1 → loud refusal.  A numerical detour is documented in the module history: coefficient-matching fsolve solved N≤9 but failed N=10 on conditioning — the CF replaced it (exact polynomial arithmetic, all N, ~1000× tighter).  69 new tests; suite **1490 passed, 14 skipped**. |
+
+Design notes worth keeping: (a) the parity induction is what makes the split
+*exact* — without it, matching coefficients would mix A/B/C/D and the CF would
+have no well-defined starting immittance; (b) the invert-first rule in the CF
+(deg num < deg den ⇒ start shunt) is not a special case but the structural
+rule itself: it *is* "odd-n source side starts shunt / even-n load side ends
+shunt" falling out of the degree interlacing of odd(B_N)/even(B_N); (c) the
+load-side Z_out expansion yields quotients load-end first (hence the reverse),
+the source-side Z_in expansion input-end first — the mirror theorem is the
+reciprocal relation Z_in = 1/Z_out showing up in the arithmetic; (d) this is
+the foundation the manual's **diplexer** section builds on ("reactive elements
+are calculated assuming a zero ohm source resistance" = the load-side ST
+synthesis), so the multi-band/diplexer roadmap item now has its LC leg engine.
+
+**Next:** Tier 2: asym-BP cheb2/elliptic legs + multi-band/diplexer (#12 —
+the ST load-side engine is its leg synthesizer), active-stage SPICE export,
+ST band ladders + complex terminations (rest of #16).
