@@ -223,14 +223,47 @@ def test_iir_asym_design(win):
     assert "stable: True" in win.lbl_info.text()
 
 
-def test_asym_unsupported_family_fails_loudly(win):
+def test_asym_invalid_spec_fails_loudly(win):
+    """The family gate is gone (all families' legs synthesize); a
+    genuinely-invalid spec — elliptic with Rs <= Rp — still fails loudly
+    and gracefully (red, no crash)."""
     _set_domain(win, "analog")
-    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
     _set_bandpass(win)
     win.ck_asym.setChecked(True)
+    win.sp_order.setValue(3)
+    win.sp_order_hi.setValue(3)
+    win.sp_cutoff.setValue(1000)
+    win.sp_cutoff2.setValue(3000)
+    win.sp_rp.setValue(3.0)
+    win.sp_rs.setValue(1.0)                      # rs <= rp: invalid
     win.on_design()
     assert "red" in win.lbl_info.text()          # graceful error, no crash
-    assert "Butterworth / Chebyshev-I" in win.lbl_info.text()
+    assert "rs_db > rp_db" in win.lbl_info.text()
+
+
+@pytest.mark.parametrize("approx", [
+    Approximation.CHEBYSHEV2, Approximation.ELLIPTIC, Approximation.BESSEL,
+    Approximation.GAUSSIAN, Approximation.LEGENDRE,
+])
+def test_asym_all_families_design(win, approx):
+    """Every family's asym cascade designs through the GUI (the old
+    Butterworth/Cheb-I-only gate is gone)."""
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(approx))
+    _set_bandpass(win)
+    win.ck_asym.setChecked(True)
+    win.sp_order.setValue(3)
+    win.sp_order_hi.setValue(5)
+    win.sp_cutoff.setValue(1000)
+    win.sp_cutoff2.setValue(10000)
+    win.sp_rp.setValue(0.5)
+    win.sp_rs.setValue(40.0)
+    win.on_design()
+    info = win.lbl_info.text()
+    assert "red" not in info
+    assert "asym-bandpass N=3+5" in info
+    assert "realized order: 8" in info
 
 
 def test_asym_stale_checkbox_cannot_leak(win):

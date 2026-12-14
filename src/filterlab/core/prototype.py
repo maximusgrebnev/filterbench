@@ -592,20 +592,31 @@ def _asym_bandpass(spec: FilterSpec) -> Prototype:
     :func:`_lp_to_hp`); the cascade multiplies poles, zeros and gains.
 
     Realized order = ``order`` (LP leg) + ``order_hi`` (HP leg).  Zero
-    structure: the HP leg contributes ``order_hi`` zeros at the origin, the
-    LP leg its own finite zeros (none for the all-pole families) and
-    ``order`` zeros at infinity — the asymmetry is exactly this unequal
-    roll-off: ``20·order`` dB/decade above the band, ``20·order_hi``
-    dB/decade below it.
+    structure, all-pole families (Butterworth, Bessel, Gaussian, Legendre,
+    Chebyshev I): the HP leg contributes ``order_hi`` zeros at the origin,
+    the LP leg ``order`` zeros at infinity — the asymmetry is exactly this
+    unequal roll-off: ``20·order`` dB/decade above the band,
+    ``20·order_hi`` dB/decade below it.  Families with transmission zeros
+    (Chebyshev II, elliptic; the LP leg has ``m`` finite jω zeros, the HP
+    leg ``order_hi − m`` origin zeros after the LP→HP map): the LP leg's
+    stopband zeros stay above w2, the HP leg's mapped zeros land below w1,
+    and ``order − m`` zeros sit at infinity — the active cascade consumes
+    the mixed budget exactly (FirstOrderHP / NotchSection / SallenKeyHP /
+    MFB-BP assignment, roadmap #13 machinery).
 
-    Passband semantics (honest, documented): the composite passband is
-    [f1, f2], but *each leg* contributes its own passband deviation, so the
-    worst-case composite attenuation reaches ``2·Rp`` where the two
-    equiripple legs' peaks coincide (Chebyshev I).  To hold the composite
-    under ``Rp``, design each leg with ``rp_db = Rp/2``.  For narrow,
-    frequency-symmetric bands the LP→BP band transform (:func:`_lp_to_band`)
-    is the right construction; the cascade's midband droop vanishes only as
-    f2/f1 grows.
+    Passband semantics (honest, documented): the composite in-band
+    attenuation is the two legs' SUM.  For the equiripple families
+    (Chebyshev I, elliptic) the worst case reaches ``2·Rp`` where the two
+    legs' peaks coincide — design each leg with ``rp_db = Rp/2`` to hold
+    the composite under ``Rp``.  For Chebyshev II each leg's band edge IS
+    its −Rs point, so the composite edges sit ``Rs + (the other leg's
+    in-band attenuation at the mapped frequency)`` below 0 dB and the
+    in-band droop is inherent (the legs roll off monotonically across
+    their passbands; there is no per-leg knob that flattens it) — use
+    Butterworth / Chebyshev I for a flat composite.  For narrow,
+    frequency-symmetric bands the LP→BP band transform
+    (:func:`_lp_to_band`) is the right construction; the cascade's midband
+    droop vanishes only as f2/f1 grows.
 
     Not an LC-chain construction: Commercial Filter CAD realizes asymmetrical BPs
     through parametric / Tx-line synthesis; the CLI's ``--lc`` path refuses

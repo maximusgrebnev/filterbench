@@ -50,7 +50,9 @@ def _build_parser() -> argparse.ArgumentParser:
     d.add_argument("--asym", action="store_true",
                    help="frequency-asymmetrical bandpass: LP·HP cascade "
                         "(--order = LP-leg order, --order-hi = HP-leg "
-                        "order; Butterworth / Chebyshev-I legs)")
+                        "order; all families — legs share rp_db/rs_db; "
+                        "cheb1/elliptic composite ripple worst case 2·Rp, "
+                        "cheb2 band edges are the -Rs points)")
     d.add_argument("--order-hi", default=None,
                    help="HP-leg order for --asym (positive integer)")
     d.add_argument("--cutoff", type=float, required=True, help="cutoff / lower edge (Hz)")

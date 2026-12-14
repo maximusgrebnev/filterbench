@@ -125,12 +125,14 @@ class FilterSpec:
             if not self.order_hi or self.order_hi < 1:
                 raise ValueError(
                     "asymmetric bandpass needs order_hi >= 1 (HP leg order)")
-            if self.approx not in (Approximation.BUTTERWORTH,
-                                   Approximation.CHEBYSHEV1):
-                raise NotImplementedError(
-                    f"asymmetric bandpass supports Butterworth / Chebyshev-I "
-                    f"legs only (no stopband spec); {self.approx.value} legs "
-                    "need per-leg stopband fields — future work")
+            # No family gate: the cascade engine (active_cascade) is
+            # pole/zero-driven and every family's normalized prototype is
+            # fully determined by the explicit leg orders + the shared
+            # rp_db/rs_db — fstop_hz only feeds the auto-order search, which
+            # asym already refuses above.  (The old "per-leg stopband
+            # fields" refusal conflated the two; cheb2/elliptic/bessel/
+            # gaussian/legendre legs verify through the cascade engine
+            # digit-for-digit — see tests/test_asym_band.py.)
 
     # -- convenience ----------------------------------------------------
     @property
@@ -154,6 +156,13 @@ class FilterSpec:
                     f"fc={self.cutoff_hz:g}..{self.cutoff2_hz:g} Hz")
             if self.approx is Approximation.CHEBYSHEV1:
                 base += f" Rp={self.rp_db:g} dB/leg"
+            elif self.approx is Approximation.CHEBYSHEV2:
+                # Type II band edge *is* the -Rs point (each leg's edge);
+                # the composite in-band attenuation is the legs' sum.
+                base += f" Rs={self.rs_db:g} dB (band edge = -Rs point)"
+            elif self.approx is Approximation.ELLIPTIC:
+                base += (f" Rp={self.rp_db:g} dB/leg, "
+                         f"Rs={self.rs_db:g} dB")
             return base
         base = f"{self.approx.value} {self.ftype.value}"
         if self.order is None:
