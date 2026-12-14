@@ -338,6 +338,33 @@ class MFBBP:
 
         H(s) = -(s/(R1·C)) / (s^2 + s·(2/(R3·C)) + (1/R1+1/R2)/(R3·C^2))
         w0 = sqrt((1/R1+1/R2)/(R3·C^2)),  Q = w0·R3·C/2,  centre gain = -R3/(2·R1)
+
+    Physical circuit (derived; nodal-verified in the test suite — one
+    ideal inverting op-amp):
+
+        R1: Vin -> node A;    C1: A -> inverting input;    R2: A -> ground;
+        C2: Vout -> A;        R3: Vout -> inverting input.
+
+    The inverting input is a virtual ground (V = 0) that sinks zero input
+    current.  KCL there and at node A (the 2x2 complex system the test
+    suite solves numerically, Vin = 1):
+
+        s·C·V_A + V_out/R3 = 0                             (virtual ground)
+        V_A·(1/R1 + 2·s·C + 1/R2) - V_out·s·C = Vin/R1     (node A)
+
+    Eliminating V_A (the virtual-ground row gives V_A = -V_out/(s·C·R3);
+    substituting and dividing through by C^2·R3) reproduces exactly the
+    H(s) above: numerator -s/(R1·C), denominator
+    s^2 + 2/(R3·C)·s + (1/R1+1/R2)/(R3·C^2).
+
+    SPICE export note: the virtual-ground / zero-input-current pair is an
+    s-dependent nullor constraint — static R/C/E/G sources cannot express
+    it exactly (a pinned node sinks arbitrary current; a floating KCL row
+    leaves V_out undetermined).  :func:`filterlab.exports.active_spice_netlist`
+    therefore emits an equivalent Tow-Thomas block in the MFB slot: three
+    op-amps, identical s-polynomial (verified to <=2e-16; R1 identical,
+    bandwidth, w0^2 and centre gain all match under
+    ``tow_thomas(w0, q, |centre_gain|, C)``).
     """
 
     R1: float

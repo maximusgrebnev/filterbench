@@ -19,6 +19,7 @@ from filterlab.topology import (
     sallen_key_lp_poles,
     svf,
     svf_poles,
+    tow_thomas,
     twin_t_notch,
     twin_t_notch_poles,
     twin_t_notch_transfer,
@@ -180,6 +181,69 @@ def test_mfb_bp_reproduces_target_pole(q, gain):
     _, q_back = pole_pair_to_omega0_q(poles[0])
     assert q_back == pytest.approx(q, rel=1e-6)
     assert m.centre_gain == pytest.approx(-gain, rel=1e-6)
+
+
+def _mfb_bp_nodal(R1, R2, R3, C, s):
+    """MFB BP by nodal analysis: R1 Vin->A; C1 A->INV; R2 A->GND;
+    C2 Vout->A; R3 Vout->INV; ideal inverting op-amp at INV (virtual
+    ground, zero input current).  Solves the 2x2 complex system, Vin = 1:
+
+        node A:  V_A·(1/R1 + 2sC + 1/R2) − V_out·sC = Vin/R1
+        INV:     sC·V_A + V_out/R3 = 0
+    """
+    A = np.array([
+        [1 / R1 + 2 * s * C + 1 / R2, -s * C],
+        [s * C, 1 / R3],
+    ], dtype=complex)
+    b = np.array([1 / R1, 0.0], dtype=complex)
+    return np.linalg.solve(A, b)[1]
+
+
+@pytest.mark.parametrize("q,gain", [(1.0, 1.0), (2.0, 1.0), (5.0, 2.0),
+                                    (10.0, 0.5)])
+def test_mfb_bp_transfer_matches_nodal(q, gain):
+    """The MFB BP closed form must equal a direct nodal solve of the
+    physical circuit — the numerator/denominator scales pinned against the
+    hardware, not just the poles (pole checks miss numerator errors)."""
+    w0 = 2 * np.pi * 1000
+    m = mfb_bp(w0, q, gain, C=10e-9)
+    for w in np.logspace(np.log10(w0 / 100), np.log10(w0 * 100), 40):
+        s = 1j * w
+        h_ref = _mfb_bp_nodal(m.R1, m.R2, m.R3, m.C, s)
+        a1 = 2.0 / (m.R3 * m.C)
+        w0sq = (1 / m.R1 + 1 / m.R2) / (m.R3 * m.C**2)
+        h_doc = -(s / (m.R1 * m.C)) / (s**2 + a1 * s + w0sq)
+        assert h_doc == pytest.approx(h_ref, rel=1e-10, abs=1e-14)
+    # Origin zero and HF roll-off: H(0) = 0, |H| -> 0 as w -> inf.
+    assert _mfb_bp_nodal(m.R1, m.R2, m.R3, m.C, 1e-9j) == \
+        pytest.approx(0.0, abs=1e-9)
+    assert abs(_mfb_bp_nodal(m.R1, m.R2, m.R3, m.C, 1e9j)) < 1e-3 * gain
+
+
+def test_mfb_bp_equals_tow_thomas_bandpass():
+    """The Tow-Thomas block synthesized from (w0, q, |centre_gain|, C)
+    reproduces the MFB BP transfer exactly — the equivalence that lets
+    the SPICE export place the 3-op-amp TT block (static R/C/E/G only)
+    where the physical 1-op-amp MFB would go.  Pins R1 identity, the
+    shared denominator coefficients, the centre gain, and the full
+    band-pass response on a grid."""
+    from filterlab.active_cascade import _stage_poly
+    for w0, q, gain in [(2 * np.pi * 1000, 1.0, 1.0),
+                        (2 * np.pi * 866.0254, 2.0, 0.9),
+                        (2 * np.pi * 3464.1, 5.0, 0.5)]:
+        m = mfb_bp(w0, q, gain, C=10e-9)
+        tt = tow_thomas(w0, q, bp_gain=gain, cap=10e-9, lp_gain=1.0)
+        # component-level identities
+        assert tt.R1 == pytest.approx(m.R1, rel=1e-12)
+        assert tt.omega0 == pytest.approx(m.omega0, rel=1e-12)
+        assert tt.q == pytest.approx(m.q, rel=1e-12)
+        assert tt.centre_gain == pytest.approx(m.centre_gain, rel=1e-10)
+        # the hardware polynomials (what export verification compares):
+        num_m, den_m = _stage_poly(m)
+        for w in np.logspace(np.log10(w0 / 100), np.log10(w0 * 100), 40):
+            s = 1j * w
+            h_mfb = np.polyval(num_m, s) / np.polyval(den_m, s)
+            assert tt.h_bp(s) == pytest.approx(h_mfb, rel=1e-10, abs=1e-14)
 
 
 @pytest.mark.parametrize("q", [0.707, 1.0, 5.0])

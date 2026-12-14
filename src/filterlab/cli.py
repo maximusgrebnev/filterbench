@@ -72,6 +72,14 @@ def _build_parser() -> argparse.ArgumentParser:
                         "the prototype's exact poles and zeros)")
     d.add_argument("--cap", type=float, default=10e-9,
                    help="capacitor value (F) used for stage synthesis (default 10 nF)")
+    d.add_argument("--spice", default=None, metavar="PATH", type=Path,
+                   help="write an SPICE netlist of the active op-amp cascade "
+                        "and verify it by simulation (re-parsed, solved with "
+                        "the linear-AC MNA engine, compared against the "
+                        "cascade transfer function before shipping; model: "
+                        "ideal op-amps as E sources, inverting blocks as "
+                        "G+E, passive stages buffered, MFB slots as equivalent "
+                        "Tow-Thomas blocks).  Incompatible with --lc/--st")
     d.add_argument("--notch-hz", default=None, metavar="F1,F2,...",
                    help="insert transmission-zero notch stages at these "
                         "frequencies (Hz) — exact zeros at ±j·2πf, hosted by "
@@ -229,6 +237,38 @@ def _print_components(proto, cap: float) -> None:
     print(f"  verified: coefficient identity {m['identity']:.1e}, "
           f"pole match {m['poles']:.1e}, zero match {m['zeros']:.1e}, "
           f"response grid {m['grid']:.1e} over {m['n_grid']} points")
+
+
+def _export_active_spice(proto, args) -> int:
+    """Build the verified active cascade, write the SPICE netlist to
+    ``args.spice``, and verify it by simulation (the writer re-parses the
+    file from disk, solves it, and compares against the cascade transfer
+    before the export counts as shipped).  Returns the process exit code.
+    """
+    from .active_cascade import ActiveSynthesisError, active_cascade
+    from .exports import write_active_spice
+    from .spice_sim import (SpiceParseError, SpiceSingularError,
+                            SpiceVerificationError)
+    try:
+        casc = active_cascade(proto.poles, proto.zeros, proto.gain,
+                              cap=args.cap)
+    except (ActiveSynthesisError, ValueError, NotImplementedError) as e:
+        print(f"error: spice export: {e}", file=sys.stderr)
+        return 2
+    try:
+        m = write_active_spice(casc, args.spice)
+    except (SpiceParseError, SpiceSingularError) as e:
+        print(f"error: the simulator rejected the written netlist: {e}",
+              file=sys.stderr)
+        return 1
+    except SpiceVerificationError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"  wrote SPICE netlist -> {args.spice}")
+    print(f"  verified by simulation: max |H_sim/H_ref - 1| = "
+          f"{m['deviation']:.3e} over {m['n_grid']} points "
+          f"(tol {m['tol']:.0e}, worst at {m['f_worst']:.6g} Hz)")
+    return 0
 
 
 def _print_finite_q(lad, spec: FilterSpec, q: float, f) -> None:
@@ -729,6 +769,16 @@ def cmd_design(args: argparse.Namespace) -> int:
                   f"is {metric}.  ST variants of those tools "
                   "are roadmap.", file=sys.stderr)
             return 2
+    if args.spice is not None:
+        blocked = [flag for flag, on in (("--lc", args.lc),
+                                         ("--st", args.st is not None))
+                   if on]
+        if blocked:
+            print("error: " + " and ".join(blocked) + " select the passive "
+                  "LC ladder path; --spice exports the active op-amp cascade "
+                  "(the --components machinery) — pick one export path",
+                  file=sys.stderr)
+            return 2
     try:
         spec = FilterSpec(
             approx=Approximation(args.approx),
@@ -844,6 +894,11 @@ def cmd_design(args: argparse.Namespace) -> int:
 
     if args.components:
         _print_components(proto, args.cap)
+
+    if args.spice is not None:
+        rc = _export_active_spice(proto, args)
+        if rc:
+            return rc
 
     if args.lc:
         _print_lc(spec, args.r0, q=args.lc_q, eseries=args.lc_eseries,
