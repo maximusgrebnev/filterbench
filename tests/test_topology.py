@@ -19,6 +19,10 @@ from filterlab.topology import (
     sallen_key_lp_poles,
     svf,
     svf_poles,
+    twin_t_notch,
+    twin_t_notch_poles,
+    twin_t_notch_transfer,
+    twin_t_notch_zeros,
 )
 
 
@@ -144,3 +148,99 @@ def test_end_to_end_butterworth_stages():
         assert np.allclose(np.abs(poles), w0, rtol=1e-9)
         _, q_back = pole_pair_to_omega0_q(poles[0])
         assert q_back == pytest.approx(q, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Passive twin-T notch (balanced, Q = 1/4, pole-zero cancellation)
+# ---------------------------------------------------------------------------
+
+def _twin_t_target(s, w0):
+    """The classic 2nd-order twin-T notch H(s) = (s^2+w0^2)/(s^2+4 w0 s+w0^2)."""
+    return (s ** 2 + w0 ** 2) / (s ** 2 + 4.0 * w0 * s + w0 ** 2)
+
+
+def test_twin_t_balanced_ratios():
+    """The synthesis must hit the balanced twin-T ratios exactly:
+    R1 = R2 = R, R3 = R/2, C1 = C2 = C, C3 = 2C, with w0 = 1/(R C)."""
+    w0 = 2 * np.pi * 1000
+    C = 10e-9
+    tt = twin_t_notch(w0, C=C)
+    R = 1.0 / (w0 * C)
+    assert tt.R1 == pytest.approx(R, rel=1e-12)
+    assert tt.R2 == pytest.approx(R, rel=1e-12)
+    assert tt.R3 == pytest.approx(R / 2, rel=1e-12)
+    assert tt.C1 == pytest.approx(C, rel=1e-12)
+    assert tt.C2 == pytest.approx(C, rel=1e-12)
+    assert tt.C3 == pytest.approx(2 * C, rel=1e-12)
+    assert tt.omega0 == pytest.approx(w0, rel=1e-12)
+    assert tt.q == pytest.approx(0.25, rel=1e-12)
+
+
+@pytest.mark.parametrize("f0", [100.0, 1000.0, 10_000.0])
+def test_twin_t_notch_at_target_frequency(f0):
+    """|H(j w0)| ~ 0 (deep notch) and the response tracks the closed-form
+    2nd-order target over four decades around the notch."""
+    w0 = 2 * np.pi * f0
+    tt = twin_t_notch(w0, C=10e-9)
+    # deep null exactly at the notch
+    assert abs(twin_t_notch_transfer(tt, np.array([w0]))[0]) < 1e-9
+    # full response == (s^2+w0^2)/(s^2+4 w0 s+w0^2)
+    w = np.logspace(np.log10(w0 / 1e4), np.log10(w0 * 1e4), 400)
+    H = twin_t_notch_transfer(tt, w)
+    target = _twin_t_target(1j * w, w0)
+    assert np.allclose(H, target, rtol=1e-9, atol=1e-12)
+
+
+def test_twin_t_passband_unity_gain():
+    """A passive twin-T is lossless in the passband: |H| -> 1 at DC and HF."""
+    w0 = 2 * np.pi * 1000
+    tt = twin_t_notch(w0, C=10e-9)
+    for w in (w0 * 1e-4, w0 * 1e4):
+        assert abs(twin_t_notch_transfer(tt, np.array([w]))[0]) == pytest.approx(
+            1.0, abs=1e-3)
+
+
+def test_twin_t_zeros_are_notch_pair_plus_cancellation():
+    """Raw 3rd-order zeros: the +-j w0 notch pair and one real zero at -w0
+    (which cancels a pole)."""
+    w0 = 2 * np.pi * 1000
+    tt = twin_t_notch(w0, C=10e-9)
+    zeros = twin_t_notch_zeros(tt)
+    assert len(zeros) == 3
+    # the +-j w0 pair
+    jw = zeros[np.abs(zeros.real) < 1e-6 * w0]
+    assert len(jw) == 2
+    assert np.allclose(np.abs(jw.imag), w0, rtol=1e-9)
+    assert np.allclose(jw.real, 0.0, atol=1e-6 * w0)
+    # the real zero at -w0
+    real_z = zeros[np.abs(zeros.imag) < 1e-6 * w0]
+    assert any(z == pytest.approx(-w0, rel=1e-9) for z in real_z)
+
+
+def test_twin_t_pole_zero_cancellation_and_q():
+    """The balanced twin-T is 3rd-order raw but reduces to 2nd-order: the real
+    pole at -w0 cancels the real zero at -w0, and the surviving pair satisfies
+    product = w0^2, sum = -4 w0  =>  Q = 1/4."""
+    w0 = 2 * np.pi * 1000
+    tt = twin_t_notch(w0, C=10e-9)
+    poles = twin_t_notch_poles(tt)
+    assert len(poles) == 3
+    # one pole sits exactly at -w0 (the cancelled mode)
+    idx = int(np.argmin(np.abs(poles + w0)))
+    assert poles[idx] == pytest.approx(-w0, rel=1e-9)
+    effective = np.delete(poles, idx)
+    # surviving pair: s^2 + 4 w0 s + w0^2  =>  sum = -4 w0, product = w0^2
+    assert np.sum(effective) == pytest.approx(-4 * w0, rel=1e-6)
+    assert np.prod(effective) == pytest.approx(w0 ** 2, rel=1e-6)
+    # Q from the denominator's s-coefficient: w0/Q = -sum  =>  Q = 1/4
+    Q = w0 / (-np.sum(effective))
+    assert Q == pytest.approx(0.25, rel=1e-6)
+
+
+def test_twin_t_rejects_bad_input():
+    with pytest.raises(ValueError):
+        twin_t_notch(0.0, C=10e-9)
+    with pytest.raises(ValueError):
+        twin_t_notch(-1.0, C=10e-9)
+    with pytest.raises(ValueError):
+        twin_t_notch(2 * np.pi * 1000, C=0.0)

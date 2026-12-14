@@ -11,6 +11,11 @@ Topologies implemented
 * ``first_order_rc``   — passive RC low-pass (1st order).
 * ``sallen_key_lp``    — Sallen-Key low-pass, equal-R/equal-C variant with an
                          op-amp gain K (Q = 1/(3-K)); covers Q in (0.5, ~inf).
+* ``twin_t_notch``     — passive twin-T RC notch (band-stop).  Two T-sections
+                         in parallel; balanced for a transmission zero at
+                         w0 = 1/(R C).  Fixed Q = 1/4 (the raw network is
+                         3rd-order and reduces to 2nd-order by a pole-zero
+                         cancellation — see the section docstring).
 
 Every routine is accompanied by a ``*_poles`` helper that reconstructs the
 section's pole locations from the returned component values, so the synthesis
@@ -30,6 +35,7 @@ __all__ = [
     "MFBBP",
     "StateVariable",
     "BandStopPair",
+    "TwinTNotch",
     "first_order_rc",
     "sallen_key_lp",
     "sallen_key_hp",
@@ -38,6 +44,10 @@ __all__ = [
     "svf",
     "svf_poles",
     "bandstop_pair",
+    "twin_t_notch",
+    "twin_t_notch_poles",
+    "twin_t_notch_zeros",
+    "twin_t_notch_transfer",
     "sallen_key_lp_poles",
     "sallen_key_hp_poles",
     "mfb_lp_poles",
@@ -422,3 +432,149 @@ def bandstop_pair(omega0: float, q: float, C: float = 10e-9) -> BandStopPair:
     """Band-stop stages: use these R/C/K in BOTH a Sallen-Key LP and HP section
     and sum the two outputs.  Requires Q > 0.5 (same limit as Sallen-Key)."""
     return BandStopPair(section=sallen_key_lp(omega0, q, C=C))
+
+
+# ---------------------------------------------------------------------------
+# Passive twin-T notch (band-stop) — fixed Q = 1/4
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TwinTNotch:
+    """Passive twin-T RC notch (band-stop), balanced configuration.
+
+    Two T-sections in parallel between Vin and Vout (output open, into a
+    high-impedance buffer):
+
+        low-pass  T:  Vin --R1-- (A) --R2-- Vout ;  C3 from A to ground
+        high-pass T:  Vin --C1-- (B) --C2-- Vout ;  R3 from B to ground
+
+    Balanced values (notch at w0 = 1/(R C)):
+        R1 = R2 = R,   R3 = R/2,   C1 = C2 = C,   C3 = 2C.
+
+    Transfer function.  The raw network holds three capacitors, so its
+    input-output transfer function is *third* order.  Under the balance
+    above the numerator and denominator share the factor (s + w0) — a
+    **pole-zero cancellation** — that reduces H(s) to the classic
+    second-order notch
+
+        H(s) = (s^2 + w0^2) / (s^2 + 4·w0·s + w0^2),   w0 = 1/(R·C),
+
+    i.e. transmission zeros at s = +-j·w0 (the deep notch) and a pair of
+    *real* (overdamped) poles.  Matching the denominator to
+    s^2 + (w0/Q)·s + w0^2 gives 4·w0 = w0/Q  =>  **Q = 1/4**.
+
+    The fixed, low Q = 1/4 is intrinsic to the *passive* twin-T (a wide,
+    shallow notch).  The classic Q-enhancement is positive feedback: drive
+    the shunt-element reference from a divider off Vout instead of ground,
+    giving Q = (1 + R5/R4)/4  (Zumbahlen, ADI MT-225).  That active variant
+    is not synthesized here; for an arbitrary-Q notch see :func:`bandstop_pair`
+    (active, Q-controllable).
+
+    Contrast with the lossless-LC theorem (:mod:`filterlab.lc_elliptic`): a
+    passive *RC* network is lossy, so it *can* place a transmission zero at a
+    finite frequency (the notch here at +-j·w0); a lossless LC *chain* cannot
+    (its S21 vanishes only at w = 0 or w = inf).  The twin-T is a concrete
+    instance of exactly that distinction.
+    """
+
+    R1: float   # low-pass T series R (Vin -> A)
+    R2: float   # low-pass T series R (A -> Vout)
+    R3: float   # high-pass T shunt R (B -> ground)
+    C1: float   # high-pass T series C (Vin -> B)
+    C2: float   # high-pass T series C (B -> Vout)
+    C3: float   # low-pass T shunt C (A -> ground)
+
+    @property
+    def omega0(self) -> float:
+        """Notch frequency w0 = 1/(R·C); exact for the balanced twin-T
+        (R1 = R2, C1 = C2), where it equals 1/sqrt(R1·R2·C1·C2)."""
+        return float(1.0 / np.sqrt(self.R1 * self.R2 * self.C1 * self.C2))
+
+    @property
+    def q(self) -> float:
+        """Pole Q of the passive balanced twin-T — fixed at 1/4."""
+        return 0.25
+
+
+def twin_t_notch(omega0: float, C: float = 10e-9) -> TwinTNotch:
+    """Synthesize a balanced passive twin-T notch at ``omega0`` (rad/s).
+
+    Pick the high-pass-T series capacitance ``C``; the rest follows from the
+    balanced ratios:  R = 1/(omega0·C),  R1 = R2 = R,  R3 = R/2,
+    C1 = C2 = C,  C3 = 2C.  The notch Q is fixed at 1/4 (passive twin-T);
+    see :class:`TwinTNotch` for the topology and the Q-enhancement note.
+    """
+    if omega0 <= 0 or C <= 0:
+        raise ValueError("omega0 and C must be positive")
+    R = 1.0 / (omega0 * C)
+    return TwinTNotch(R1=R, R2=R, R3=R / 2.0, C1=C, C2=C, C3=2.0 * C)
+
+
+def _det3_poly(m):
+    """Determinant of a 3x3 matrix whose entries are descending-coefficient
+    polynomials (numpy ``polymul``/``polyadd`` convention)."""
+    mul, add = np.polymul, np.polyadd
+    a, b, c = m[0]
+    d, e, f = m[1]
+    g, h, i = m[2]
+    return add(add(mul(a, add(mul(e, i), -mul(f, h))),
+                   -mul(b, add(mul(d, i), -mul(f, g)))),
+               mul(c, add(mul(d, h), -mul(e, g))))
+
+
+def _twin_t_num_den(tt: TwinTNotch) -> tuple[np.ndarray, np.ndarray]:
+    """Numerator / denominator (descending) of the raw twin-T H(s) = Vout/Vin.
+
+    Cramer's rule on the 3-node KCL system (nodes A, B, Vout; Vin = 1),
+    output open-circuit:
+
+        (1)  V_A·(1/R1 + 1/R2 + s·C3)             − Vout·(1/R2)      = 1/R1
+        (2)                − V_B·(s·C1 + s·C2 + 1/R3) + Vout·(s·C2)  = −s·C1
+        (3)  V_A·(1/R2)  +  V_B·(s·C2)  − Vout·(1/R2 + s·C2)         = 0
+
+    The result is third order; when balanced it carries the common factor
+    (s + w0) in both num and den (the pole-zero cancellation).
+    """
+    mul, add = np.polymul, np.polyadd
+    s = np.array([1.0, 0.0])                       # the polynomial 's'
+    k = lambda x: np.array([float(x)])             # constant polynomial
+    R1, R2, R3 = tt.R1, tt.R2, tt.R3
+    C1, C2, C3 = tt.C1, tt.C2, tt.C3
+    A = [
+        [add(k(1 / R1 + 1 / R2), mul(k(C3), s)), k(0.0), k(-1 / R2)],
+        [k(0.0),
+         add(k(-1 / R3), mul(k(-(C1 + C2)), s)),
+         mul(k(C2), s)],
+        [k(1 / R2), mul(k(C2), s), add(k(-1 / R2), mul(k(-C2), s))],
+    ]
+    b = [k(1 / R1), mul(k(-C1), s), k(0.0)]
+    A3 = [[A[0][0], A[0][1], b[0]],
+          [A[1][0], A[1][1], b[1]],
+          [A[2][0], A[2][1], b[2]]]
+    return _det3_poly(A3), _det3_poly(A)
+
+
+def twin_t_notch_transfer(tt: TwinTNotch, w) -> np.ndarray:
+    """H(j·w) of the twin-T (complex), evaluated from its component values.
+
+    Uses the raw third-order num/den; the internal pole-zero cancellation
+    does not affect the j·w-axis values, so this is exactly the measured
+    response (notch at w0, unity passband gain).
+    """
+    num, den = _twin_t_num_den(tt)
+    s = 1j * np.asarray(w, dtype=float)
+    return np.polyval(num, s) / np.polyval(den, s)
+
+
+def twin_t_notch_zeros(tt: TwinTNotch) -> np.ndarray:
+    """Zeros of the raw twin-T transfer function (third order): the +-j·w0
+    notch pair plus one real zero at -w0 that cancels a pole."""
+    num, _ = _twin_t_num_den(tt)
+    return np.roots(num)
+
+
+def twin_t_notch_poles(tt: TwinTNotch) -> np.ndarray:
+    """Poles of the raw twin-T transfer function (third order): the effective
+    second-order pair plus one real pole at -w0 cancelled by a numerator zero."""
+    _, den = _twin_t_num_den(tt)
+    return np.roots(den)
