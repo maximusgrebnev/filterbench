@@ -117,7 +117,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Twin-T notch | ✅ passive balanced twin-T (6b57edd — R1=R2=R, R3=R/2, C1=C2=C, C3=2C; 3rd-order raw → 2nd-order via pole-zero cancellation at s=−ω₀, Q=¼ fixed; derived by 3-node KCL + Cramer, verified 2 independent ways ~1e-15).  Bootstrapped Q-enhancement: the MT-225 ratio Q=(1+R5/R4)/4 is **cited but unverified** — first-principles nodal derivations (buffered and unbuffered) do not reproduce it; left open pending the exact circuit connectivity, not stubbed |
 | Leapfrog (with Tx zeros) | ⬜ missing (Tier 2/3) |
 | GIC stages / ladders / bridged | ⬜ missing (Tier 3) |
-| Akerberg-Mossberg / Thomas biquad / Miller integrator | ⬜ missing (Tier 2 — published equations) |
+| Akerberg-Mossberg / Thomas biquad / Miller integrator | 🟡 Thomas (Tow-Thomas) biquad ✅ (a6fe8b8 — BP + two LP outputs, R3∥C1 lossy-integrator loop; closed forms verified against a numerical 3×3 nodal solve to ~1e-15 incl. general R5≠R6; numerators match published TT forms; sensitivity/MC integrated).  Akerberg-Mossberg ⬜; Miller integrator ⬜ |
 | Parallel / differential stages | ⬜ missing (Tier 3) |
 | Op-amp non-idealities (parasitics, real GBW) | ⬜ missing (Tier 3) |
 | Sensitivity / Monte-Carlo for active | ✅ done (1b9ff17 — `monte_carlo_stage` / `stage_sensitivity`: R*/C* field walks (nested sections too), closed-form log-sensitivity anchors, uniform/gaussian draws, yield + percentiles; stage gain K held nominal, documented) |
@@ -196,9 +196,10 @@ defining property always (edge exactness, stability, symmetry, limits).
 13. **Transmission-zero placement** (user jω zeros; active notch stages for
     cheb2/elliptic component synthesis).
 14. **Active topologies**: twin-T ✅ passive (6b57edd — Q=¼, pole-zero
-     cancellation derivation); Akerberg-Mossberg, Thomas biquad ⬜; stage
+     cancellation derivation); Tow-Thomas (Thomas) biquad ✅ (a6fe8b8 —
+     nodal-verified BP + 2 LP outputs); Akerberg-Mossberg ⬜; stage
      sensitivity/Monte-Carlo ✅ (1b9ff17).  Bootstrapped (Q-enhanced)
-     twin-T ⬜.
+     twin-T ⬜ (MT-225 ratio cited but unverified — see twin-T row).
 15. **Delay equalizers** (all-pass): sections ✅ (ddfea07 — 1st/2nd-order,
      τ(ω₀)=4Q/ω₀ design rule, cascade); equalize-one-filter-to-target ✅
      (3de17e7 — least-squares section fit + flat target, multi-start, honest
@@ -439,7 +440,30 @@ starts; the "infeasible" wide band was in fact equalisable), and an
 unclipped geometric seed whose Q fell below the bound (scipy raised on the
 initial guess).
 
-**Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
-bootstrapped twin-T, resonant-arm elliptic/Cheb2 synthesis (the remaining
-half of #9), ladder synthesis variants (Norton/π/T/Kuroda), asymmetrical
-bandpass / multi-band.
+### 2026-12-14 — Tow-Thomas (Thomas) biquad (roadmap #14)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #14 Tow-Thomas biquad | a6fe8b8 | `TowThomas` + `tow_thomas()` + `tow_thomas_poles()` in `topology.py`: three-op-amp loop (lossy summing integrator A1, R3∥C1 feedback → lossless integrator A2 → inverter A3, closed through R2); BP at A1, LP at A2 (non-inverting) + A3 (inverting) — MT-205's "in phase / out of phase" pair; no HP output (documented — costs a 4th op-amp). Synthesis inverts the closed forms: R1 = Q/(ω₀·cap·bp_gain), R3 = Q/(ω₀·cap), R2 = lp_gain·R1, R4 = 1/(ω₀²·R2·cap²), R5 = R6. | **Cornerstone**: the three KCL equations at the virtual-ground nodes assembled as a 3×3 complex linear system and solved numerically over six decades — closed forms match to ~1e-15, for R5 = R6 *and* general R5 ≠ R6 (algebra checked against the circuit, not itself). BP/LP numerators match the published Tow-Thomas forms −s/(R1C1), −R6/(R1R4R5C1C2) (NAOTA 2012); lineage Tow 1968 / Thomas 1971 / MT-205. Poles: Butterworth Q = 1/√2 at ±135° exactly; pair formula Q > ½, real below (double at ½); LHP to Q = 100. Synthesis round-trips ω₀/Q/BP centre/both LP DC gains to 1e-12; centre gain = −R3/R1 exactly (C1 cancels). −3 dB bandwidth identity; HF asymptote 1/(ωR1C1). Sensitivity anchors: S_R6(ω₀) = +½, S_R3(Q) = +1, S_C1(Q) = S_R6(Q) = +½, S_R2/R4/R5/C2(Q) = −½, centre-gain S_R3 = +1 / S_R1 = −1 / rest 0. MC: 8-element walk, zero-tol identity. |
+
+Honesty caught by the tests: the first docstring claimed "R3 sets Q alone
+(gains independent of R3)" — false for the BP centre gain (−R3/R1 rides
+along).  MT-205's *sequential* tune-frequency/Q/gain procedure exists
+precisely because the knobs are not orthogonal; the docstring and tests now
+state the true dependencies (R3 trims Q with BP gain riding along; R1 scales
+both gain families; R4/R2 set ω₀ with Q ∝ 1/√ coupling; uniform cap scale
+moves ω₀ alone; R5 = R6 inverter ratio cancels everywhere).
+
+Also en route: the bootstrapped twin-T formula Q = (1+R5/R4)/4 (MT-225) is
+**cited but unverified** — buffered and unbuffered nodal derivations do not
+reproduce it (buffered gives Q = 1/(4−2k) ≤ ½); left open pending the exact
+connectivity, recorded in the twin-T row (6fd7951).  The Akerberg-Mossberg
+biquad's ω₀/B anchors *were* verified numerically against Biolková/Biolek's
+published example (f₀ = 100.739 kHz vs 100.7 kHz; Q = 5.013 vs 5.01) but
+its single-ended connectivity is not yet pinned down to shipping standard —
+left open, not stubbed.
+
+**Next: Tier 2 continues** — Akerberg-Mossberg biquad (#14, connectivity
+first), resonant-arm elliptic/Cheb2 synthesis (the remaining half of #9),
+ladder synthesis variants (Norton/π/T/Kuroda), asymmetrical bandpass /
+multi-band.
