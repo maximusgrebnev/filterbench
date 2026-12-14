@@ -123,6 +123,11 @@ The parity that makes the split exact is the same — but only for ODD N:
     (The Cauer fraction still extracts positive g-values for even N — they
     realize the spec shifted up by rp dB with H(0) = 1, measured to
     2.8e-14 dB — a different filter, refused rather than silently shipped.)
+   * Bands inherit the rule: the band transform acts element-wise on
+     *normalized* immittances, so it preserves the even-N +rp shift —
+     bandstop |H(0)| = 1 where the spec demands 1/sqrt(1+eps²), bandpass
+     edges at 0 dB where the spec demands −rp dB (T_N(±1)² = 1 for every
+     N).  Odd N is the realizable band family too.
 
 Precision ceiling (measured, not assumed): the monomial-basis expansion
 prod(1 − s/p_k) is the limiting step — the direct product form reproduces
@@ -135,7 +140,8 @@ tried and do not fix the basis representation (longdouble is also
 platform-dependent: 64-bit on the target Windows builds).
 
 Verification chain (every synthesis re-analyzes itself before returning):
-  * the Cauer quotients reconstruct A + B (load) / A + C (source) = B_N;
+  * the Cauer quotients reconstruct A + B (load) / A + C (source) = P
+    (B_N, or the Chebyshev-I spectral factor);
   * ABCD re-analysis through the shared ladder machinery matches the
     defining Butterworth |H|² over four decades.  Measured worst |Δ|:
     ≤ 2e-12 dB for N ≤ 14, 5.5e-11 dB at N = 20, 2.6e-10 dB at N = 24,
@@ -193,9 +199,9 @@ load-side engine holds to 1.2e-15), verified in dB-ohm with the same
 order-aware tolerance.
 
 Scope: Butterworth (all orders, all sides, all four responses) and
-Chebyshev-I (odd order ≤ 17, LP/HP, all three sides; bands are roadmap —
-the band transform of the ST Chebyshev prototype is verified at 5.7e-14 dB
-for N=3 but not yet wired).  Other families are roadmap — not stubbed with
+Chebyshev-I (odd order ≤ 17, all three sides, all four responses — the
+band ladders are the band transform of the ST Chebyshev prototype, same
+g-tables, same verify chain).  Other families are roadmap — not stubbed with
 unverified formulas.  Finite-Q / E-series / Monte-Carlo analysis rides on
 the transducer gain, which is undefined here, and the CLI refuses those
 tools together with --st rather than printing meaningless numbers.
@@ -763,14 +769,15 @@ class STLadder:
 
 @dataclass(frozen=True)
 class STBandLadder:
-    """Singly-terminated Butterworth bandpass / bandstop LC ladder.
+    """Singly-terminated Butterworth / Chebyshev-I bandpass / bandstop
+    LC ladder.
 
     Synthesized as the band transform (:func:`filterlab.lc_band.band_transform`)
-    of the singly-terminated Butterworth *lowpass* prototype at (r0,
-    wc = 1 rad/s) — the manual's diplexer construction.  The band mapping
-    is element-wise on immittances, so the terminations carry through
-    unchanged and every prototype arm becomes a resonator ringing at
-    exactly f0 = sqrt(f1·f2)  (B = w2 − w1, w0² = w1·w2, rad/s):
+    of the singly-terminated *lowpass* prototype at (r0, wc = 1 rad/s) — the
+    manual's diplexer construction.  The band mapping is element-wise on
+    immittances, so the terminations carry through unchanged and every
+    prototype arm becomes a resonator ringing at exactly f0 = sqrt(f1·f2)
+    (B = w2 − w1, w0² = w1·w2, rad/s):
 
         BP series L = g·r0  ->  series L'-C':   L' = g·r0/B,
                                                 C' = B/(g·r0·w0²)
@@ -781,10 +788,21 @@ class STBandLadder:
         BS shunt  C = g/r0  ->  branch Ls-Cs: Ls = r0/(g·B),
                                                 Cs = g·B/(r0·w0²)
 
-    The highpass prototype plays no part: a Butterworth *band* response is
-    the lowpass B_N composed with the band mapping, H(s) = 1/B_N(Omega(s)),
-    and both sides realize the identical H(s) (the mirror theorem at band
-    level), the networks being duals.
+    The highpass prototype plays no part: a *band* response is the
+    lowpass characteristic polynomial composed with the band mapping,
+    H(s) = 1/P(Omega(s)) with P = B_N (Butterworth) or the Chebyshev-I
+    spectral factor (``approx="chebyshev1"``, odd prototype order ≤ 17),
+    and both voltage-driven sides realize the identical H(s) (the mirror
+    theorem at band level), the networks being duals.
+
+    The DC theorem carries over to bands: the band transform acts
+    element-wise on *normalized* immittances and so preserves the even-N
+    Cauer g-table's +rp dB shift of the lowpass spec — an even-N band
+    ladder misses the band spec everywhere (bandstop: |H(0)| = 1 where
+    the spec demands 1/sqrt(1+eps²); bandpass: band edges at 0 dB where
+    the spec demands −rp dB, since T_N(±1)² = 1 for every N).  Odd N
+    (T_N(0) = 0, spec(0) = 1) is the realizable family, and the refusal
+    names the theorem.
 
     ``order`` is the *prototype* order (the FilterSpec convention for band
     filters); the realized pole order is 2·``order`` (the mapping is 2-to-1).
@@ -794,8 +812,11 @@ class STBandLadder:
     |H| = |V_out/V_src| (voltage-driven sides) or |Z_t| = |V_out/I_src|
     (side="current", dB-ohm — the J-dual of the load side) against
 
-        |H|² = 1 / (1 + |Omega|^{2N}),   Omega = (w²−w0²)/(B·w)  (bandpass)
-                                         Omega = B·w/(w0²−w²)    (bandstop)
+        |H|² = 1 / (1 + |P(Omega)|²),  Omega = (w²−w0²)/(B·w)  (bandpass)
+                                       Omega = B·w/(w0²−w²)    (bandstop)
+
+    with P = B_N (|B_N(jΩ)|² = 1 + |Omega|^{2N}) or the Chebyshev-I
+    spectral factor (|P(jΩ)|² = 1 + eps²·T_N(Ω)² at the mapped frequency).
     """
 
     elements: list[LCElement]
@@ -804,6 +825,8 @@ class STBandLadder:
     band: tuple[float, float]
     order: int
     response: str  # "bandpass" | "bandstop"
+    approx: str = "butterworth"
+    rp_db: float | None = None
 
     def __post_init__(self):
         if self.side not in _SIDES:
@@ -822,6 +845,7 @@ class STBandLadder:
             raise ValueError(
                 f"prototype order must be a positive integer (got "
                 f"{self.order!r})")
+        _check_st_family(self.approx, self.order, self.rp_db)
         # The (side, order) ST lowpass arm pattern, input->output: the load
         # side starts series; the source side ends shunt (odd N therefore
         # starts shunt, even N starts series); the current side is the J-dual
@@ -926,25 +950,26 @@ class STBandLadder:
                         band=(self.band[0], self.band[1]))
 
     def transfer(self, s) -> np.ndarray:
-        """H(s) = V_out / V_src = 1/B_N(Omega(s)) — grid-free exact
-        (voltage-driven sides).  Undefined for side="current" (an ideal
-        current source has no EMF) — use :meth:`transfer_zt` there."""
+        """H(s) = V_out / V_src = 1/P(Omega(s)) — grid-free exact
+        (voltage-driven sides; P = B_N or the Chebyshev-I spectral factor).
+        Undefined for side="current" (an ideal current source has no EMF) —
+        use :meth:`transfer_zt` there."""
         if self.side == "current":
             raise ValueError(
                 "voltage transfer H = V_out/V_src is undefined for current "
                 "drive (R_S = ∞ — the ideal current source has no EMF); the "
                 "defined metric is the transimpedance Z_t = V_out/I_src = "
-                "r0/B_N(Omega(s)), see transfer_zt()")
+                "r0/P(Omega(s)), see transfer_zt()")
         return ladder_transfer(self.to_ladder(), s)
 
     def transfer_zt(self, s) -> np.ndarray:
-        """Z_t(s) = V_out / I_src = r0/B_N(Omega(s)) (side="current").
+        """Z_t(s) = V_out / I_src = r0/P(Omega(s)) (side="current").
 
         The J-dual of the load-side band ladder (the band transform acts
         element-wise on normalized immittances, so dualizing the prototype
         dualizes the band ladder): I_in = I_src and I_out = V_out/r0 give
         Z_t = 1/(C + D/r0), and the dual ABCD's C + D equals the load
-        ladder's A + B — which is exactly B_N(Omega) for the band response.
+        ladder's A + B — which is exactly P(Omega) for the band response.
         Units: ohm.
         """
         if self.side != "current":
@@ -981,7 +1006,9 @@ class STBandLadder:
         else:
             term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
                     f"singly terminated at the source")
-        head = (f"Butterworth {self.response} LC ladder "
+        family = ("Butterworth" if self.approx == "butterworth"
+                  else f"Chebyshev-I (rp = {self.rp_db:g} dB)")
+        head = (f"{family} {self.response} LC ladder "
                 f"(singly-terminated), prototype N={self.order} "
                 f"(realized order {self.realized_order}), "
                 f"f1={self.band[0]:g} Hz, f2={self.band[1]:g} Hz, "
@@ -997,15 +1024,18 @@ class STBandLadder:
         return "\n".join(lines)
 
     def verify(self, f_hz=None, tol_db: float | None = None) -> float:
-        """Re-analyze the network; compare |H|² to the band Butterworth spec.
+        """Re-analyze the network; compare |H|² to the band spec.
 
         The spec is the lowpass defining response at the mapped frequency,
-        −10·log10(1 + |Omega|^{2N}), in the log domain (never overflows).
-        Default grid: f1/100 .. f2·100 (4001 points).  ``tol_db`` None
-        selects the order-aware default (:func:`_default_tol_db` — the
-        limiting precision is B_N's coefficients, which the band mapping
-        does not touch); an explicit value is honored exactly.  Returns the
-        max |Δ| in dB; raises :class:`STSynthesisError` above the tolerance.
+        −10·log10(1 + |P(Omega)|²) — Butterworth: 1 + |Omega|^{2N};
+        Chebyshev-I: 1 + eps²·T_N(Omega)² — formed in the log domain (never
+        overflows).  Default grid: f1/100 .. f2·100 (4001 points).
+        ``tol_db`` None selects the family's order-aware default
+        (:func:`_default_tol_db` / :func:`_chebyshev1_tol_db` — the
+        limiting precision is the characteristic polynomial's coefficients,
+        which the band mapping does not touch); an explicit value is
+        honored exactly.  Returns the max |Δ| in dB; raises
+        :class:`STSynthesisError` above the tolerance.
 
         Masking (verify_band's rule): a bandstop ladder is singular at
         exactly f0 on *both* sides (Omega → ±inf, spec → −inf; the network's
@@ -1014,7 +1044,11 @@ class STBandLadder:
         other non-finite deviation raises: silence is not an option.
         """
         if tol_db is None:
-            tol_db = _default_tol_db(self.order)
+            if self.approx == "butterworth":
+                tol_db = _default_tol_db(self.order)
+            else:
+                tol_db = _chebyshev1_tol_db(
+                    self.order, _chebyshev1_eps(self.rp_db))
         if f_hz is None:
             f_hz = np.geomspace(self.band[0] / 100.0, self.band[1] * 100.0,
                                 4001)
@@ -1022,9 +1056,13 @@ class STBandLadder:
         if np.any(f <= 0.0) or np.any(~np.isfinite(f)):
             raise ValueError("verify frequencies must be positive and finite")
         omega = band_map_omega(f, self.band[0], self.band[1], self.response)
-        target_db = _butterworth_spec_db(self.order, omega)
+        if self.approx == "butterworth":
+            target_db = _butterworth_spec_db(self.order, omega)
+        else:
+            target_db = _chebyshev_spec_db(
+                self.order, _chebyshev1_eps(self.rp_db), omega)
         if self.side == "current":
-            # |Z_t|² = r0²/(1+|Omega|^2N) — the same target in dB-ohm
+            # the same target offset by 20·log10(r0) — |Z_t|² = r0²·the spec
             target_db = target_db + 20.0 * math.log10(self.r0)
         got_db = self.transfer_db(f)
         mask = ~np.isfinite(got_db) & ~np.isfinite(target_db)
@@ -1137,29 +1175,36 @@ def st_highpass(n: int, r0: float, fc: float, side: str,
 
 
 def _st_band(n: int, r0: float, f1: float, f2: float, side: str,
-             response: str) -> STBandLadder:
+             response: str, approx: str = "butterworth",
+             rp_db: float | None = None) -> STBandLadder:
     """Shared engine: ST lowpass prototype at wc = 1 rad/s -> band transform.
 
     Verification is doubly chained: ``st_lowpass`` self-verifies the
-    normalized LP prototype (order-aware tolerance), then the band ladder
-    re-verifies against the composed band spec |H|² = 1/(1+|Omega|^{2N})
-    (or |Z_t|² = r0²/(1+|Omega|^{2N}) for the current-driven side).
+    normalized LP prototype (family + order-aware tolerance — the Chebyshev-I
+    DC theorem refusal fires here for even orders), then the band ladder
+    re-verifies against the composed band spec |H|² = 1/(1+|P(Omega)|²)
+    (P = B_N or the Chebyshev-I spectral factor; |Z_t|² = r0²·the same for
+    the current-driven side).
     """
     _check_order_side(n, side)
     _validate_band(f1, f2)
     _check_scale(r0, math.sqrt(f1 * f2))
+    _check_st_family(approx, n, rp_db)
     # normalized prototype: wc = 2π·fc = 1 rad/s  ⇒  fc = 1/(2π) Hz
-    proto = st_lowpass(n, r0, 1.0 / (2.0 * math.pi), side)
+    proto = st_lowpass(n, r0, 1.0 / (2.0 * math.pi), side,
+                       approx=approx, rp_db=rp_db)
     band = band_transform(proto.to_ladder(), f1, f2, response)
     lad = STBandLadder(list(band.elements), side, float(r0),
-                       (float(f1), float(f2)), int(n), response)
+                       (float(f1), float(f2)), int(n), response,
+                       approx=approx, rp_db=rp_db)
     lad.verify()
     return lad
 
 
 def st_bandpass(n: int, r0: float, f1: float, f2: float,
-                side: str) -> STBandLadder:
-    """Synthesize (and self-verify) a singly-terminated Butterworth bandpass.
+                side: str, approx: str = "butterworth",
+                rp_db: float | None = None) -> STBandLadder:
+    """Synthesize (and self-verify) a singly-terminated bandpass.
 
     The g-values are the ST *lowpass* ones (:func:`st_lowpass_g` — there is
     no separate band g-table); each arm becomes an L-C pair resonating at
@@ -1171,17 +1216,22 @@ def st_bandpass(n: int, r0: float, f1: float, f2: float,
     with B = 2π(f2−f1), w0² = (2πf1)(2πf2).  ``side`` selects the
     terminations exactly as for LP/HP ("load": R_S = 0, R_L = r0;
     "source": R_S = r0, R_L = ∞; "current": R_S = ∞, R_L = r0 — verified
-    via the transimpedance |Z_t|² = r0²/(1+|Omega|^{2N}), dB-ohm, the
+    via the transimpedance |Z_t|² = r0²/(1+|P(Omega)|²), dB-ohm, the
     J-dual of the load side).  Realized order = 2·n; the verified metric
-    for the voltage-driven sides is |H|² = 1/(1+|Omega|^{2N}),
-    Omega = (w²−w0²)/(B·w).
+    for the voltage-driven sides is |H|² = 1/(1+|P(Omega)|²),
+    Omega = (w²−w0²)/(B·w).  ``approx`` "chebyshev1" (odd prototype order
+    ≤ 17, ``rp_db`` ripple) swaps B_N for the Chebyshev-I spectral factor —
+    the DC theorem carries over (the band transform preserves the even-N
+    +rp shift; see the module docstring).
     """
-    return _st_band(n, r0, f1, f2, side, "bandpass")
+    return _st_band(n, r0, f1, f2, side, "bandpass",
+                    approx=approx, rp_db=rp_db)
 
 
 def st_bandstop(n: int, r0: float, f1: float, f2: float,
-                side: str) -> STBandLadder:
-    """Synthesize (and self-verify) a singly-terminated Butterworth bandstop.
+                side: str, approx: str = "butterworth",
+                rp_db: float | None = None) -> STBandLadder:
+    """Synthesize (and self-verify) a singly-terminated bandstop.
 
     Same lowpass g-values; each arm becomes a resonant composite ringing at
     f0 = sqrt(f1·f2):
@@ -1189,9 +1239,11 @@ def st_bandstop(n: int, r0: float, f1: float, f2: float,
         BS series arm g  ->  tank Lp = g·r0·B/w0²,  Cp = 1/(g·r0·B)  (series)
         BS shunt  arm g  ->  branch Ls = r0/(g·B),  Cs = g·B/(r0·w0²)  (shunt)
 
-    Realized order = 2·n; |H|² = 1/(1+|Omega|^{2N}), Omega = B·w/(w0²−w²)
+    Realized order = 2·n; |H|² = 1/(1+|P(Omega)|²), Omega = B·w/(w0²−w²)
     (voltage-driven sides; side="current" verifies |Z_t|² =
-    r0²/(1+|Omega|^{2N}) in dB-ohm).  The ladder is singular (metric → 0)
-    at exactly f0 — the rejection pole.
+    r0²/(1+|P(Omega)|²) in dB-ohm).  The ladder is singular (metric → 0)
+    at exactly f0 — the rejection pole.  ``approx``/``rp_db`` select the
+    Butterworth / Chebyshev-I target exactly as for :func:`st_bandpass`.
     """
-    return _st_band(n, r0, f1, f2, side, "bandstop")
+    return _st_band(n, r0, f1, f2, side, "bandstop",
+                    approx=approx, rp_db=rp_db)

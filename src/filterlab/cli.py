@@ -83,9 +83,9 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--st", default=None, choices=["load", "source", "current"],
                    help="singly-terminated LC ladder (Butterworth LP/HP/"
-                         "BP/BS + Chebyshev-I LP/HP, odd order <= 17 — even "
-                         "order is impossible: the DC theorem; see the "
-                         "singly_terminated docstring): "
+                         "BP/BS + Chebyshev-I LP/HP/BP/BS, odd order <= 17 "
+                         "for Chebyshev — even order is impossible: the DC "
+                         "theorem; see the singly_terminated docstring): "
                          "'load' = R_S 0 (shorted — ideal voltage source) "
                          "+ R_L = --r0; "
                          "'source' = R_S = --r0 + open load (R_L = inf); "
@@ -399,11 +399,12 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
     S-parameters and transducer gain are undefined for this termination (the
     CLI already refused the G_T/S-based tools together with --st).  Band
     ladders are the band transform of the ST lowpass prototype (the manual's
-    diplexer construction); the spec is |H|² = 1/(1+|Omega|^{2N}) at the
-    mapped frequency (Butterworth only — ST Chebyshev bands are roadmap,
-    refused upstream).  Chebyshev-I LP/HP verify against
-    1/(1+eps²·T_N(w/wc)²) (or its wc/w highpass dual), odd order ≤ 17 —
-    the DC theorem refuses even orders (cmd_design gates it with rc 2).
+    diplexer construction); the spec is |H|² = 1/(1+|P(Omega)|²) at the
+    mapped frequency — P = B_N (Butterworth) or the Chebyshev-I spectral
+    factor.  Chebyshev-I (all four responses) verifies against
+    1/(1+eps²·T_N(·)²) — LP: T_N(w/wc), HP: T_N(wc/w), bands: T_N(Omega) —
+    odd order ≤ 17; the DC theorem refuses even orders (cmd_design gates it
+    with rc 2).
     """
     from .lc_band import BandTransformError
     from .singly_terminated import (STSynthesisError, st_bandpass,
@@ -420,10 +421,12 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
                               approx=approx, rp_db=rp)
         elif spec.ftype is FilterType.BANDPASS:
             lad = st_bandpass(spec.order, r0, spec.cutoff_hz,
-                              spec.cutoff2_hz, side)
+                              spec.cutoff2_hz, side,
+                              approx=approx, rp_db=rp)
         elif spec.ftype is FilterType.BANDSTOP:
             lad = st_bandstop(spec.order, r0, spec.cutoff_hz,
-                              spec.cutoff2_hz, side)
+                              spec.cutoff2_hz, side,
+                              approx=approx, rp_db=rp)
         else:
             print("  LC ladder: cannot get here (unsupported --st type)")
             return
@@ -438,7 +441,21 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
         edge = lad.transfer_db(np.array([f1, f2]))
         omega = ("Omega = (f^2-f0^2)/(B*f)" if spec.ftype is FilterType.BANDPASS
                  else "Omega = B*f/(f0^2-f^2)")
-        if side == "current":
+        if approx == "chebyshev1":
+            if side == "current":
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"Chebyshev-I band transimpedance |Z_t|^2 = "
+                      f"r0^2/(1+eps^2·T_N(Omega)^2) with {omega} to "
+                      f"{err:.1e} dB-ohm over f1/100..f2*100 (band edges: "
+                      f"{edge[0]:.3f} / {edge[1]:.3f} dB-ohm = "
+                      f"20·log10(r0) − {spec.rp_db:g})")
+            else:
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"Chebyshev-I band target 1/(1+eps^2·T_N(Omega)^2) "
+                      f"with {omega} to {err:.1e} dB over f1/100..f2*100 "
+                      f"(band edges: {edge[0]:.3f} / {edge[1]:.3f} dB = "
+                      f"−{spec.rp_db:g})")
+        elif side == "current":
             print(f"  verified: ABCD re-analysis matches the Butterworth "
                   f"band transimpedance |Z_t|^2 = r0^2/(1+|Omega|^2N) with "
                   f"{omega} to {err:.1e} dB-ohm over f1/100..f2*100 (band "
@@ -741,16 +758,11 @@ def cmd_design(args: argparse.Namespace) -> int:
 
     if args.st is not None:
         if spec.approx is Approximation.CHEBYSHEV1:
-            if spec.is_band:
-                print("error: --st Chebyshev-I covers LP/HP — ST Chebyshev "
-                      "band ladders are roadmap (the band transform of the "
-                      "ST Chebyshev prototype is verified but not yet "
-                      "wired; --st bands are Butterworth-only for now)",
-                      file=sys.stderr)
-                return 2
-            # the engine refuses even orders (DC theorem) and orders beyond
-            # the measured conditioning ceiling; surface those as clean CLI
-            # errors here too, with the full theorem text
+            # the engine refuses even orders (DC theorem — for band specs
+            # spec.order is the PROTOTYPE order, the family argument) and
+            # orders beyond the measured conditioning ceiling; surface
+            # those as clean CLI errors here too, with the full theorem
+            # text (LP/HP/bands alike)
             from .singly_terminated import _check_st_family
             try:
                 _check_st_family("chebyshev1", spec.order, spec.rp_db)

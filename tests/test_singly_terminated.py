@@ -51,6 +51,18 @@ responses (≤ 1.1e-12 dB for N ≤ 9); the grid-free identity H = 1/P(s); the
 cross-identities Z_t = r0·H(load), H(source) = H(load), and the mirror
 g_source = reverse(g_load); the measured conditioning ceiling (odd N ≤ 17,
 6.7e-9 dB worst — N=19 refused with the measured numbers).
+
+Chebyshev-I bands inherit all of it: the band transform acts element-wise
+on *normalized* immittances, so the g-tables, side rules, J-dual current
+side, and the DC theorem carry over (the even-N +rp shift survives the
+transform — pinned: bandpass edges at 0 dB instead of −rp, bandstop
+|H(0)| = 1 instead of 1/sqrt(1+eps²)).  Band anchors: N=1 hand pins from
+g = eps; N=3 denormalized element values recomputed from the independent
+spectral factor; the band spec 1/(1+eps²·T_N(Omega)²) built from the
+definition (T_N by recurrence, Omega inline in Hz and in s) for all sides ×
+both responses; band-edge anchors |metric| = −rp / 20·log10(r0) − rp
+exactly (|Omega| = 1 at the edges, T_N(±1)² = 1); grid-free
+H = 1/P(Omega(s)); the N ≤ 17 ceiling on bands (6.7e-9 dB-ohm worst).
 """
 from __future__ import annotations
 
@@ -881,14 +893,27 @@ def test_cli_bandstop_source(capsys):
 
 
 def test_cli_band_st_refuses_non_butterworth(capsys):
+    # Chebyshev-I bands are now WIRED (odd prototype order ≤ 17) — the
+    # refusal below is for the truly-unsupported families
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "bessel", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--lc", "--st", "load"])
+    assert rc == 2
+    assert "Butterworth-only" in capsys.readouterr().err
+
+
+def test_cli_band_st_chebyshev_refuses_even(capsys):
+    """Even prototype order + band + --st: the DC theorem refusal fires
+    with the full theorem text (the shift survives the band transform)."""
     from filterlab.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
-               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--order", "4", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load"])
     assert rc == 2
     err = capsys.readouterr().err
-    assert "ST Chebyshev band ladders are roadmap" in err
-    assert "Butterworth-only" in err
+    assert "ODD order only" in err
+    assert "DC theorem" in err
 
 
 def test_cli_band_st_refuses_undefined_tools(capsys, tmp_path):
@@ -1867,4 +1892,406 @@ def test_cli_chebyshev_st_refuses_undefined_tools(capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert "--lc-eseries" in err
+    assert "not defined" in err
+
+
+# ---------------------------------------------------------------------------
+# Chebyshev-I bands — the band transform of the ST Chebyshev prototype.
+#
+# The transform acts element-wise on *normalized* immittances, so the g-table,
+# the side rules, the J-dual current side, and the DC theorem all carry over
+# unchanged: odd prototype order only (the even-N +rp shift survives the
+# transform — bandstop |H(0)| = 1 where the spec demands 1/sqrt(1+eps²),
+# bandpass edges at 0 dB where the spec demands −rp dB, since T_N(±1)² = 1
+# for every N), measured ceiling N ≤ 17.  The band spec is the LP spec at
+# the mapped frequency: |H|² = 1/(1 + eps²·T_N(Omega)²), Omega =
+# (w²−w0²)/(B·w) (BP) or B·w/(w0²−w²) (BS); current side + 20·log10(r0)
+# dB-ohm.  Omega mappings below are written inline from the definition (Hz
+# form — the 2π's cancel) — independent of the engine's band_map_omega.
+# ---------------------------------------------------------------------------
+
+def _band_omega(f, f1, f2, response):
+    """Omega(s) at real frequencies, inline from the definition (Hz form)."""
+    f0sq = f1 * f2
+    if response == "bandpass":
+        return (f * f - f0sq) / ((f2 - f1) * f)
+    return (f2 - f1) * f / (f0sq - f * f)
+
+
+def _band_omega_s(s, f1, f2, response):
+    """Omega(s) at complex s (rad/s), inline: (s²+w0²)/(B·s) BP, its
+    reciprocal-form B·s/(s²+w0²) BS — the s-domain definition the band
+    transform implements element-wise."""
+    w1, w2 = 2.0 * math.pi * f1, 2.0 * math.pi * f2
+    b, w0sq = w2 - w1, w1 * w2
+    if response == "bandpass":
+        return (s * s + w0sq) / (b * s)
+    return b * s / (s * s + w0sq)
+
+
+def _cheb_t2(n: int, x: np.ndarray) -> np.ndarray:
+    """T_n(x)² by the three-term recurrence — independent of chebval and of
+    the engine's cos/cosh spec form."""
+    t_prev = np.ones_like(x)           # T_0 = 1
+    t = x.copy()                       # T_1 = x
+    for _ in range(2, n + 1):
+        t_prev, t = t, 2.0 * x * t - t_prev
+    return t ** 2
+
+
+def _band_target_db(lad, f, response, r0):
+    """The band spec in dB from the definition 1/(1+eps²T_N(Omega)²) with
+    T_N by recurrence in-band / cosh out-of-band, + 20log10(r0) for the
+    current side; BS-f0 singularity and non-finite pairs masked (verify's
+    rule).  Returns (target_db, mask)."""
+    eps = _chebyshev1_eps(lad.rp_db)
+    om = _band_omega(f, lad.f1, lad.f2, response)
+    aom = np.abs(om)
+    # T_N(Omega)^2 — even in Omega for every N, so the signed mapping is safe
+    t2 = np.empty_like(aom)
+    inside = aom <= 1.0
+    t2[inside] = _cheb_t2(lad.order, aom[inside])
+    x = lad.order * np.arccosh(aom[~inside])
+    t2[~inside] = np.cosh(x) ** 2          # |Omega| <= 1e3 here: no overflow
+    tgt = -10.0 * np.log10(1.0 + eps ** 2 * t2)
+    if lad.side == "current":
+        tgt = tgt + 20.0 * math.log10(r0)
+    got = lad.transfer_db(f)
+    mask = ~np.isfinite(got) & ~np.isfinite(tgt)
+    if response == "bandstop":
+        mask |= np.abs(f - lad.f0) <= 1e-11 * lad.f0
+    return tgt, mask
+
+
+def test_chebyshev_band_hand_pins():
+    """N=1 (the single prototype arm IS eps) and N=3 denormalized at
+    (50 ohm, 900-1100 Hz), recomputed in-test from the INDEPENDENT spectral
+    factor through the band formulas — no shared code with the engine."""
+    r0, f1, f2, rp = 50.0, 900.0, 1100.0, 0.5
+    eps = math.sqrt(10.0 ** (rp / 10.0) - 1.0)
+    w1, w2 = 2 * math.pi * f1, 2 * math.pi * f2
+    b, w0sq = w2 - w1, w1 * w2
+    # N=1: one series arm (load) -> BP: series L'-C'; BS: tank Lp||Cp
+    bp1 = st_bandpass(1, r0, f1, f2, "load", "chebyshev1", rp)
+    assert [e.kind for e in bp1.elements] == ["L_series", "C_series"]
+    assert bp1.elements[0].value == pytest.approx(eps * r0 / b, rel=1e-12)
+    assert bp1.elements[1].value == pytest.approx(b / (eps * r0 * w0sq),
+                                                  rel=1e-12)
+    bs1 = st_bandstop(1, r0, f1, f2, "load", "chebyshev1", rp)
+    assert bs1.elements[0].kind == "LpCp_series"
+    assert bs1.elements[0].value == pytest.approx(eps * r0 * b / w0sq,
+                                                  rel=1e-12)
+    assert bs1.elements[0].value2 == pytest.approx(1.0 / (eps * r0 * b),
+                                                   rel=1e-12)
+    # N=3 load: g from the independent P, arms mapped by the band formulas
+    g_ind, kinds_ind = _cheb_g_independent(3, rp, "load")
+    assert kinds_ind == ["series", "shunt", "series"]
+    want_bp, want_bs = [], []
+    for gv, k in zip(g_ind, kinds_ind):
+        if k == "series":
+            want_bp += [gv * r0 / b, b / (gv * r0 * w0sq)]
+            want_bs += [gv * r0 * b / w0sq, 1.0 / (gv * r0 * b)]
+        else:
+            want_bp += [b * r0 / (gv * w0sq), gv / (r0 * b)]
+            want_bs += [r0 / (gv * b), gv * b / (r0 * w0sq)]
+    bp3 = st_bandpass(3, r0, f1, f2, "load", "chebyshev1", rp)
+    got_bp = [e.value for e in bp3.elements]
+    assert got_bp == pytest.approx(want_bp, rel=1e-9)
+    # the CLI-pinned values (probe anchors, digit-for-digit)
+    assert got_bp[0] == pytest.approx(0.053575, rel=1e-4)   # 53.575 mH
+    assert got_bp[1] == pytest.approx(477.577e-9, rel=1e-4)
+    assert got_bp[2] == pytest.approx(1.2365e-3, rel=1e-4)
+    assert got_bp[3] == pytest.approx(20.6925e-6, rel=1e-4)
+    assert got_bp[4] == pytest.approx(0.031757, rel=1e-4)
+    assert got_bp[5] == pytest.approx(805.686e-9, rel=1e-4)
+    bs3 = st_bandstop(3, r0, f1, f2, "load", "chebyshev1", rp)
+    got_bs = []
+    for e in bs3.elements:
+        got_bs += [e.value, e.value2]
+    assert got_bs == pytest.approx(want_bs, rel=1e-9)
+
+
+def test_chebyshev_band_exact_spec_all_sides():
+    """BP/BS x all sides x N in {1, 3, 5} x rp in {0.1, 0.5, 3}: the ABCD
+    re-analysis matches 1/(1+eps²T_N(Omega)²) built from the DEFINITION
+    (chebval in-band, cosh out) — not the engine's spec helper."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    f = np.geomspace(f1 / 100.0, f2 * 100.0, 4001)
+    for rp_db in (0.1, 0.5, 3.0):
+        for n in (1, 3, 5):
+            for side in ("load", "source", "current"):
+                for response in ("bandpass", "bandstop"):
+                    ctor = st_bandpass if response == "bandpass" else st_bandstop
+                    lad = ctor(n, r0, f1, f2, side, "chebyshev1", rp_db)
+                    tgt, mask = _band_target_db(lad, f, response, r0)
+                    got = lad.transfer_db(f)
+                    diff = np.abs(got - tgt)
+                    diff[mask] = 0.0
+                    err = float(np.max(diff))
+                    assert err <= 1e-9, (side, response, n, rp_db, err)
+                    assert lad.verify() <= 1e-9
+
+
+def test_chebyshev_band_grid_free_identity():
+    """H(s) = 1/P(Omega(s)) and Z_t = r0/P(Omega(s)) at random complex s,
+    Omega written inline from the s-domain definition, P cross-built via
+    np.roots spectral factorization."""
+    rng = np.random.default_rng(11)
+    r0, f1, f2, wc_ref = 50.0, 900.0, 1100.0, 2 * math.pi * 994.987
+    for n in (1, 3, 5):
+        for rp_db in (0.5, 3.0):
+            P = _cheb_P_independent(n, rp_db)
+            for response in ("bandpass", "bandstop"):
+                ctor = (st_bandpass if response == "bandpass"
+                        else st_bandstop)
+                for side in ("load", "source", "current"):
+                    lad = ctor(n, r0, f1, f2, side, "chebyshev1", rp_db)
+                    for _ in range(25):
+                        s = complex(rng.uniform(-8, 8) * wc_ref,
+                                    rng.uniform(0.5, 40.0) * wc_ref)
+                        om = _band_omega_s(s, f1, f2, response)
+                        want = 1.0 / np.polyval(P[::-1], om)
+                        if side == "current":
+                            got = complex(lad.transfer_zt(s).item()) / r0
+                        else:
+                            got = complex(lad.transfer(s).item())
+                        assert abs(got - want) / max(abs(want), 1e-300) < 1e-7
+
+
+def test_chebyshev_band_edge_anchors():
+    """|Omega| = 1 at both edges for every N -> T_N(±1)² = 1 -> the metric
+    is exactly −rp dB (voltage-driven) / 20log10(r0) − rp dB-ohm (current),
+    both responses, all sides."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    for rp_db in (0.5, 3.0):
+        for n in (3, 5):
+            for response in ("bandpass", "bandstop"):
+                ctor = (st_bandpass if response == "bandpass"
+                        else st_bandstop)
+                for side in ("load", "source", "current"):
+                    lad = ctor(n, r0, f1, f2, side, "chebyshev1", rp_db)
+                    edge = lad.transfer_db(np.array([f1, f2]))
+                    if side == "current":
+                        want = 20.0 * math.log10(r0) - rp_db
+                    else:
+                        want = -rp_db
+                    assert edge == pytest.approx([want, want], abs=1e-12)
+
+
+def test_chebyshev_band_cross_identities():
+    """The side identities carry over to bands: Z_t(current) = r0·H(load)
+    (the J-dual reads the same P(Omega)), H(source) = H(load), and the band
+    g-tables ARE the LP ones (no separate band synthesis)."""
+    rng = np.random.default_rng(13)
+    r0, f1, f2, wc_ref = 50.0, 900.0, 1100.0, 2 * math.pi * 995.0
+    n, rp_db = 5, 0.5
+    for response in ("bandpass", "bandstop"):
+        ctor = (st_bandpass if response == "bandpass" else st_bandstop)
+        load = ctor(n, r0, f1, f2, "load", "chebyshev1", rp_db)
+        src = ctor(n, r0, f1, f2, "source", "chebyshev1", rp_db)
+        cur = ctor(n, r0, f1, f2, "current", "chebyshev1", rp_db)
+        # the band ladder IS the transform of the SAME LP g-table — checked
+        # through the public API against hand-written band formulas
+        g_lp = st_lowpass_g(n, "load", "chebyshev1", rp_db)
+        w1, w2 = 2 * math.pi * f1, 2 * math.pi * f2
+        b_, w0sq = w2 - w1, w1 * w2
+        if response == "bandpass":
+            want = []
+            for i, gv in enumerate(g_lp):
+                if i % 2 == 0:      # load side: series-first arms
+                    want += [gv * r0 / b_, b_ / (gv * r0 * w0sq)]
+                else:
+                    want += [b_ * r0 / (gv * w0sq), gv / (r0 * b_)]
+            got = [e.value for e in load.elements]
+            assert got == pytest.approx(want, rel=1e-12)
+        for _ in range(30):
+            s = complex(rng.uniform(-6, 6) * wc_ref,
+                        rng.uniform(0.5, 25.0) * wc_ref)
+            h_load = complex(load.transfer(s).item())
+            h_src = complex(src.transfer(s).item())
+            zt = complex(cur.transfer_zt(s).item())
+            assert abs(h_src - h_load) / abs(h_load) < 1e-12
+            assert abs(zt - r0 * h_load) / abs(r0 * h_load) < 1e-12
+
+
+def test_chebyshev_band_dc_theorem_even_order():
+    """Even prototype order + band: refused at synthesis AND class level,
+    and the theorem's numbers are pinned — the even-N ladder from the raw
+    Cauer fraction realizes the band spec shifted up by exactly rp dB
+    (BP: edges at 0 dB instead of −rp; BS: |H(0)| = 1 where the spec
+    demands 1/sqrt(1+eps²))."""
+    r0, f1, f2, rp = 50.0, 900.0, 1100.0, 0.5
+    eps = _chebyshev1_eps(rp)
+    for n in (2, 4):
+        with pytest.raises(ValueError, match="ODD order only"):
+            st_bandpass(n, r0, f1, f2, "load", "chebyshev1", rp)
+        with pytest.raises(ValueError, match="DC theorem"):
+            st_bandstop(n, r0, f1, f2, "current", "chebyshev1", rp)
+    # class-level enforcement: even-order BP elements in an STBandLadder
+    def _cheb_P_even(nn, eps_):
+        beta = math.asinh(1.0 / eps_) / nn
+        k = np.arange(1, nn + 1)
+        theta = (2 * k - 1) * np.pi / (2 * nn)
+        roots = (-np.sinh(beta) * np.sin(theta)
+                 + 1j * np.cosh(beta) * np.cos(theta))
+        P = np.real(np.poly(roots)[::-1])
+        return P / P[0]
+    P4 = _cheb_P_even(4, eps)
+    g4, kinds4 = _cauer_g_values(4, "load", P4)
+    els = [LCElement("L_series" if k == "series" else "C_shunt",
+                     gv * r0 if k == "series" else gv / r0)
+           for k, gv in zip(kinds4, g4)]
+    proto = LCLadder(els, 0.0, r0, 1.0 / (2 * math.pi), 4, "lowpass")
+    from filterlab.lc_band import band_transform
+    band_els = band_transform(proto, f1, f2, "bandpass").elements
+    with pytest.raises(ValueError, match="ODD order only"):
+        STBandLadder(list(band_els), "load", r0, (f1, f2), 4, "bandpass",
+                     approx="chebyshev1", rp_db=rp)
+    # the realized response of the refused ladder: exact + rp dB everywhere
+    raw = LCLadder(list(band_els), 0.0, r0, math.sqrt(f1 * f2), 8,
+                   "bandpass", band=(f1, f2))
+    f = np.geomspace(f1 / 100.0, f2 * 100.0, 4001)
+    got_db = 20.0 * np.log10(np.abs(ladder_transfer(raw, 2j * math.pi * f)))
+    om = _band_omega(f, f1, f2, "bandpass")
+    exact = _chebyshev_spec_db(4, eps, om)
+    shift = 10.0 * math.log10(1.0 + eps ** 2)      # = rp dB
+    assert np.max(np.abs(got_db - (exact + shift))) <= 1e-9
+    assert np.max(np.abs(got_db - exact)) > shift / 2.0
+    # BP edges at 0 dB (not −rp): T_N(±1)² = 1 for every N
+    edge = 20.0 * np.log10(np.abs(
+        ladder_transfer(raw, 2j * math.pi * np.array([f1, f2]))))
+    assert edge == pytest.approx([0.0, 0.0], abs=1e-12)
+    # BS even-N: |H(0)| = 1 (ladder-forced) vs spec 1/sqrt(1+eps²)
+    bs_els = band_transform(proto, f1, f2, "bandstop").elements
+    raw_bs = LCLadder(list(bs_els), 0.0, r0, math.sqrt(f1 * f2), 4,
+                      "bandstop", band=(f1, f2))
+    h0 = abs(ladder_transfer(raw_bs, np.array([1e-13j]))[0])
+    assert h0 == pytest.approx(1.0, abs=1e-12)
+    # the demanded DC value: 1/sqrt(1+eps²) = 10^(−rp/20) — the ladder
+    # cannot reach it (ABCD(0) = I forces h0 = 1)
+    demanded = 10.0 ** (-rp / 20.0)
+    assert demanded == pytest.approx(1.0 / math.sqrt(1.0 + eps ** 2),
+                                     abs=1e-15)
+    assert abs(h0 - demanded) > 1e-3
+
+
+def test_chebyshev_band_order_cap():
+    """Odd N ≤ 17 verified on bands (measured worst 6.7e-9 dB-ohm at N=17);
+    N=19 refused with the measured numbers."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    for rp_db in (0.5, 3.0):
+        for side in ("load", "current"):
+            bp = st_bandpass(17, r0, f1, f2, side, "chebyshev1", rp_db)
+            bs = st_bandstop(17, r0, f1, f2, side, "chebyshev1", rp_db)
+            assert bp.verify() <= 1e-7
+            assert bs.verify() <= 1e-7
+    with pytest.raises(ValueError, match=r"verified for odd order ≤ 17"):
+        st_bandpass(19, r0, f1, f2, "load", "chebyshev1", 0.5)
+
+
+def test_chebyshev_band_structural_gates():
+    """Arm patterns per side (family-independent — the parity structure is
+    the prototype's), HP-free (bands have no dual), resonators at f0."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    bp = st_bandpass(3, r0, f1, f2, "load", "chebyshev1", 0.5)
+    assert [e.kind for e in bp.elements] == [
+        "L_series", "C_series", "L_shunt", "C_shunt",
+        "L_series", "C_series"]
+    bs_src = st_bandstop(3, r0, f1, f2, "source", "chebyshev1", 0.5)
+    # odd prototype order -> source side starts shunt (ends shunt rule)
+    assert [e.kind for e in bs_src.elements] == [
+        "LsCs_shunt", "LpCp_series", "LsCs_shunt"]
+    bp_cur = st_bandpass(3, r0, f1, f2, "current", "chebyshev1", 0.5)
+    assert [e.kind for e in bp_cur.elements][:2] == ["L_shunt", "C_shunt"]
+    # even prototype order on the source side starts series (Butterworth
+    # gate, family-independent) — checked via the shipped butterworth path
+    bs_src4 = st_bandstop(4, r0, f1, f2, "source")
+    assert bs_src4.elements[0].kind == "LpCp_series"
+    # hand-edited ladder breaking L·C·w0² = 1 is not the synthesis
+    els = list(bp.elements)
+    els[1] = LCElement("C_series", els[1].value * 1.01)
+    with pytest.raises(ValueError, match="ring at f0"):
+        STBandLadder(els, "load", r0, (f1, f2), 3, "bandpass",
+                     approx="chebyshev1", rp_db=0.5)
+
+
+def test_chebyshev_band_verify_rejects_tampered():
+    """Resonance-preserving tamper (L ×1.01, C ÷1.01 on one BP pair — the
+    structural gate passes) breaks the Chebyshev re-analysis."""
+    r0, f1, f2 = 50.0, 900.0, 1100.0
+    lad = st_bandpass(3, r0, f1, f2, "load", "chebyshev1", 0.5)
+    els = list(lad.elements)
+    els[0] = LCElement("L_series", els[0].value * 1.01)
+    els[1] = LCElement("C_series", els[1].value / 1.01)
+    tampered = STBandLadder(els, "load", r0, (f1, f2), 3, "bandpass",
+                            approx="chebyshev1", rp_db=0.5)
+    f = np.geomspace(f1 / 100.0, f2 * 100.0, 4001)
+    with pytest.raises(STSynthesisError):
+        tampered.verify(f)
+
+
+def test_chebyshev_band_describe():
+    text = st_bandpass(3, 50.0, 900.0, 1100.0, "load", "chebyshev1",
+                       0.5).describe()
+    assert "Chebyshev-I (rp = 0.5 dB) bandpass LC ladder" in text
+    assert "prototype N=3 (realized order 6)" in text
+    assert "R_S = 0 (shorted — ideal voltage source)" in text
+    text_c = st_bandstop(3, 600.0, 900.0, 1100.0, "current", "chebyshev1",
+                         1.0).describe()
+    assert "Chebyshev-I (rp = 1 dB) bandstop LC ladder" in text_c
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in text_c
+    # the Butterworth describe is unchanged
+    assert st_bandpass(3, 50.0, 900.0, 1100.0, "load").describe().startswith(
+        "Butterworth bandpass LC ladder")
+
+
+def test_cli_chebyshev_st_bandpass_load(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--lc", "--st", "load", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Chebyshev-I (rp = 0.5 dB) bandpass LC ladder" in out
+    assert "L = 53.575 mH" in out
+    assert "C = 477.577 nF" in out
+    assert "L = 1.2365 mH" in out
+    assert "C = 20.6925 µF" in out
+    assert "L = 31.757 mH" in out
+    assert "C = 805.686 nF" in out
+    assert "1/(1+eps^2·T_N(Omega)^2)" in out
+    assert "band edges: -0.500 / -0.500 dB = −0.5" in out
+    assert "verified:" in out
+
+
+def test_cli_chebyshev_st_bandstop_current(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "bandstop",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--lc", "--st", "current", "--r0", "600"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "|Z_t| = |V_out/I_src| (dB-ohm)" in out
+    assert ("band edges: 55.063 / 55.063 dB-ohm = "
+            "20·log10(r0) − 0.5") in out
+    assert "verified:" in out
+
+
+def test_cli_chebyshev_band_cap_refused(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "bandstop",
+               "--order", "19", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--lc", "--st", "load", "--r0", "50"])
+    assert rc == 2
+    assert r"verified for odd order ≤ 17" in capsys.readouterr().err
+
+
+def test_cli_chebyshev_band_refuses_undefined_tools(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--rp", "0.5", "--lc", "--st", "load", "--lc-mc", "200",
+               "--r0", "50"])
+    assert rc == 2
+    err = capsys.readouterr().err
     assert "not defined" in err
