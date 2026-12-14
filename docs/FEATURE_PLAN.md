@@ -100,7 +100,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Norton / π / T / Kuroda / Richards / LC transforms | ⬜ missing (Tier 2 — classical, verifiable) |
 | Complex terminations | ⬜ missing (Tier 2) |
 | Parasitic models (lead L, shunt C, node C) | 🟡 engine supports arbitrary RLC branches; no curated models yet |
-| S-parameter / SPICE import-export, Touchstone | 🟡 export ✅ (c4e8ec8 — `.s2p` column-major 2-port + SPICE netlist for LC ladders, re-parse verified); import ⬜ (no public Touchstone reader yet) |
+| S-parameter / SPICE import-export, Touchstone | ✅ export + import — export (c4e8ec8 — `.s2p` column-major 2-port + SPICE netlist for LC ladders); import (656ef53 — v1 reader: RI/MA/DB × HZ/KHZ/MHZ/GHZ, spec-verified column-major 2-port order, honest refusal of v2 / ≥3-port / malformed; `filterlab s2p` inspect CLI) |
 | Automated discrete optimization (Modelithics parts) | ⛔ out of scope (vendor ecosystem) |
 | AEDT / HFSS / Planar Circuits export | ⛔ out of scope |
 
@@ -400,6 +400,18 @@ the Tier 1 completion log (auto-order, b/a readout, time domain, S11/Smith/
 polar, CSV, finite-Q, MC, E-series, Touchstone/SPICE export) now carry their
 commit hashes; Touchstone *import* and active-stage SPICE netlists remain
 honestly open.
+
+### 2026-12-14 — Touchstone v1 import (closes the S-parameter row)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| Touchstone reader | 656ef53 | `read_touchstone` — v1 `.s1p`/`.s2p`: RI/MA/DB notations, HZ/KHZ/MHZ/GHZ units, comments anywhere (incl. trailing), `R 50`/`R50`, port count from column count cross-checked against the extension; `interp_touchstone` (linear complex interpolation, refuses outside the sweep); CLI `filterlab s2p FILE [--at …]` with reciprocity + passivity report and dB probes. | Column-major 2-port order (S11, S21, S12, S22) confirmed against the Agilent/Keysight Touchstone Format doc + independent references and pinned by a hand-built file with S21 ≠ S12; write→read == in-memory `ladder_s_matrix` <1e-9; even-order (S11≠S22) ladder round-trip; Keysight doc's example line parsed exactly; DB −6.0206 dB → 0.5; CLI reads −3.01 dB on S21 at f_c for N=5 Butterworth. Honest `ValueError` for v2 keyword files, ≥3-port wrapped files, non-S types, missing/duplicate option line, missing R, bad columns, non-finite values, non-increasing f, extension mismatch, binary input. |
+
+Honesty note: the reader test with S21 ≠ S12 exposed that the *writer* had
+its slot labels and values crossed (pair1 carried m[0,1] = S12 under an S21
+label).  Byte-identical for reciprocal ladders — but the writer now assigns
+S21 = m[1,0] / S12 = m[0,1] per the spec, so writer and reader are both
+faithful for any matrix, not just reciprocal ones.
 
 **Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
 bootstrapped twin-T, full delay-equalizer-to-target synthesis (#15), resonant-arm
