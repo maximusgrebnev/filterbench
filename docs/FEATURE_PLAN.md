@@ -64,7 +64,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Matched / delay FIR | ⬜ missing (Tier 3) |
 | Asymmetrical bandpass (direct characteristic eq.) | ⬜ missing (Tier 2) |
 | Multi-band (ch. 11) | ⬜ missing (Tier 2) |
-| Auto order synthesis from Rp/Rs/fstop | 🟡 spec field exists, synthesis is TBD — **Tier 1, item #1** |
+| Auto order synthesis from Rp/Rs/fstop | ✅ done (d2887de — `auto_order` direct-verification search for Butterworth/cheb1/elliptic; Bessel & cheb2 honestly refused; GUI checkbox) |
 | User stopband / transmission-zero placement | ⬜ missing (Tier 2) |
 | Source-resistor restrictions/compensation | 🟡 only via doubly-terminated LC assumption |
 
@@ -75,11 +75,11 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Magnitude / phase / group-delay plots | ✅ CLI PNG + GUI tabs (Summary + per-chart), cutoff markers |
 | Pole-zero map (s-plane, z-plane) | ✅ analog + digital (unit circle), GUI |
 | FIR impulse-response view | ✅ GUI pole-zero tab becomes tap stem in FIR mode |
-| Transfer-function polynomial display (b/a, continuous & discrete) | 🟡 poles/zeros/SOS printed in CLI; no polynomial b/a readout — **Tier 1** |
-| Time-domain (step / impulse) response | ⬜ missing — **Tier 1** (scipy `lsim`/`lfilter`, trivial + verifiable) |
-| Reflection coefficient / impedance / Smith / polar | ⬜ missing (Tier 1 for LC via ABCD→S11; Smith chart Tier 2) |
+| Transfer-function polynomial display (b/a, continuous & discrete) | ✅ done (d012568 — guarded b/a in `core/tf.py`; b/a ↔ zpk round-trip verified) |
+| Time-domain (step / impulse) response | ✅ done (d012568 — `core/timedomain.py`, step/impulse/DC gain, `plot_time_response`, `--time`; step final value = DC gain) |
+| Reflection coefficient / impedance / Smith / polar | ✅ done — S11 / image impedances for LC (ba78e53, ABCD→S11 into R0, unitarity <1e-9); Smith chart + polar display (55ea349 — `smith.py` transforms, `plot_smith_chart`, `plot_polar_response`, GUI Polar tab, `match --smith`) |
 | Cursor data readouts | 🟡 matplotlib toolbar zoom/pan only |
-| Transfer-function vectors export (CSV) | ⬜ missing — **Tier 1** |
+| Transfer-function vectors export (CSV) | ✅ done (d012568 — `FrequencyResponse.to_csv`: f_hz, mag_db, phase_deg, group_delay) |
 | Schematic / circuit display | ⛔ not planned near-term (values in text form cover the verification use case) |
 | User data analysis (ch. 8) | ⬜ missing (Tier 3) |
 
@@ -93,14 +93,14 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
 | Coupled-resonator / tubular / cross-coupled / quadruplet / zigzag BP | ⬜ missing (Tier 3 — coupling-matrix synthesis) |
-| Finite-Q analysis (coil Q as series R) | ⬜ missing — **Tier 1** (ABCD engine already handles R; Q→∞ limit is the verification) |
-| Sensitivity & Monte-Carlo (element tolerance yield) | ⬜ missing — **Tier 1** (perturbation meta-test infrastructure exists) |
-| Part tolerances / E-series selection (CapCompute/ResisSelect analog) | ⬜ missing — **Tier 1** (round to E24/E96, re-verify, report degradation) |
+| Finite-Q analysis (coil Q as series R) | ✅ done (ba78e53 — `LCElement.r_series` + `with_coil_q`; Q→∞ recovers the ideal ladder <1e-6 dB; passivity G_T+|S11|²≤1) |
+| Sensitivity & Monte-Carlo (element tolerance yield) | ✅ done (42967d2 — `montecarlo.py` central-difference sensitivity + full non-linear MC yield; zero-tol = nominal exactly) |
+| Part tolerances / E-series selection (CapCompute/ResisSelect analog) | ✅ done (f64ac54 — `eseries.py` IEC 60063 tables, `round_ladder` degradation report, fc-shift bisection) |
 | Element splitting/balancing, negative elements | ⬜ missing (Tier 2) |
 | Norton / π / T / Kuroda / Richards / LC transforms | ⬜ missing (Tier 2 — classical, verifiable) |
 | Complex terminations | ⬜ missing (Tier 2) |
 | Parasitic models (lead L, shunt C, node C) | 🟡 engine supports arbitrary RLC branches; no curated models yet |
-| S-parameter / SPICE import-export, Touchstone | ⬜ missing — **Tier 1** for export (.s2p + SPICE netlist are cheap + high value) |
+| S-parameter / SPICE import-export, Touchstone | 🟡 export ✅ (c4e8ec8 — `.s2p` column-major 2-port + SPICE netlist for LC ladders, re-parse verified); import ⬜ (no public Touchstone reader yet) |
 | Automated discrete optimization (Modelithics parts) | ⛔ out of scope (vendor ecosystem) |
 | AEDT / HFSS / Planar Circuits export | ⛔ out of scope |
 
@@ -121,7 +121,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Parallel / differential stages | ⬜ missing (Tier 3) |
 | Op-amp non-idealities (parasitics, real GBW) | ⬜ missing (Tier 3) |
 | Sensitivity / Monte-Carlo for active | ⬜ missing (Tier 2, shares Tier-1 infra) |
-| SPICE export of active stages | ⬜ missing — Tier 1 shares export infra |
+| SPICE export of active stages | ⬜ missing — LC-ladder netlist shipped (c4e8ec8); active-stage netlist pending |
 
 ### 2.5 Digital (ch. 16 + 15 z-transforms)
 
@@ -205,7 +205,10 @@ defining property always (edge exactness, stability, symmetry, limits).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
      (28f63fb — virtual-resistance method; single-element proven impossible for
      distinct real resistances); distributed/stub/multi-point/broadband ⬜.
-18. Smith chart + polar display.
+18. Smith chart + polar display: ✅ (55ea349 — `smith.py` Γ-transforms +
+     grid geometry verified to machine precision; `plot_smith_chart` with
+     Z_in-trajectory overlay; `plot_polar_response` + GUI Polar tab;
+     `match --smith chart.png`).
 
 ### Tier 3 — digital depth & extras
 19. Impulse-invariant / matched-z / step-invariant transforms.
@@ -379,7 +382,26 @@ one specific filter's delay profile toward a flat target — is a
 delay-approximation/optimisation problem and stays on the roadmap rather than
 being stubbed with guessed formulas.
 
+### 2026-12-14 — Smith chart + polar display (roadmap #18)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| #18 Smith chart | 55ea349 | `smith.py` — Γ = (Z−Z0)/(Z+Z0) and its inverse; grid geometry: constant-r circles (center r/(1+r), radius 1/(1+r)), constant-x arcs (center (1, 1/x), radius 1/\|x\|). `plot_smith_chart` draws the grid (r-labels at each circle's left real-axis crossing — every r-circle is tangent to the rim at Γ=+1, so labeling there would stack them), rim, real axis, match/short/open markers, and a Z(f) trajectory with sweep-end annotations. CLI `match --smith chart.png` overlays the matching network's Z_in sweep (±1 decade, normalized to R_S). | Round-trip z↔Γ ~1e-14; circle/arc identities to machine precision over r∈[0,20], x∈±{0.25…5}; passive Z (Re≥0) → \|Γ\|≤1; Γ == the S11 formula already used for LC ladders; match/short/open land at 0/−1/+1; `match --smith` PNG re-checked visually (trajectory crosses the chart centre exactly at f0 where Z_in = R_S). |
+| #18 polar display | 55ea349 | `plot_polar_response` — radius = \|H\| (linear), angle = unwrapped phase; GUI "Polar" tab (polar-projection axis through the existing per-mode render dispatch; all three domains render it). | Plotted (θ, r) == radians(phase_deg), 10^(mag_db/20) to 1e-12; DC sample at r=1, θ=0 exactly; 5-pole LP spirals clockwise, top-of-sweep phase within 2.5° of the −450° asymptote; cutoff marker on the right sample. |
+
+Honesty note: the first test anchor assumed Butterworth phase = −N·atan(ω/ωc)
+*exactly*; that identity holds only for N=1 (the double-angle formula fails for
+the √2·ω/ωc term at N≥2) — the phase approaches the −N·90° asymptote from above
+as ω→∞ (−448.1° at 100·f_c for N=5). The test now states and checks the
+asymptotic approach instead of the false identity.
+
+Also reconciled: the §2.2/§2.3/§2.4 status-table rows that were stale against
+the Tier 1 completion log (auto-order, b/a readout, time domain, S11/Smith/
+polar, CSV, finite-Q, MC, E-series, Touchstone/SPICE export) now carry their
+commit hashes; Touchstone *import* and active-stage SPICE netlists remain
+honestly open.
+
 **Next: Tier 2 continues** — Akerberg-Mossberg / Thomas biquads (#14),
 bootstrapped twin-T, full delay-equalizer-to-target synthesis (#15), resonant-arm
 elliptic/Cheb2 synthesis (the remaining half of #9), ladder synthesis variants
-(Norton/π/T/Kuroda), Smith chart (#18), asymmetrical bandpass / multi-band.
+(Norton/π/T/Kuroda), asymmetrical bandpass / multi-band.
