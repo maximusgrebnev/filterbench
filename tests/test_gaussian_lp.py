@@ -259,7 +259,8 @@ def test_cli_design_and_lc_refusal(capsys):
                "--order", "3", "--cutoff", "1000", "--lc"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "LC ladder: not implemented for Gaussian / Legendre" in out
+    assert "Gaussian lowpass LC ladder" in out
+    assert "Darlington spectral factorization" in out
 
 
 def test_order_validation():

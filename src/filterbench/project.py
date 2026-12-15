@@ -20,7 +20,17 @@ SCHEMA_VERSION = 1
 PROJECT_EXTENSION = ".fbench.json"
 
 VALID_DOMAINS = ("analog", "iir", "fir")
-VALID_ANALOG_MODES = ("lc_pi", "lc_t", "st_load", "st_source", "st_current", "active")
+VALID_ANALOG_MODES = (
+    "lc_pi",
+    "lc_t",
+    "lc_coupled_shunt_c",
+    "lc_coupled_series_c",
+    "lc_equal_l",
+    "st_load",
+    "st_source",
+    "st_current",
+    "active",
+)
 VALID_ESERIES = (None, "E6", "E12", "E24", "E48", "E96")
 VALID_THEMES = ("dark", "dark_gray", "light", "light_gray")
 VALID_LAYOUTS = ("side_by_side", "stacked", "circuit_only", "charts_only")
@@ -55,6 +65,11 @@ def default_params() -> dict[str, Any]:
         "q_const": True,
         "eseries_l": None,
         "eseries_c": None,
+        "balanced": False,
+        "coupled_auto_l": True,
+        "coupled_l_h": 10e-6,
+        "end_coupled": False,
+        "swap_end_lc": False,
         "cap_nf": 10.0,
         "notch_hz": "",
         "notch_q": 5.0,
@@ -213,6 +228,11 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
         "q_const": _as_bool(merged_p["q_const"], "params.q_const"),
         "eseries_l": _as_choice(merged_p["eseries_l"], "params.eseries_l", VALID_ESERIES),
         "eseries_c": _as_choice(merged_p["eseries_c"], "params.eseries_c", VALID_ESERIES),
+        "balanced": _as_bool(merged_p.get("balanced", False), "params.balanced"),
+        "coupled_auto_l": _as_bool(merged_p.get("coupled_auto_l", True), "params.coupled_auto_l"),
+        "coupled_l_h": _as_finite_float(merged_p.get("coupled_l_h", 10e-6), "params.coupled_l_h", lo=1e-12, hi=1e3),
+        "end_coupled": _as_bool(merged_p.get("end_coupled", False), "params.end_coupled"),
+        "swap_end_lc": _as_bool(merged_p.get("swap_end_lc", False), "params.swap_end_lc"),
         "cap_nf": _as_finite_float(merged_p["cap_nf"], "params.cap_nf", lo=1e-3, hi=1e7),
         "notch_hz": str(merged_p.get("notch_hz", "") or ""),
         "notch_q": _as_finite_float(merged_p.get("notch_q", 5.0), "params.notch_q", lo=0.25, hi=1e4),

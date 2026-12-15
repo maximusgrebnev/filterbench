@@ -48,7 +48,7 @@ class SchematicWidget(QWidget):
         self._hovered_symbol: Symbol | None = None
         self._press_pos: QPointF | None = None
         self._last_transform: tuple[float, float, float] = (1.0, 0.0, 0.0)
-        self.setMinimumHeight(210)
+        self.setMinimumHeight(165)
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 

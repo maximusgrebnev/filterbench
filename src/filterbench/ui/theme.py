@@ -58,6 +58,9 @@ DARK_PALETTE = {
     "warn_bg": "rgba(255, 55, 95, 0.12)",
     "warn_fg": "#FF8DA6",
     "warn_border": "rgba(255, 55, 95, 0.28)",
+    "sync_bg": "rgba(48, 209, 88, 0.12)",
+    "sync_fg": "#6EE78F",
+    "sync_border": "rgba(48, 209, 88, 0.26)",
     "err_color": "#FF453A",
 }
 
@@ -103,6 +106,9 @@ DARK_GRAY_PALETTE = {
     "warn_bg": "rgba(255, 55, 95, 0.12)",
     "warn_fg": "#FF8DA6",
     "warn_border": "rgba(255, 55, 95, 0.28)",
+    "sync_bg": "rgba(48, 209, 88, 0.12)",
+    "sync_fg": "#6EE78F",
+    "sync_border": "rgba(48, 209, 88, 0.26)",
     "err_color": "#FF453A",
 }
 
@@ -148,6 +154,9 @@ LIGHT_PALETTE = {
     "warn_bg": "rgba(255, 45, 85, 0.09)",
     "warn_fg": "#B81D43",
     "warn_border": "rgba(255, 45, 85, 0.22)",
+    "sync_bg": "rgba(20, 128, 74, 0.09)",
+    "sync_fg": "#116B3A",
+    "sync_border": "rgba(20, 128, 74, 0.22)",
     "err_color": "#D70015",
 }
 
@@ -193,6 +202,9 @@ LIGHT_GRAY_PALETTE = {
     "warn_bg": "rgba(255, 45, 85, 0.10)",
     "warn_fg": "#B01A3F",
     "warn_border": "rgba(255, 45, 85, 0.24)",
+    "sync_bg": "rgba(15, 118, 67, 0.10)",
+    "sync_fg": "#0B5D32",
+    "sync_border": "rgba(15, 118, 67, 0.24)",
     "err_color": "#C41224",
 }
 
@@ -217,6 +229,9 @@ def build_qss(pal: dict) -> str:
     warn_bg = pal.get("warn_bg", "#3A280A")
     warn_fg = pal.get("warn_fg", "#FFD60A")
     warn_border = pal.get("warn_border", "#FF9F0A")
+    sync_bg = pal.get("sync_bg", "rgba(48, 209, 88, 0.12)")
+    sync_fg = pal.get("sync_fg", "#6EE78F")
+    sync_border = pal.get("sync_border", "rgba(48, 209, 88, 0.26)")
     tb_top = pal.get("toolbar_top", pal["panel_bg"])
     tb_bot = pal.get("toolbar_bot", pal["panel_bg"])
     track_bg = pal.get("track_bg", pal["input_bg"])
@@ -307,14 +322,21 @@ def build_qss(pal: dict) -> str:
         border-radius: 8px;
     }}
     QFrame#PendingBanner {{
+        background-color: {sync_bg};
+        border-bottom: 1px solid {sync_border};
+    }}
+    QFrame#PendingBanner[pending="true"] {{
         background-color: {warn_bg};
         border-bottom: 1px solid {warn_border};
     }}
     QLabel#PendingLabel {{
         background-color: transparent;
-        color: {warn_fg};
+        color: {sync_fg};
         font-size: 11px;
         font-weight: 500;
+    }}
+    QLabel#PendingLabel[pending="true"] {{
+        color: {warn_fg};
     }}
     QFrame#ContextHelpCard {{
         background-color: {pal['card_bg']};

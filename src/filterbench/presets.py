@@ -193,6 +193,79 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         },
     },
     {
+        "key": "coupled_shunt_c_742k",
+        "group": "Analog · Passive LC (BP / BS)",
+        "preset_label": "Cheb-I N=4 · 742 kHz Shunt-C BP",
+        "title": "4th-Order 742 kHz Chebyshev-I Coupled-Resonator Shunt-C BP",
+        "badge": "Coupled Shunt-C",
+        "summary": (
+            "Identical-inductor 4th-order Chebyshev-I bandpass (f0=742 kHz, BW=380 kHz, Rp=0.2 dB) "
+            "using series LC resonators coupled by shunt K-inverter capacitors with matched 50 Ω ports."
+        ),
+        "specs": "Chebyshev I Coupled Shunt-C BP · N=4 · 576–956 kHz · Rp=0.2 dB · R0=50 Ω",
+        "cli": (
+            "filterbench design --approx chebyshev1 --type bandpass --order 4 "
+            "--cutoff 576100 --cutoff2 956100 --rp 0.2 --lc --lc-coupled shunt-c --r0 50"
+        ),
+        "params": {
+            "domain": "analog", "approx": "chebyshev1", "ftype": "bandpass",
+            "order": 4, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 576100.0, "cutoff2_hz": 956100.0, "rp_db": 0.2,
+            "analog_mode": "lc_coupled_shunt_c", "r0": 50.0,
+            "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
+            "balanced": False, "coupled_auto_l": True, "end_coupled": False, "swap_end_lc": False,
+        },
+    },
+    {
+        "key": "coupled_series_c_10m7",
+        "group": "Analog · Passive LC (BP / BS)",
+        "preset_label": "Cheb-I N=3 · 10.7 MHz Series-C BP",
+        "title": "3rd-Order 10.7 MHz End-Coupled Series-C RF Bandpass",
+        "badge": "Coupled Series-C",
+        "summary": (
+            "Top-capacitively coupled 10.7 MHz IF bandpass with three identical shunt coils "
+            "and capacitive end-coupling inverters (Q_L=150, Q_C=300)."
+        ),
+        "specs": "Chebyshev I Series-C End-Coupled BP · N=3 · 10.2–11.2 MHz · Rp=0.2 dB · R0=50 Ω",
+        "cli": (
+            "filterbench design --approx chebyshev1 --type bandpass --order 3 "
+            "--cutoff 10.2e6 --cutoff2 11.2e6 --rp 0.2 --lc --lc-coupled series-c --lc-end-coupled --r0 50 --lc-q 150 --lc-q-cap 300 --lc-q-const"
+        ),
+        "params": {
+            "domain": "analog", "approx": "chebyshev1", "ftype": "bandpass",
+            "order": 3, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 10.2e6, "cutoff2_hz": 11.2e6, "rp_db": 0.2,
+            "analog_mode": "lc_coupled_series_c", "r0": 50.0,
+            "use_ql": True, "ql": 150.0, "use_qc": True, "qc": 300.0, "q_const": True,
+            "eseries_l": None, "eseries_c": None,
+            "balanced": False, "coupled_auto_l": True, "end_coupled": True, "swap_end_lc": False,
+        },
+    },
+    {
+        "key": "equal_l_bw3_10m7",
+        "group": "Analog · Passive LC (BP / BS)",
+        "preset_label": "BW N=3 · 10.7 MHz Equal-L BP",
+        "title": "3rd-Order 10.7 MHz Equal-Inductor Norton Bandpass (Balanced)",
+        "badge": "Equal-L Norton",
+        "summary": (
+            "Exact Norton-transformed Butterworth bandpass where all three coils share one identical "
+            "inductance (|ΔG_T| < 1e-13 dB vs classical BP) shown in balanced differential mode."
+        ),
+        "specs": "Butterworth Equal-L BP (Balanced) · N=3 · 9.7–11.8 MHz · R0=50 Ω",
+        "cli": (
+            "filterbench design --approx butterworth --type bandpass --order 3 "
+            "--cutoff 9.7e6 --cutoff2 11.8e6 --lc --lc-coupled equal-l --lc-balanced --r0 50"
+        ),
+        "params": {
+            "domain": "analog", "approx": "butterworth", "ftype": "bandpass",
+            "order": 3, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 9.7e6, "cutoff2_hz": 11.8e6,
+            "analog_mode": "lc_equal_l", "r0": 50.0,
+            "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
+            "balanced": True,
+        },
+    },
+    {
         "key": "bw3_10m7_bp",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Butterworth N=3 · 10.7 MHz BP",

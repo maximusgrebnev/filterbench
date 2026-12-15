@@ -208,14 +208,98 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
     term = (f"R_S=R_L={ladder.r_source:g} ohm"
             if ladder.r_source == ladder.r_load else
             f"R_S={ladder.r_source:g}, R_L={ladder.r_load:g} ohm")
+    is_bal = bool(getattr(ladder, "balanced", False))
+    bal_tag = " [Balanced Differential]" if is_bal else ""
     if ladder.is_band:
         f1, f2 = ladder.band
-        head = (f"* FilterBench: {ladder.response} LC ladder, "
+        head = (f"* FilterBench: {ladder.response} LC ladder{bal_tag}, "
                 f"N={ladder.order}, f1={f1:g} Hz, f2={f2:g} Hz, "
                 f"f0={ladder.cutoff_hz:g} Hz, {term}")
     else:
-        head = (f"* FilterBench: {ladder.response} LC ladder, "
+        head = (f"* FilterBench: {ladder.response} LC ladder{bal_tag}, "
                 f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, {term}")
+
+    if is_bal:
+        # Differential excitation: V(inp) - V(inn) = 1.0 AC with clean ground center-tap.
+        lines = [head, "VSp inp 0 AC 0.5", "VSn inn 0 AC -0.5"]
+        if ladder.r_source > 0.0 and math.isfinite(ladder.r_source):
+            rs_half = 0.5 * ladder.r_source
+            lines.append(f"RSa inp p1 {rs_half:.{sig}g}")
+            lines.append(f"RSb inn m1 {rs_half:.{sig}g}")
+            prev_p, prev_m = "p1", "m1"
+            node = 1
+        else:
+            prev_p, prev_m = "inp", "inn"
+            node = 0
+        for k, el in enumerate(els, start=1):
+            rs_l = el.r_series
+            rs_c = el.r_esr
+            if el.kind == "LpCp_series":
+                node += 1
+                nxt_p, nxt_m = f"p{node}", f"m{node}"
+                l_rail, c_rail = 0.5 * el.value, 2.0 * el.value2
+                rsl_rail, rsc_rail = 0.5 * rs_l, 0.5 * rs_c
+                for side_tag, p0, p1 in (("a", prev_p, nxt_p), ("b", prev_m, nxt_m)):
+                    if rsl_rail > 0.0:
+                        lm = f"{p1}l"
+                        lines.append(f"L{k}{side_tag} {p0} {lm} {_spice_value(l_rail, sig)}")
+                        lines.append(f"RLs{k}{side_tag} {lm} {p1} {_spice_value(rsl_rail, sig)}")
+                    else:
+                        lines.append(f"L{k}{side_tag} {p0} {p1} {_spice_value(l_rail, sig)}")
+                    if rsc_rail > 0.0:
+                        cm = f"{p1}c"
+                        lines.append(f"C{k}{side_tag} {p0} {cm} {_spice_value(c_rail, sig)}")
+                        lines.append(f"RCs{k}{side_tag} {cm} {p1} {_spice_value(rsc_rail, sig)}")
+                    else:
+                        lines.append(f"C{k}{side_tag} {p0} {p1} {_spice_value(c_rail, sig)}")
+                prev_p, prev_m = nxt_p, nxt_m
+            elif el.kind == "LsCs_shunt":
+                node += 1
+                mx = f"d{node}"
+                if rs_l > 0.0:
+                    lm = f"d{node}l"
+                    lines.append(f"L{k} {prev_p} {lm} {_spice_value(el.value, sig)}")
+                    lines.append(f"RLs{k} {lm} {mx} {_spice_value(rs_l, sig)}")
+                else:
+                    lines.append(f"L{k} {prev_p} {mx} {_spice_value(el.value, sig)}")
+                if rs_c > 0.0:
+                    cm = f"d{node}c"
+                    lines.append(f"C{k} {mx} {cm} {_spice_value(el.value2, sig)}")
+                    lines.append(f"RCs{k} {cm} {prev_m} {_spice_value(rs_c, sig)}")
+                else:
+                    lines.append(f"C{k} {mx} {prev_m} {_spice_value(el.value2, sig)}")
+            elif el.kind.endswith("series"):
+                node += 1
+                nxt_p, nxt_m = f"p{node}", f"m{node}"
+                is_l = el.kind == "L_series"
+                rail_val = 0.5 * el.value if is_l else 2.0 * el.value
+                r_loss = 0.5 * (rs_l if is_l else rs_c)
+                for side_tag, p0, p1 in (("a", prev_p, nxt_p), ("b", prev_m, nxt_m)):
+                    if r_loss > 0.0:
+                        mid = f"{p1}r"
+                        lines.append(f"{el.kind[0]}{k}{side_tag} {p0} {mid} {_spice_value(rail_val, sig)}")
+                        lines.append(f"R{el.kind[0]}s{k}{side_tag} {mid} {p1} {_spice_value(r_loss, sig)}")
+                    else:
+                        lines.append(f"{el.kind[0]}{k}{side_tag} {p0} {p1} {_spice_value(rail_val, sig)}")
+                prev_p, prev_m = nxt_p, nxt_m
+            else:  # differential shunt between prev_p and prev_m
+                r_loss = rs_l if el.kind == "L_shunt" else rs_c
+                if r_loss > 0.0:
+                    mid = f"d{node}s{k}"
+                    lines.append(f"{el.kind[0]}{k} {prev_p} {mid} {_spice_value(el.value, sig)}")
+                    lines.append(f"R{el.kind[0]}s{k} {mid} {prev_m} {_spice_value(r_loss, sig)}")
+                else:
+                    lines.append(f"{el.kind[0]}{k} {prev_p} {prev_m} {_spice_value(el.value, sig)}")
+        if math.isfinite(ladder.r_load) and ladder.r_load > 0.0:
+            lines.append(f"RL {prev_p} {prev_m} {ladder.r_load:.{sig}g}")
+        f_lo = ladder.cutoff_hz * f_lo_ratio
+        f_hi = ladder.cutoff_hz * f_hi_ratio
+        lines.append(f".ac dec {ac_decades} {f_lo:.6g} {f_hi:.6g}")
+        lines.append(f".print ac vm({prev_p},{prev_m}) vp({prev_p},{prev_m})")
+        lines.append(".end")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
     lines = [head, "VS in 0 AC 1"]
     if ladder.r_source > 0.0 and math.isfinite(ladder.r_source):
         lines.append(f"RS in n1 {ladder.r_source:.{sig}g}")

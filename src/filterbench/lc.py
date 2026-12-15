@@ -192,6 +192,7 @@ class LCLadder:
     order: int
     response: str  # "lowpass" | "highpass" | "bandpass" | "bandstop"
     band: tuple[float, float] | None = None  # (f1, f2) Hz, band responses
+    balanced: bool = False  # True = differential split-series topology
 
     @property
     def cutoff_rad(self) -> float:
@@ -205,16 +206,17 @@ class LCLadder:
         term = (f"R_S=R_L={self.r_source:g} ohm"
                 if self.r_source == self.r_load else
                 f"R_S={self.r_source:g}, R_L={self.r_load:g} ohm")
+        bal_tag = " [Balanced Differential]" if self.balanced else ""
         if self.is_band:
             if self.band is None:
                 raise ValueError("band ladder is missing band=(f1, f2)")
             f1, f2 = self.band
-            head = (f"{approx} {self.response} LC ladder, "
+            head = (f"{approx} {self.response} LC ladder{bal_tag}, "
                     f"prototype N={self.order // 2} (realized order "
                     f"{self.order}), f1={f1:g} Hz, f2={f2:g} Hz, "
                     f"f0={self.cutoff_hz:g} Hz, {term}:")
         else:
-            head = (f"{approx} {self.response} LC ladder, N={self.order}, "
+            head = (f"{approx} {self.response} LC ladder{bal_tag}, N={self.order}, "
                     f"fc={self.cutoff_hz:g} Hz, {term}:")
         lines = [head]
         for el in self.elements:
@@ -487,7 +489,7 @@ def with_component_q(ladder: LCLadder, *,
         ))
     return LCLadder(els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    band=ladder.band)
+                    band=ladder.band, balanced=ladder.balanced)
 
 
 def with_coil_q(ladder: LCLadder, q: float, at_hz: float | None = None) -> LCLadder:

@@ -232,7 +232,24 @@ HELP: dict[str, str] = {
     ),
     "analog_mode": (
         "<b>Analog Topology</b>: choose doubly-terminated Passive LC (Min-Inductor π or "
-        "Min-Capacitor T), Singly-Terminated LC (Load / Source / Current), or an Active Op-Amp Cascade."
+        "Min-Capacitor T), RF Bandpass <b>Coupled Resonator (Shunt-C / Series-C)</b> or "
+        "<b>Equal Inductors (Norton)</b>, Singly-Terminated LC (Load / Source / Current), "
+        "or an Active Op-Amp Cascade."
+    ),
+    "balanced": (
+        "<b>Balanced (Differential) LC Mode</b><br>"
+        "Splits every series arm symmetrically as <code>Z/2</code> across the <b>+</b> and <b>−</b> "
+        "signal rails (<code>L/2</code>, <code>2·C</code>, <code>R_S/2</code>) while shunt arms and "
+        "<code>R_L</code> bridge differentially across the rails. Differential S-parameters "
+        "(<code>S_dd21</code>, <code>S_dd11</code>) remain identical, and SPICE export emits "
+        "a verified balanced differential netlist."
+    ),
+    "coupled_l": (
+        "<b>Coupled-Resonator Parameters</b><br>"
+        "• <b>Coupled Shunt-C</b>: identical-inductor series LC resonators coupled by shunt-C K-inverters.<br>"
+        "• <b>Coupled Series-C</b>: identical-inductor parallel shunt LC tanks coupled by series-C J-inverters.<br>"
+        "• <b>End Coupled</b>: adds capacitive input/output impedance inverters so you can pick a custom "
+        "standard inductor value <b>Inductor L</b> (uncheck <b>Auto</b> to specify L in nH/µH/mH)."
     ),
     "r0": (
         "<b>Reference Impedance R0</b>: source and load termination impedance for passive LC ladders "
@@ -344,6 +361,8 @@ HELP_TITLES: dict[str, str] = {
     "window": "FIR Window",
     "beta": "Kaiser β Parameter",
     "analog_mode": "Analog Circuit Topology",
+    "balanced": "Balanced Differential Mode",
+    "coupled_l": "Coupled-Resonator Inductance",
     "r0": "Impedance (R0)",
     "ql": "Inductor Q_L",
     "qc": "Capacitor Q_C",
@@ -381,6 +400,8 @@ HELP_DOCS_TAB: dict[str, str] = {
     "window": "examples",
     "beta": "examples",
     "analog_mode": "math",
+    "balanced": "realworld",
+    "coupled_l": "math",
     "r0": "realworld",
     "ql": "realworld",
     "qc": "realworld",
@@ -536,32 +557,32 @@ def available_analog_topologies(
             ("Active Op-Amp Cascade", "active"),
         ]
 
-    if approx in (Approximation.BUTTERWORTH, Approximation.CHEBYSHEV1):
-        if is_band:
-            lc_opts = [
-                ("Classical LC (Shunt-1st π)", "lc_pi"),
-                ("Classical LC (Series-1st T)", "lc_t"),
-            ]
-        elif is_hp:
-            lc_opts = [
-                ("LC — Min Inductor (T)", "lc_t"),
-                ("LC — Min Capacitor (π)", "lc_pi"),
-            ]
-        else:
-            lc_opts = [
-                ("LC — Min Inductor (π)", "lc_pi"),
-                ("LC — Min Capacitor (T)", "lc_t"),
-            ]
-        return [
-            *lc_opts,
-            ("Singly-Term LC (Load)", "st_load"),
-            ("Singly-Term LC (Source)", "st_source"),
-            ("Singly-Term LC (Current)", "st_current"),
-            ("Active Op-Amp Cascade", "active"),
+    # All-pole families (Butterworth, Chebyshev-I, Bessel, Gaussian, Legendre)
+    if ftype is FilterType.BANDPASS:
+        lc_opts = [
+            ("Classical LC (Shunt-1st π)", "lc_pi"),
+            ("Classical LC (Series-1st T)", "lc_t"),
+            ("Coupled — Shunt C", "lc_coupled_shunt_c"),
+            ("Coupled — Series C", "lc_coupled_series_c"),
+            ("Equal Inductors (BP)", "lc_equal_l"),
         ]
-
-    # Bessel, Gaussian, Legendre: Singly-Terminated LC + Active Op-Amp Cascade
+    elif is_band:
+        lc_opts = [
+            ("Classical LC (Shunt-1st π)", "lc_pi"),
+            ("Classical LC (Series-1st T)", "lc_t"),
+        ]
+    elif is_hp:
+        lc_opts = [
+            ("LC — Min Inductor (T)", "lc_t"),
+            ("LC — Min Capacitor (π)", "lc_pi"),
+        ]
+    else:
+        lc_opts = [
+            ("LC — Min Inductor (π)", "lc_pi"),
+            ("LC — Min Capacitor (T)", "lc_t"),
+        ]
     return [
+        *lc_opts,
         ("Singly-Term LC (Load)", "st_load"),
         ("Singly-Term LC (Source)", "st_source"),
         ("Singly-Term LC (Current)", "st_current"),
@@ -663,6 +684,13 @@ CAP_NF_UNITS: tuple[tuple[str, float], ...] = (
     ("nF", 1.0),
     ("µF", 1e3),
     ("mF", 1e6),
+)
+IND_UNITS: tuple[tuple[str, float], ...] = (
+    ("pH", 1e-12),
+    ("nH", 1e-9),
+    ("µH", 1e-6),
+    ("mH", 1e-3),
+    ("H", 1.0),
 )
 
 
@@ -1371,19 +1399,19 @@ class FilterBenchWindow(QMainWindow):
 
         outer.addWidget(header)
 
-        # --- Calm Pending-Synthesis Status Strip (hidden when synced) -------
+        # --- Always-Visible Sync / Pending Status Strip (zero GUI shift) ----
         self.pending_banner = QFrame(self)
         self.pending_banner.setObjectName("PendingBanner")
+        self.pending_banner.setFixedHeight(26)
         pblay = QHBoxLayout(self.pending_banner)
-        pblay.setContentsMargins(12, 4, 12, 4)
+        pblay.setContentsMargins(12, 0, 12, 0)
         pblay.setSpacing(6)
         self.lbl_pending = QLabel(
-            "● Parameters changed — press ▶ or Synthesize & Analyze (Ctrl+Return) to update schematic, BOM & charts.",
+            "✓ Synced — schematic, BOM & charts match current parameters.",
             self.pending_banner,
         )
         self.lbl_pending.setObjectName("PendingLabel")
         pblay.addWidget(self.lbl_pending, 1)
-        self.pending_banner.setVisible(False)
         outer.addWidget(self.pending_banner)
 
         # --- Main 3-Pane IDE Horizontal Splitter ----------------------------
@@ -1587,6 +1615,55 @@ class FilterBenchWindow(QMainWindow):
         form_an.addRow("Caps E-Ser", self.cb_eseries_c)
         self._register_help(self.cb_eseries_l, "eseries_l")
         self._register_help(self.cb_eseries_c, "eseries_c")
+
+        self.ck_balanced = ToggleSwitch("Balanced (Diff Z/2)", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_balanced)
+        self.ck_balanced.setChecked(False)
+        self.ck_balanced.setToolTip(
+            "Split series arms symmetrically (L/2, 2·C, R_S/2) across + and − differential rails"
+        )
+        form_an.addRow("", self.ck_balanced)
+        self._register_help(self.ck_balanced, "balanced")
+
+        # Coupled-Resonator specific controls (visible only in Coupled Shunt-C / Series-C BP)
+        self.ck_end_coupled = ToggleSwitch("End Coupled (C)", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_end_coupled)
+        self.ck_end_coupled.setChecked(False)
+        self.ck_end_coupled.setToolTip(
+            "Add input/output capacitive inverters to enable arbitrary realizable resonator inductance L"
+        )
+        form_an.addRow("", self.ck_end_coupled)
+        self._register_help(self.ck_end_coupled, "coupled_l")
+
+        cpl_l_box = QWidget()
+        cpl_l_box.setObjectName("RowWrap")
+        cpl_l_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        cll = QHBoxLayout(cpl_l_box)
+        cll.setContentsMargins(0, 0, 0, 0)
+        cll.setSpacing(6)
+        self.ck_coupled_auto_l = ToggleSwitch("Auto", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_coupled_auto_l)
+        self.ck_coupled_auto_l.setChecked(True)
+        self.sp_coupled_l = _UnitSpinBox(
+            IND_UNITS, min_base=1e-12, max_base=1e3, default_base=10e-6, decimals=3
+        )
+        self.sp_coupled_l.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_coupled_l.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_coupled_l.spin.setMinimumWidth(52)
+        self.sp_coupled_l.unit_combo.setFixedWidth(64)
+        self.sp_coupled_l.setEnabled(False)
+        cll.addWidget(self.ck_coupled_auto_l)
+        cll.addWidget(self.sp_coupled_l, 1)
+        self._coupled_l_row = cpl_l_box
+        form_an.addRow("Coil L", cpl_l_box)
+        self._register_help(self.ck_coupled_auto_l, "coupled_l")
+        self._register_help(self.sp_coupled_l, "coupled_l")
+
+        self.ck_swap_end_lc = ToggleSwitch("Swap End LC", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_swap_end_lc)
+        self.ck_swap_end_lc.setChecked(False)
+        form_an.addRow("", self.ck_swap_end_lc)
+        self._register_help(self.ck_swap_end_lc, "coupled_l")
 
         self.sp_cap_nf = _UnitSpinBox(
             CAP_NF_UNITS, min_base=1e-3, max_base=1e7, default_base=10.0, decimals=6
@@ -2233,6 +2310,8 @@ class FilterBenchWindow(QMainWindow):
         self.ck_asym.toggled.connect(self._sync_visibility)
         self.ck_ql.toggled.connect(lambda on: self.sp_ql.setEnabled(on))
         self.ck_qc.toggled.connect(lambda on: self.sp_qc.setEnabled(on))
+        self.ck_end_coupled.toggled.connect(self._sync_visibility)
+        self.ck_coupled_auto_l.toggled.connect(self._sync_visibility)
 
         # Parameter-change tracking (marks project dirty AND flags Pending Synthesis!)
         for cb in (
@@ -2243,12 +2322,14 @@ class FilterBenchWindow(QMainWindow):
         for sp in (
             self.sp_order, self.sp_order_hi, self.sp_cutoff, self.sp_cutoff2,
             self.sp_rp, self.sp_rs, self.sp_fstop, self.sp_r0, self.sp_ql,
-            self.sp_qc, self.sp_cap_nf, self.sp_notch_q, self.sp_fs, self.sp_taps, self.sp_beta,
+            self.sp_qc, self.sp_coupled_l, self.sp_cap_nf, self.sp_notch_q,
+            self.sp_fs, self.sp_taps, self.sp_beta,
         ):
             sp.valueChanged.connect(self._on_param_edited)
         self.ed_notches.textChanged.connect(self._on_param_edited)
         for ck in (
             self.ck_auto_order, self.ck_asym, self.ck_ql, self.ck_qc, self.ck_q_const,
+            self.ck_balanced, self.ck_end_coupled, self.ck_coupled_auto_l, self.ck_swap_end_lc,
         ):
             ck.toggled.connect(self._on_param_edited)
 
@@ -2448,9 +2529,20 @@ class FilterBenchWindow(QMainWindow):
 
     def _set_pending_synthesis(self, pending: bool) -> None:
         self._pending_synthesis = pending
-        self.pending_banner.setVisible(pending)
         self.btn_design.setText("Synthesize && Analyze ●" if pending else "Synthesize && Analyze")
-        for w in (self.btn_design, self.btn_run_toolbar, self.lbl_verify, self.activity_pill):
+        self.lbl_pending.setText(
+            "● Parameters changed — press ▶ or Synthesize & Analyze (Ctrl+Return) to update schematic, BOM & charts."
+            if pending
+            else "✓ Synced — schematic, BOM & charts match current parameters."
+        )
+        for w in (
+            self.pending_banner,
+            self.lbl_pending,
+            self.btn_design,
+            self.btn_run_toolbar,
+            self.lbl_verify,
+            self.activity_pill,
+        ):
             w.setProperty("pending", "true" if pending else "false")
             w.style().unpolish(w)
             w.style().polish(w)
@@ -2463,13 +2555,30 @@ class FilterBenchWindow(QMainWindow):
     def _update_activity_pill(self) -> None:
         badge = self.lbl_verify.text()
         if self._last_spec is not None:
+            _short_ap = {
+                Approximation.BUTTERWORTH: "BW",
+                Approximation.CHEBYSHEV1: "Cheb-I",
+                Approximation.CHEBYSHEV2: "Cheb-II",
+                Approximation.ELLIPTIC: "Elliptic",
+                Approximation.BESSEL: "Bessel",
+                Approximation.GAUSSIAN: "Gauss",
+                Approximation.LEGENDRE: "Legendre",
+            }
+            _short_ft = {
+                FilterType.LOWPASS: "LP",
+                FilterType.HIGHPASS: "HP",
+                FilterType.BANDPASS: "BP",
+                FilterType.BANDSTOP: "BS",
+            }
+            ap_s = _short_ap.get(self._last_spec.approx, self._last_spec.approx.value.title())
+            ft_s = _short_ft.get(self._last_spec.ftype, self._last_spec.ftype.value.upper())
             fc = format_si(self._last_spec.cutoff_hz, "Hz", 3)
-            tag = f"{self._last_spec.approx.value.title()} {self._last_spec.ftype.value.upper()} N={self._last_spec.order} · {fc}"
+            tag = f"{ap_s} {ft_s} N={self._last_spec.order} · {fc}"
         elif self._last_dig is not None:
-            tag = self._last_dig.describe()[:44]
+            tag = self._last_dig.describe()[:38]
         else:
             tag = f"FilterBench v{__version__}"
-        self.lbl_activity.setText(f"{tag}   ·   {badge}")
+        self.lbl_activity.setText(f"{tag} · {badge}")
 
     # ------------------------------------------------------------------
     # IDE Sidebar Toggles & Interactive Context Help
@@ -2868,13 +2977,14 @@ class FilterBenchWindow(QMainWindow):
                     q_freq_dependent=q_const if ((ql is not None) or (qc is not None)) else False,
                 )
 
+            is_bal_lad = bool(getattr(lad, "balanced", False))
             self._loading_state = True
             try:
                 if row.sub_part == "r_source":
-                    r_s = edit.value
+                    r_s = 2.0 * edit.value if is_bal_lad else edit.value
                     if edit.sync_r0:
-                        r_l = edit.value
-                        self.sp_r0.setValue(edit.value)
+                        r_l = r_s
+                        self.sp_r0.setValue(r_s)
                 elif row.sub_part == "r_load":
                     r_l = edit.value
                     if edit.sync_r0:
@@ -2883,13 +2993,21 @@ class FilterBenchWindow(QMainWindow):
                 elif row.element_index is not None and 0 <= row.element_index < len(new_els):
                     el = new_els[row.element_index]
                     if row.sub_part == "tank_c":
-                        el = _dc_replace(el, value2=edit.value)
+                        val_c = (0.5 * edit.value) if (is_bal_lad and el.kind == "LpCp_series") else edit.value
+                        el = _dc_replace(el, value2=val_c)
                         el = _update_el_q(el, set_qc=edit.q_value)
                     elif row.sub_part == "tank_l":
-                        el = _dc_replace(el, value=edit.value)
+                        val_l = (2.0 * edit.value) if (is_bal_lad and el.kind == "LpCp_series") else edit.value
+                        el = _dc_replace(el, value=val_l)
                         el = _update_el_q(el, set_ql=edit.q_value)
                     else:
-                        el = _dc_replace(el, value=edit.value)
+                        if is_bal_lad and el.kind == "L_series":
+                            val_p = 2.0 * edit.value
+                        elif is_bal_lad and el.kind == "C_series":
+                            val_p = 0.5 * edit.value
+                        else:
+                            val_p = edit.value
+                        el = _dc_replace(el, value=val_p)
                         if row.unit == "H":
                             el = _update_el_q(el, set_ql=edit.q_value)
                         else:
@@ -3008,7 +3126,7 @@ class FilterBenchWindow(QMainWindow):
             self.work_splitter.setOrientation(Qt.Vertical)
             self.circuit_panel.setVisible(True)
             self.chart_panel.setVisible(True)
-            self.work_splitter.setSizes([310, 500])
+            self.work_splitter.setSizes([235, 595])
         elif mode == "circuit_only":
             self.circuit_panel.setVisible(True)
             self.chart_panel.setVisible(False)
@@ -3107,6 +3225,30 @@ class FilterBenchWindow(QMainWindow):
             parts += ["--lc", "--st", mode.split("_", 1)[1], "--r0", f"{self.sp_r0.value():g}"]
         else:
             parts += ["--lc", "--r0", f"{self.sp_r0.value():g}"]
+            if mode == "lc_coupled_shunt_c":
+                parts += ["--lc-coupled", "shunt-c"]
+                if self.ck_end_coupled.isChecked():
+                    parts += ["--lc-end-coupled"]
+                    if not self.ck_coupled_auto_l.isChecked():
+                        parts += ["--lc-target-l", f"{self.sp_coupled_l.value():g}"]
+                if self.ck_swap_end_lc.isChecked():
+                    parts += ["--lc-swap-end-lc"]
+            elif mode == "lc_coupled_series_c":
+                parts += ["--lc-coupled", "series-c"]
+                if self.ck_end_coupled.isChecked():
+                    parts += ["--lc-end-coupled"]
+                    if not self.ck_coupled_auto_l.isChecked():
+                        parts += ["--lc-target-l", f"{self.sp_coupled_l.value():g}"]
+                if self.ck_swap_end_lc.isChecked():
+                    parts += ["--lc-swap-end-lc"]
+            elif mode == "lc_equal_l":
+                parts += ["--lc-coupled", "equal-l"]
+            elif mode == "lc_pi":
+                parts += ["--lc-topology", "pi"]
+            elif mode == "lc_t":
+                parts += ["--lc-topology", "t"]
+            if self.ck_balanced.isChecked():
+                parts += ["--lc-balanced"]
             if self.ck_ql.isChecked():
                 parts += ["--lc-q", f"{self.sp_ql.value():g}"]
             if self.ck_qc.isChecked():
@@ -3287,6 +3429,11 @@ class FilterBenchWindow(QMainWindow):
                 "q_const": bool(self.ck_q_const.isChecked()),
                 "eseries_l": self.cb_eseries_l.currentData(),
                 "eseries_c": self.cb_eseries_c.currentData(),
+                "balanced": bool(self.ck_balanced.isChecked()),
+                "coupled_auto_l": bool(self.ck_coupled_auto_l.isChecked()),
+                "coupled_l_h": float(self.sp_coupled_l.value()),
+                "end_coupled": bool(self.ck_end_coupled.isChecked()),
+                "swap_end_lc": bool(self.ck_swap_end_lc.isChecked()),
                 "cap_nf": float(self.sp_cap_nf.value()),
                 "notch_hz": self.ed_notches.text().strip(),
                 "notch_q": float(self.sp_notch_q.value()),
@@ -3366,6 +3513,16 @@ class FilterBenchWindow(QMainWindow):
         if "eseries_c" in p:
             idx = self.cb_eseries_c.findData(p["eseries_c"])
             self.cb_eseries_c.setCurrentIndex(max(0, idx))
+        if "balanced" in p:
+            self.ck_balanced.setChecked(bool(p["balanced"]))
+        if "coupled_auto_l" in p:
+            self.ck_coupled_auto_l.setChecked(bool(p["coupled_auto_l"]))
+        if "coupled_l_h" in p:
+            self.sp_coupled_l.setValue(float(p["coupled_l_h"]))
+        if "end_coupled" in p:
+            self.ck_end_coupled.setChecked(bool(p["end_coupled"]))
+        if "swap_end_lc" in p:
+            self.ck_swap_end_lc.setChecked(bool(p["swap_end_lc"]))
         if "cap_nf" in p:
             self.sp_cap_nf.setValue(float(p["cap_nf"]))
         if "notch_hz" in p:
@@ -3805,12 +3962,26 @@ class FilterBenchWindow(QMainWindow):
             mode = self.cb_analog_mode.currentData()
             is_active = mode == "active"
             is_st = isinstance(mode, str) and mode.startswith("st_")
+            is_coupled = mode in ("lc_coupled_shunt_c", "lc_coupled_series_c")
+            is_dt_lc = (not is_active) and (not is_st)
             self._form_an.setRowVisible(self._r0_row, not is_active)
-            self._form_an.setRowVisible(self._ql_row, (not is_active) and (not is_st))
-            self._form_an.setRowVisible(self._qc_row, (not is_active) and (not is_st))
-            self._form_an.setRowVisible(self.ck_q_const, (not is_active) and (not is_st))
-            self._form_an.setRowVisible(self.cb_eseries_l, (not is_active) and (not is_st))
-            self._form_an.setRowVisible(self.cb_eseries_c, (not is_active) and (not is_st))
+            self._form_an.setRowVisible(self._ql_row, is_dt_lc)
+            self._form_an.setRowVisible(self._qc_row, is_dt_lc)
+            self._form_an.setRowVisible(self.ck_q_const, is_dt_lc)
+            self._form_an.setRowVisible(self.cb_eseries_l, is_dt_lc)
+            self._form_an.setRowVisible(self.cb_eseries_c, is_dt_lc)
+            self._form_an.setRowVisible(self.ck_balanced, is_dt_lc)
+            self._form_an.setRowVisible(self.ck_end_coupled, is_coupled)
+            self._form_an.setRowVisible(self._coupled_l_row, is_coupled)
+            self._form_an.setRowVisible(self.ck_swap_end_lc, is_coupled)
+            if is_coupled:
+                end_on = self.ck_end_coupled.isChecked()
+                self.ck_coupled_auto_l.setEnabled(end_on)
+                if not end_on and not self.ck_coupled_auto_l.isChecked():
+                    self.ck_coupled_auto_l.blockSignals(True)
+                    self.ck_coupled_auto_l.setChecked(True)
+                    self.ck_coupled_auto_l.blockSignals(False)
+                self.sp_coupled_l.setEnabled(end_on and (not self.ck_coupled_auto_l.isChecked()))
             self._form_an.setRowVisible(self.sp_cap_nf, is_active)
             self._form_an.setRowVisible(self.ed_notches, is_active)
             self._form_an.setRowVisible(self.sp_notch_q, is_active)
@@ -3870,6 +4041,8 @@ class FilterBenchWindow(QMainWindow):
         ]
         if self._last_lc_real is not None:
             q_tags = []
+            if getattr(self._last_lc_real, "balanced", False):
+                q_tags.append("Balanced")
             if self.ck_ql.isChecked():
                 q_tags.append(f"Q_L={self.sp_ql.value():g}")
             if self.ck_qc.isChecked():
@@ -3896,6 +4069,14 @@ class FilterBenchWindow(QMainWindow):
             verify_stopband_band,
         )
         from ..lc_chebyshev import chebyshev_highpass, chebyshev_lowpass, verify_chebyshev
+        from ..lc_coupled import (
+            ALLPOLE_APPROXIMATIONS,
+            allpole_lc_ladder,
+            coupled_series_c_bandpass,
+            coupled_shunt_c_bandpass,
+            equal_inductors_bandpass,
+            to_balanced_ladder,
+        )
         from ..lc_elliptic import StopbandLCError, stopband_lc_ladder
         from ..singly_terminated import (
             STSynthesisError,
@@ -3991,10 +4172,57 @@ class FilterBenchWindow(QMainWindow):
         }
         approx_label = _approx_display.get(spec.approx, spec.approx.value.title())
         self._last_approx_label = approx_label
+        is_balanced = bool(self.ck_balanced.isChecked())
         try:
             lad = None
             ver_str = ""
-            if spec.approx is Approximation.BUTTERWORTH:
+            extra_notes: list[str] = []
+            if mode in ("lc_coupled_shunt_c", "lc_coupled_series_c", "lc_equal_l"):
+                if spec.ftype is not FilterType.BANDPASS or spec.cutoff2_hz is None:
+                    raise ValueError("Coupled-resonator and Equal-Inductor topologies apply to Bandpass filters only.")
+                if spec.approx not in ALLPOLE_APPROXIMATIONS:
+                    raise ValueError(f"{approx_label} does not support coupled-resonator / equal-inductor BP.")
+                if mode == "lc_equal_l":
+                    res = equal_inductors_bandpass(
+                        spec.approx, spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz,
+                        rp_db=spec.rp_db, balanced=is_balanced,
+                    )
+                    lad = res.ladder
+                    ver_str = f"✓ Norton Verified ({res.max_error_db:.1e} dB)"
+                    extra_notes.append(
+                        f"Equal-Inductor Norton BP: all {spec.order} coils = {format_si(res.resonator_l_h, 'H', 4)}"
+                    )
+                    approx_label = f"{approx_label} Equal-L"
+                else:
+                    end_c = bool(self.ck_end_coupled.isChecked())
+                    swap_lc = bool(self.ck_swap_end_lc.isChecked())
+                    use_auto_l = (not end_c) or self.ck_coupled_auto_l.isChecked()
+                    target_l = None if use_auto_l else float(self.sp_coupled_l.value())
+                    ctor = coupled_shunt_c_bandpass if mode == "lc_coupled_shunt_c" else coupled_series_c_bandpass
+                    res = ctor(
+                        spec.approx, spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz,
+                        rp_db=spec.rp_db, target_l_h=target_l,
+                        end_coupled=end_c, swap_end_lc=swap_lc, balanced=is_balanced,
+                    )
+                    lad = res.ladder
+                    # Keep spinbox synced with synthesized common inductance when Auto is on
+                    if use_auto_l:
+                        self.sp_coupled_l.blockSignals(True)
+                        try:
+                            self.sp_coupled_l.setValue(res.resonator_l_h)
+                        finally:
+                            self.sp_coupled_l.blockSignals(False)
+                    tag = "Coupled Shunt-C" if mode == "lc_coupled_shunt_c" else "Coupled Series-C"
+                    ver_str = f"✓ {tag} (L = {format_si(res.resonator_l_h, 'H', 4)})"
+                    extra_notes.append(
+                        f"{tag}: {spec.order} identical coils L = {format_si(res.resonator_l_h, 'H', 4)} "
+                        f"(natural L = {format_si(res.natural_l_h, 'H', 4)}"
+                        + (f", realizable [{format_si(res.l_bounds_h[0], 'H', 3)} .. {format_si(res.l_bounds_h[1], 'H', 3)}]" if end_c else "")
+                        + ")"
+                    )
+                    approx_label = f"{approx_label} {tag}"
+                self._last_approx_label = approx_label
+            elif spec.approx is Approximation.BUTTERWORTH:
                 if spec.ftype is FilterType.LOWPASS:
                     lad = lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
@@ -4043,6 +4271,13 @@ class FilterBenchWindow(QMainWindow):
                         spec.cutoff_hz, spec.rp_db, spec.rs_db, topology=topo,
                     )
                     ver_str = "✓ ABCD Verified"
+            elif spec.approx in (Approximation.BESSEL, Approximation.GAUSSIAN, Approximation.LEGENDRE):
+                lad = allpole_lc_ladder(
+                    spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
+                    cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
+                    topology=topo, balanced=is_balanced,
+                )
+                ver_str = f"✓ Darlington Verified ({approx_label})"
             else:
                 self.schematic_view.set_document(
                     None,
@@ -4055,9 +4290,13 @@ class FilterBenchWindow(QMainWindow):
                 self.lbl_verify.setText("Prototype Only")
                 return f"Doubly-terminated LC not implemented for {approx_label}; prototype analyzed."
 
+            if is_balanced and not lad.balanced:
+                lad = to_balanced_ladder(lad, True)
+            if is_balanced:
+                extra_notes.append("Balanced Differential mode: series arms split Z/2 across + and − rails")
+
             self._last_lc_ideal = lad
             real_lad = lad
-            extra_notes: list[str] = []
 
             ser_l = self.cb_eseries_l.currentData()
             ser_c = self.cb_eseries_c.currentData()

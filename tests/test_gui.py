@@ -691,19 +691,30 @@ def test_four_themes_including_dark_gray_and_light_gray(win, tmp_path):
 def test_pending_synthesis_banner_triggers_and_clears(win):
     assert not hasattr(win, "btn_pending_apply")  # only toolbar ▶ and left Synthesize button
     assert not win._pending_synthesis
-    assert win.pending_banner.isHidden()
+    # Banner stays visible in both states (green-with-alpha synced -> pink-with-alpha pending)
+    # so toggling states never shifts the GUI layout.
+    assert not win.pending_banner.isHidden()
+    assert win.pending_banner.property("pending") == "false"
+    assert "Synced" in win.lbl_pending.text()
+    y_before = win.main_splitter.y()
 
-    # Modifying any parameter without clicking Synthesize raises the banner & badge
+    # Modifying any parameter without clicking Synthesize switches banner to pink pending state
     win.sp_cutoff.setValue(2500.0)
     assert win._pending_synthesis
     assert not win.pending_banner.isHidden()
+    assert win.pending_banner.property("pending") == "true"
+    assert "Parameters changed" in win.lbl_pending.text()
+    assert win.main_splitter.y() == y_before
     assert "●" in win.btn_design.text()
     assert "Pending" in win.lbl_verify.text()
 
-    # Clicking Synthesize clears the pending banner immediately
+    # Clicking Synthesize restores green synced banner immediately without shifting layout
     win.on_design()
     assert not win._pending_synthesis
-    assert win.pending_banner.isHidden()
+    assert not win.pending_banner.isHidden()
+    assert win.pending_banner.property("pending") == "false"
+    assert "Synced" in win.lbl_pending.text()
+    assert win.main_splitter.y() == y_before
     assert "●" not in win.btn_design.text()
 
 
@@ -1437,7 +1448,7 @@ def test_preset_alignment_autosave_and_schematic_zoom_controls(qapp, tmp_path):
 
         w.cb_approx.setCurrentIndex(w.cb_approx.findData(Approximation.BESSEL))
         bessel_modes = [w.cb_analog_mode.itemData(i) for i in range(w.cb_analog_mode.count())]
-        assert "lc_pi" not in bessel_modes and "st_load" in bessel_modes and "active" in bessel_modes
+        assert "lc_pi" in bessel_modes and "st_load" in bessel_modes and "active" in bessel_modes
 
         w.cb_approx.setCurrentIndex(w.cb_approx.findData(Approximation.BUTTERWORTH))
         w.cb_type.setCurrentIndex(list(FilterType).index(FilterType.BANDPASS))
@@ -1688,6 +1699,50 @@ def test_phase1_pi_t_duals_span_tx_zeros_tf_s2p_and_tools_dialogs(win, tmp_path)
     finally:
         deq.close()
         deq.deleteLater()
+
+
+def test_phase2_coupled_resonators_equal_l_and_balanced_gui(win, tmp_path):
+    from filterbench.project import load_project, save_project
+
+    # 1. Coupled Resonator Shunt-C preset (742 kHz Chebyshev-I N=4)
+    win._load_example("coupled_shunt_c_742k")
+    assert win.cb_analog_mode.currentData() == "lc_coupled_shunt_c"
+    assert win._last_lc_real is not None
+    ls = [e.value for e in win._last_lc_real.elements if e.kind == "L_series"]
+    assert len(ls) == 4 and max(ls) - min(ls) < 1e-12
+    assert "--lc-coupled shunt-c" in win.build_cli_command()
+
+    # 2. Coupled Resonator Series-C End-Coupled with custom user inductor L
+    win._load_example("coupled_series_c_10m7")
+    assert win.cb_analog_mode.currentData() == "lc_coupled_series_c"
+    assert win.ck_end_coupled.isChecked()
+    nat_l = win.sp_coupled_l.value()
+    win.ck_coupled_auto_l.setChecked(False)
+    custom_l = nat_l * 1.25
+    win.sp_coupled_l.setValue(custom_l)
+    win.on_design()
+    se_ls = [e.value for e in win._last_lc_real.elements if e.kind == "L_shunt"]
+    assert len(se_ls) == 3 and all(v == pytest.approx(custom_l, rel=1e-4) for v in se_ls)
+    assert "--lc-target-l" in win.build_cli_command()
+
+    # 3. Equal-Inductor Norton BP + Balanced Differential preset & schematic/BOM/project round-trip
+    win._load_example("equal_l_bw3_10m7")
+    assert win.cb_analog_mode.currentData() == "lc_equal_l"
+    assert win.ck_balanced.isChecked()
+    assert win._last_lc_real.balanced is True
+    assert "(Balanced)" in win._last_doc.title
+    assert any(s.refdes == "RSa" for s in win._last_doc.symbols)
+    assert any(s.refdes == "RSb" for s in win._last_doc.symbols)
+    assert "--lc-coupled equal-l" in win.build_cli_command()
+    assert "--lc-balanced" in win.build_cli_command()
+
+    # Project save/load preserves Phase 2 parameters cleanly
+    proj_path = tmp_path / "phase2_bal.fbench.json"
+    save_project(win.export_project(), proj_path)
+    loaded = load_project(proj_path)
+    assert loaded.params["analog_mode"] == "lc_equal_l"
+    assert loaded.params["balanced"] is True
+
 
 
 

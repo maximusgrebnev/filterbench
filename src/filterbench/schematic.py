@@ -163,21 +163,30 @@ def _build_lc_doc(
     subtitle_lines: list[str],
     *,
     current_source: bool = False,
+    balanced: bool = False,
     badge: str = "",
 ) -> SchematicDocument:
-    """Shared layout engine for doubly-terminated and singly-terminated ladders."""
+    """Shared layout engine for single-ended and balanced differential ladders."""
     wires: list[Wire] = []
     junctions: list[Junction] = []
     symbols: list[Symbol] = []
     annotations: list[Annotation] = []
     bom: list[BOMRow] = []
 
+    els = list(elements)
+    has_series_tank = any(e.kind == "LpCp_series" for e in els)
+
     # Vertical reference coordinates
     y_header = 24.0
-    y_top = 148.0          # main signal rail
-    y_bot = 278.0          # ground return rail
+    y_top = 148.0          # main signal rail (+ in balanced mode)
+    if balanced:
+        y_bot = 310.0 if has_series_tank else 294.0   # mirrored (−) rail
+    else:
+        y_bot = 278.0      # ground return rail
     y_tank_top = y_top - 26.0
     y_tank_bot = y_top + 26.0
+    y_bot_tank_top = y_bot - 26.0
+    y_bot_tank_bot = y_bot + 26.0
 
     # Group elements into visual columns:
     # - Adjacent (L_series, C_series) or (C_series, L_series) from bandpass
@@ -186,7 +195,6 @@ def _build_lc_doc(
     #   become a grouped parallel shunt resonator with f0 annotation.
     groups: list[tuple[str, list[tuple[int, object]]]] = []
     i = 0
-    els = list(elements)
     while i < len(els):
         cur = els[i]
         if i + 1 < len(els):
@@ -205,33 +213,54 @@ def _build_lc_doc(
     # Start x after left margin + source block
     x_src = 54.0
     src_kind = "i_source" if current_source else "ac_source"
-    src_ref = "IS" if current_source else "VS"
+    src_ref = "IS" if current_source else ("Vdiff" if balanced else "VS")
     y_mid = 0.5 * (y_top + y_bot)
     symbols.append(Symbol(src_kind, src_ref, x_src, y_mid, "V", span=38.0))
     wires.append(Wire(x_src, y_top, x_src, y_mid - 19.0))
     wires.append(Wire(x_src, y_mid + 19.0, x_src, y_bot))
+    if balanced:
+        annotations.append(Annotation(x_src - 14.0, y_top + 4.0, "+", role="label"))
+        annotations.append(Annotation(x_src - 14.0, y_bot + 4.0, "−", role="label"))
 
     x_cur = x_src
-    # Optional source resistor R_S (skip when shorted R_S == 0 or current source R_S == inf)
+    # Optional source resistor R_S (splits as RSa/RSb = R_S/2 on both rails if balanced)
     if (not current_source) and math.isfinite(r_source) and r_source > 0.0:
         x_rs_mid = x_cur + 48.0
         x_rs_end = x_cur + 92.0
+        rs_rail = 0.5 * float(r_source) if balanced else float(r_source)
         wires.append(Wire(x_cur, y_top, x_rs_mid - 22.0, y_top))
         symbols.append(Symbol(
-            "resistor", "RS", x_rs_mid, y_top, "H", span=44.0,
-            value_str=format_si(r_source, "Ω", 4),
+            "resistor", "RSa" if balanced else "RS", x_rs_mid, y_top, "H", span=44.0,
+            value_str=format_si(rs_rail, "Ω", 4),
             element_index=-1, sub_part="r_source",
-            raw_value=float(r_source), unit="Ω", editable=True,
+            raw_value=rs_rail, unit="Ω", editable=True,
         ))
         wires.append(Wire(x_rs_mid + 22.0, y_top, x_rs_end, y_top))
+        if balanced:
+            wires.append(Wire(x_cur, y_bot, x_rs_mid - 22.0, y_bot))
+            symbols.append(Symbol(
+                "resistor", "RSb", x_rs_mid, y_bot, "H", span=44.0,
+                value_str=format_si(rs_rail, "Ω", 4),
+                element_index=-1, sub_part="r_source",
+                raw_value=rs_rail, unit="Ω", editable=True,
+            ))
+            wires.append(Wire(x_rs_mid + 22.0, y_bot, x_rs_end, y_bot))
+            bom.append(BOMRow(
+                "RSa / RSb", "Source R (bal ×2)", format_si(rs_rail, "Ω", 4), "—", "—",
+                element_index=-1, sub_part="r_source",
+                raw_value=rs_rail, unit="Ω", editable=True,
+            ))
+        else:
+            bom.append(BOMRow(
+                "RS", "Source R", format_si(rs_rail, "Ω", 4), "—", "—",
+                element_index=-1, sub_part="r_source",
+                raw_value=rs_rail, unit="Ω", editable=True,
+            ))
         x_cur = x_rs_end
-        bom.append(BOMRow(
-            "RS", "Source R", format_si(r_source, "Ω", 4), "—", "—",
-            element_index=-1, sub_part="r_source",
-            raw_value=float(r_source), unit="Ω", editable=True,
-        ))
     else:
         wires.append(Wire(x_cur, y_top, x_cur + 36.0, y_top))
+        if balanced:
+            wires.append(Wire(x_cur, y_bot, x_cur + 36.0, y_bot))
         x_cur += 36.0
 
     # Place each element / resonator group along the ladder
@@ -244,8 +273,10 @@ def _build_lc_doc(
             l_idx += 1
             c_idx += 1
             part_idx += 1
-            l_ref = f"L{part_idx}"
-            c_ref = f"C{part_idx}"
+            l_ref = f"L{part_idx}a" if balanced else f"L{part_idx}"
+            c_ref = f"C{part_idx}a" if balanced else f"C{part_idx}"
+            l_rail = 0.5 * float(el.value) if balanced else float(el.value)
+            c_rail = 2.0 * float(el.value2) if balanced else float(el.value2)
             x_left = x_cur + 14.0
             x_right = x_left + 104.0
             x_mid = 0.5 * (x_left + x_right)
@@ -254,45 +285,77 @@ def _build_lc_doc(
             junctions.append(Junction(x_right, y_top))
             wires.append(Wire(x_left, y_tank_top, x_left, y_tank_bot))
             wires.append(Wire(x_right, y_tank_top, x_right, y_tank_bot))
-            # Upper branch: Inductor
-            wires.append(Wire(x_left, y_tank_top, x_mid - 28.0, y_tank_top))
             ql = getattr(el, "q_coil", None)
             qc = getattr(el, "q_cap", None)
+            # Upper branch: Inductor
+            wires.append(Wire(x_left, y_tank_top, x_mid - 28.0, y_tank_top))
             symbols.append(Symbol(
                 "inductor", l_ref, x_mid, y_tank_top, "H", span=56.0,
-                value_str=format_si(el.value, "H", 4),
+                value_str=format_si(l_rail, "H", 4),
                 q_str=_q_text_ind(el),
                 element_index=orig_i, sub_part="tank_l",
-                raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+                raw_value=l_rail, unit="H", q_value=ql, editable=True,
             ))
             wires.append(Wire(x_mid + 28.0, y_tank_top, x_right, y_tank_top))
             # Lower branch: Capacitor
             wires.append(Wire(x_left, y_tank_bot, x_mid - 8.0, y_tank_bot))
             symbols.append(Symbol(
                 "capacitor", c_ref, x_mid, y_tank_bot, "H", span=16.0,
-                value_str=format_si(el.value2, "F", 4),
+                value_str=format_si(c_rail, "F", 4),
                 q_str=_q_text_cap(el),
                 element_index=orig_i, sub_part="tank_c",
-                raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+                raw_value=c_rail, unit="F", q_value=qc, editable=True,
             ))
             wires.append(Wire(x_mid + 8.0, y_tank_bot, x_right, y_tank_bot))
+            wires.append(Wire(x_right, y_top, x_right + 14.0, y_top))
+            if balanced:
+                # Mirrored tank on (−) rail
+                wires.append(Wire(x_cur, y_bot, x_left, y_bot))
+                junctions.append(Junction(x_left, y_bot))
+                junctions.append(Junction(x_right, y_bot))
+                wires.append(Wire(x_left, y_bot_tank_top, x_left, y_bot_tank_bot))
+                wires.append(Wire(x_right, y_bot_tank_top, x_right, y_bot_tank_bot))
+                wires.append(Wire(x_left, y_bot_tank_top, x_mid - 28.0, y_bot_tank_top))
+                symbols.append(Symbol(
+                    "inductor", f"L{part_idx}b", x_mid, y_bot_tank_top, "H", span=56.0,
+                    value_str=format_si(l_rail, "H", 4),
+                    q_str=_q_text_ind(el),
+                    element_index=orig_i, sub_part="tank_l",
+                    raw_value=l_rail, unit="H", q_value=ql, editable=True,
+                ))
+                wires.append(Wire(x_mid + 28.0, y_bot_tank_top, x_right, y_bot_tank_top))
+                wires.append(Wire(x_left, y_bot_tank_bot, x_mid - 8.0, y_bot_tank_bot))
+                symbols.append(Symbol(
+                    "capacitor", f"C{part_idx}b", x_mid, y_bot_tank_bot, "H", span=16.0,
+                    value_str=format_si(c_rail, "F", 4),
+                    q_str=_q_text_cap(el),
+                    element_index=orig_i, sub_part="tank_c",
+                    raw_value=c_rail, unit="F", q_value=qc, editable=True,
+                ))
+                wires.append(Wire(x_mid + 8.0, y_bot_tank_bot, x_right, y_bot_tank_bot))
+                wires.append(Wire(x_right, y_bot, x_right + 14.0, y_bot))
             f0 = el.resonates_at_hz
             f0_s = format_si(f0, "Hz", 4) if f0 else ""
             if f0_s:
-                annotations.append(Annotation(x_mid, y_tank_bot + 42.0, f0_s, role="freq"))
-            wires.append(Wire(x_right, y_top, x_right + 14.0, y_top))
+                annotations.append(
+                    Annotation(x_mid, (y_mid if balanced else y_tank_bot + 42.0), f0_s, role="freq")
+                )
             x_cur = x_right + 14.0
             bom.append(BOMRow(
-                l_ref, "Tank L (series)", format_si(el.value, "H", 4),
+                f"L{part_idx}a / L{part_idx}b" if balanced else l_ref,
+                "Tank L (bal ×2)" if balanced else "Tank L (series)",
+                format_si(l_rail, "H", 4),
                 _q_text_ind(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_l",
-                raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+                raw_value=l_rail, unit="H", q_value=ql, editable=True,
             ))
             bom.append(BOMRow(
-                c_ref, "Tank C (series)", format_si(el.value2, "F", 4),
+                f"C{part_idx}a / C{part_idx}b" if balanced else c_ref,
+                "Tank C (bal ×2)" if balanced else "Tank C (series)",
+                format_si(c_rail, "F", 4),
                 _q_text_cap(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_c",
-                raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+                raw_value=c_rail, unit="F", q_value=qc, editable=True,
             ))
 
         elif gkind == "LsCs_shunt":
@@ -301,7 +364,10 @@ def _build_lc_doc(
             l_ref = f"L{part_idx}"
             c_ref = f"C{part_idx}"
             x_sh = x_cur + 28.0
-            wires.append(Wire(x_cur, y_top, x_sh + 38.0, y_top))
+            x_end_sh = x_sh + 68.0
+            wires.append(Wire(x_cur, y_top, x_end_sh, y_top))
+            if balanced:
+                wires.append(Wire(x_cur, y_bot, x_end_sh, y_bot))
             junctions.append(Junction(x_sh, y_top))
             junctions.append(Junction(x_sh, y_bot))
             y_l = y_top + 38.0
@@ -328,16 +394,18 @@ def _build_lc_doc(
             f0 = el.resonates_at_hz
             f0_s = format_si(f0, "Hz", 4) if f0 else ""
             if f0_s:
-                annotations.append(Annotation(x_sh, y_bot + 16.0, f0_s, role="freq"))
-            x_cur = x_sh + 68.0
+                annotations.append(Annotation(x_sh, y_bot + (24.0 if balanced else 16.0), f0_s, role="freq"))
+            x_cur = x_end_sh
             bom.append(BOMRow(
-                l_ref, "Shunt SLC L", format_si(el.value, "H", 4),
+                l_ref, "Shunt SLC L (diff)" if balanced else "Shunt SLC L",
+                format_si(el.value, "H", 4),
                 _q_text_ind(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=float(el.value), unit="H", q_value=ql, editable=True,
             ))
             bom.append(BOMRow(
-                c_ref, "Shunt SLC C", format_si(el.value2, "F", 4),
+                c_ref, "Shunt SLC C (diff)" if balanced else "Shunt SLC C",
+                format_si(el.value2, "F", 4),
                 _q_text_cap(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
@@ -349,25 +417,44 @@ def _build_lc_doc(
             x_b = x_cur + 114.0
             x_end = x_cur + 154.0
             wires.append(Wire(x_cur, y_top, x_a - (26.0 if el_a.kind == "L_series" else 8.0), y_top))
+            if balanced:
+                wires.append(Wire(x_cur, y_bot, x_a - (26.0 if el_a.kind == "L_series" else 8.0), y_bot))
             for xp, orig_i, el in ((x_a, idx_a, el_a), (x_b, idx_b, el_b)):
                 part_idx += 1
                 is_l = el.kind == "L_series"
-                ref = f"{'L' if is_l else 'C'}{part_idx}"
+                rail_val = (0.5 * float(el.value) if is_l else 2.0 * float(el.value)) if balanced else float(el.value)
+                ref_top = f"{'L' if is_l else 'C'}{part_idx}{'a' if balanced else ''}"
                 qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
                 symbols.append(Symbol(
-                    "inductor" if is_l else "capacitor", ref, xp, y_top, "H",
+                    "inductor" if is_l else "capacitor", ref_top, xp, y_top, "H",
                     span=52.0 if is_l else 16.0,
-                    value_str=format_si(el.value, "H" if is_l else "F", 4),
+                    value_str=format_si(rail_val, "H" if is_l else "F", 4),
                     q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                     element_index=orig_i, sub_part="primary",
-                    raw_value=float(el.value), unit="H" if is_l else "F",
+                    raw_value=rail_val, unit="H" if is_l else "F",
                     q_value=qv, editable=True,
                 ))
+                if balanced:
+                    symbols.append(Symbol(
+                        "inductor" if is_l else "capacitor", f"{'L' if is_l else 'C'}{part_idx}b", xp, y_bot, "H",
+                        span=52.0 if is_l else 16.0,
+                        value_str=format_si(rail_val, "H" if is_l else "F", 4),
+                        q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
+                        element_index=orig_i, sub_part="primary",
+                        raw_value=rail_val, unit="H" if is_l else "F",
+                        q_value=qv, editable=True,
+                    ))
             wires.append(Wire(
                 x_a + (26.0 if el_a.kind == "L_series" else 8.0), y_top,
                 x_b - (26.0 if el_b.kind == "L_series" else 8.0), y_top,
             ))
             wires.append(Wire(x_b + (26.0 if el_b.kind == "L_series" else 8.0), y_top, x_end, y_top))
+            if balanced:
+                wires.append(Wire(
+                    x_a + (26.0 if el_a.kind == "L_series" else 8.0), y_bot,
+                    x_b - (26.0 if el_b.kind == "L_series" else 8.0), y_bot,
+                ))
+                wires.append(Wire(x_b + (26.0 if el_b.kind == "L_series" else 8.0), y_bot, x_end, y_bot))
             l_val = el_a.value if el_a.kind == "L_series" else el_b.value
             c_val = el_a.value if el_a.kind == "C_series" else el_b.value
             f0 = 1.0 / (2.0 * math.pi * math.sqrt(l_val * c_val))
@@ -376,15 +463,17 @@ def _build_lc_doc(
             x_cur = x_end
             for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
                 is_l = el.kind == "L_series"
+                rail_val = (0.5 * float(el.value) if is_l else 2.0 * float(el.value)) if balanced else float(el.value)
                 qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+                sym_ch = "L" if is_l else "C"
                 bom.append(BOMRow(
-                    f"{'L' if is_l else 'C'}{offset}",
-                    "Series L (BP)" if is_l else "Series C (BP)",
-                    format_si(el.value, "H" if is_l else "F", 4),
+                    f"{sym_ch}{offset}a / {sym_ch}{offset}b" if balanced else f"{sym_ch}{offset}",
+                    ("Series L (BP, bal ×2)" if is_l else "Series C (BP, bal ×2)") if balanced else ("Series L (BP)" if is_l else "Series C (BP)"),
+                    format_si(rail_val, "H" if is_l else "F", 4),
                     (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                     f0_s,
                     element_index=orig_i, sub_part="primary",
-                    raw_value=float(el.value), unit="H" if is_l else "F",
+                    raw_value=rail_val, unit="H" if is_l else "F",
                     q_value=qv, editable=True,
                 ))
 
@@ -394,6 +483,8 @@ def _build_lc_doc(
             x_b = x_cur + 118.0
             x_end = x_cur + 204.0
             wires.append(Wire(x_cur, y_top, x_end, y_top))
+            if balanced:
+                wires.append(Wire(x_cur, y_bot, x_end, y_bot))
             for xp, orig_i, el in ((x_a, idx_a, el_a), (x_b, idx_b, el_b)):
                 part_idx += 1
                 is_l = el.kind == "L_shunt"
@@ -417,14 +508,14 @@ def _build_lc_doc(
             c_val = el_a.value if el_a.kind == "C_shunt" else el_b.value
             f0 = 1.0 / (2.0 * math.pi * math.sqrt(l_val * c_val))
             f0_s = format_si(f0, "Hz", 4)
-            annotations.append(Annotation(0.5 * (x_a + x_b), y_bot + 16.0, f0_s, role="freq"))
+            annotations.append(Annotation(0.5 * (x_a + x_b), y_bot + (24.0 if balanced else 16.0), f0_s, role="freq"))
             x_cur = x_end
             for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
                 is_l = el.kind == "L_shunt"
                 qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
                 bom.append(BOMRow(
                     f"{'L' if is_l else 'C'}{offset}",
-                    "Shunt L (BP)" if is_l else "Shunt C (BP)",
+                    ("Shunt L (BP, diff)" if is_l else "Shunt C (BP, diff)") if balanced else ("Shunt L (BP)" if is_l else "Shunt C (BP)"),
                     format_si(el.value, "H" if is_l else "F", 4),
                     (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                     f0_s,
@@ -437,7 +528,9 @@ def _build_lc_doc(
             orig_i, el = items[0]
             part_idx += 1
             is_l = gkind == "L_series"
-            ref = f"{'L' if is_l else 'C'}{part_idx}"
+            sym_ch = "L" if is_l else "C"
+            rail_val = (0.5 * float(el.value) if is_l else 2.0 * float(el.value)) if balanced else float(el.value)
+            ref = f"{sym_ch}{part_idx}a" if balanced else f"{sym_ch}{part_idx}"
             qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
             x_mid = x_cur + 48.0
             x_end = x_cur + 96.0
@@ -446,22 +539,34 @@ def _build_lc_doc(
             symbols.append(Symbol(
                 "inductor" if is_l else "capacitor", ref, x_mid, y_top, "H",
                 span=2.0 * half,
-                value_str=format_si(el.value, "H" if is_l else "F", 4),
+                value_str=format_si(rail_val, "H" if is_l else "F", 4),
                 q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                 element_index=orig_i, sub_part="primary",
-                raw_value=float(el.value), unit="H" if is_l else "F",
+                raw_value=rail_val, unit="H" if is_l else "F",
                 q_value=qv, editable=True,
             ))
             wires.append(Wire(x_mid + half, y_top, x_end, y_top))
+            if balanced:
+                wires.append(Wire(x_cur, y_bot, x_mid - half, y_bot))
+                symbols.append(Symbol(
+                    "inductor" if is_l else "capacitor", f"{sym_ch}{part_idx}b", x_mid, y_bot, "H",
+                    span=2.0 * half,
+                    value_str=format_si(rail_val, "H" if is_l else "F", 4),
+                    q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
+                    element_index=orig_i, sub_part="primary",
+                    raw_value=rail_val, unit="H" if is_l else "F",
+                    q_value=qv, editable=True,
+                ))
+                wires.append(Wire(x_mid + half, y_bot, x_end, y_bot))
             x_cur = x_end
             bom.append(BOMRow(
-                ref,
-                "Series Inductor" if is_l else "Series Capacitor",
-                format_si(el.value, "H" if is_l else "F", 4),
+                f"{sym_ch}{part_idx}a / {sym_ch}{part_idx}b" if balanced else ref,
+                ("Series L (bal ×2)" if is_l else "Series C (bal ×2)") if balanced else ("Series Inductor" if is_l else "Series Capacitor"),
+                format_si(rail_val, "H" if is_l else "F", 4),
                 (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                 "—",
                 element_index=orig_i, sub_part="primary",
-                raw_value=float(el.value), unit="H" if is_l else "F",
+                raw_value=rail_val, unit="H" if is_l else "F",
                 q_value=qv, editable=True,
             ))
 
@@ -474,6 +579,8 @@ def _build_lc_doc(
             x_sh = x_cur + 22.0
             x_end = x_cur + 84.0
             wires.append(Wire(x_cur, y_top, x_end, y_top))
+            if balanced:
+                wires.append(Wire(x_cur, y_bot, x_end, y_bot))
             junctions.append(Junction(x_sh, y_top))
             junctions.append(Junction(x_sh, y_bot))
             half = 24.0 if is_l else 7.0
@@ -491,7 +598,7 @@ def _build_lc_doc(
             x_cur = x_end
             bom.append(BOMRow(
                 ref,
-                "Shunt Inductor" if is_l else "Shunt Capacitor",
+                ("Shunt L (diff)" if is_l else "Shunt C (diff)") if balanced else ("Shunt Inductor" if is_l else "Shunt Capacitor"),
                 format_si(el.value, "H" if is_l else "F", 4),
                 (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                 "—",
@@ -503,6 +610,8 @@ def _build_lc_doc(
     # Load termination (vertical R_L or open output port)
     x_rl = x_cur + 24.0
     wires.append(Wire(x_cur, y_top, x_rl, y_top))
+    if balanced:
+        wires.append(Wire(x_cur, y_bot, x_rl, y_bot))
     if math.isfinite(r_load) and r_load > 0.0:
         wires.append(Wire(x_rl, y_top, x_rl, y_mid - 22.0))
         symbols.append(Symbol(
@@ -513,22 +622,24 @@ def _build_lc_doc(
         ))
         wires.append(Wire(x_rl, y_mid + 22.0, x_rl, y_bot))
         bom.append(BOMRow(
-            "RL", "Load R", format_si(r_load, "Ω", 4), "—", "—",
+            "RL", "Load R (diff)" if balanced else "Load R",
+            format_si(r_load, "Ω", 4), "—", "—",
             element_index=-2, sub_part="r_load",
             raw_value=float(r_load), unit="Ω", editable=True,
         ))
         x_end_all = x_rl + 88.0
     else:
-        symbols.append(Symbol("port", "Vout", x_rl, y_top, "H", span=10.0, value_str="Open"))
-        symbols.append(Symbol("port", "GND", x_rl, y_bot, "H", span=10.0))
+        symbols.append(Symbol("port", "Vout+" if balanced else "Vout", x_rl, y_top, "H", span=10.0, value_str="Open"))
+        symbols.append(Symbol("port", "Vout−" if balanced else "GND", x_rl, y_bot, "H", span=10.0))
         x_end_all = x_rl + 68.0
 
-    # Bottom ground bus + ground glyph
-    wires.append(Wire(x_src, y_bot, x_rl, y_bot))
-    x_gnd = x_src + 24.0
-    junctions.append(Junction(x_gnd, y_bot))
-    wires.append(Wire(x_gnd, y_bot, x_gnd, y_bot + 14.0))
-    symbols.append(Symbol("ground", "", x_gnd, y_bot + 14.0, "V", span=14.0))
+    # Bottom ground bus + ground glyph (single-ended only)
+    if not balanced:
+        wires.append(Wire(x_src, y_bot, x_rl, y_bot))
+        x_gnd = x_src + 24.0
+        junctions.append(Junction(x_gnd, y_bot))
+        wires.append(Wire(x_gnd, y_bot, x_gnd, y_bot + 14.0))
+        symbols.append(Symbol("ground", "", x_gnd, y_bot + 14.0, "V", span=14.0))
 
     # Title & subtitle annotations
     annotations.insert(0, Annotation(20.0, y_header, title, role="title", align="left"))
@@ -539,7 +650,7 @@ def _build_lc_doc(
         )
 
     width = max(560.0, x_end_all)
-    height = 326.0
+    height = (394.0 if has_series_tank else 356.0) if balanced else 326.0
     return SchematicDocument(
         title=title,
         subtitle_lines=subtitle_lines,
@@ -568,7 +679,9 @@ def schematic_from_lc_ladder(
         f"Prototype N={ladder.order // 2} (Realized {ladder.order})"
         if ladder.is_band else f"Order {ladder.order}"
     )
-    title = f"{order_str} {ladder.response.title()} {fam.strip()} LC Ladder".strip()
+    is_bal = bool(getattr(ladder, "balanced", False))
+    bal_title = " (Balanced)" if is_bal else ""
+    title = f"{order_str} {ladder.response.title()} {fam.strip()} LC Ladder{bal_title}".strip()
     subs: list[str] = []
     if ladder.is_band and ladder.band is not None:
         f1, f2 = ladder.band
@@ -584,6 +697,8 @@ def schematic_from_lc_ladder(
             f"R_L = {format_si(ladder.r_load, 'Ω', 4)}"
         )
     meta = []
+    if is_bal:
+        meta.append("Balanced Differential (Z/2 per rail)")
     if rp_db is not None and ("cheb" in fam.lower() or "ellip" in fam.lower()):
         meta.append(f"Rp = {rp_db:g} dB")
     if rs_db is not None and ("chebyshev ii" in fam.lower() or "chebyshev2" in fam.lower() or "ellip" in fam.lower()):
@@ -606,6 +721,7 @@ def schematic_from_lc_ladder(
         title,
         subs,
         current_source=False,
+        balanced=is_bal,
         badge=badge,
     )
 

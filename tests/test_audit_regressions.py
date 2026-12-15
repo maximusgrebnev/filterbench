@@ -248,11 +248,12 @@ def test_plotting_no_leaked_figures_and_smith_arcs(tmp_path):
 
 
 def test_cli_regressions(tmp_path, capsys):
-    # 1. Gaussian bandpass --lc refuses cleanly without UnboundLocalError
+    # 1. Gaussian bandpass --lc synthesizes verified Darlington band LC ladder
     rc = cli_main(["design", "--approx", "gaussian", "--type", "bandpass",
                    "--order", "3", "--cutoff", "500", "--cutoff2", "2000", "--lc"])
     assert rc == 0
-    assert "not implemented" in capsys.readouterr().out
+    out_g = capsys.readouterr().out
+    assert "Gaussian bandpass LC ladder" in out_g and "Darlington" in out_g
     # 2. Chebyshev II --lc --lc-q computes true lossless ideal gain (~-40 dB, not -0.5 dB!)
     rc = cli_main(["design", "--approx", "chebyshev2", "--type", "lowpass",
                    "--order", "3", "--cutoff", "1000", "--rs", "40",

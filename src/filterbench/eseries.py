@@ -154,11 +154,17 @@ def round_ladder(ladder, series: str = "E24", *,
 
     els = []
     entries = []
+    is_bal = bool(getattr(ladder, "balanced", False))
     for el in ladder.elements:
         if el.value2:
             # Composite resonator: value is L, value2 is C.
-            rounded, dev = _snap(el.value, sl)
-            rounded2, dev2 = _snap(el.value2, sc)
+            if is_bal and el.kind == "LpCp_series":
+                rl_val, dev = _snap(0.5 * el.value, sl)
+                rc_val, dev2 = _snap(2.0 * el.value2, sc)
+                rounded, rounded2 = 2.0 * rl_val, 0.5 * rc_val
+            else:
+                rounded, dev = _snap(el.value, sl)
+                rounded2, dev2 = _snap(el.value2, sc)
             els.append(_dc_replace(el, value=rounded, value2=rounded2))
             entries.append(ElementRounding(f"{el.kind}·L", el.value,
                                            rounded, dev))
@@ -166,12 +172,19 @@ def round_ladder(ladder, series: str = "E24", *,
                                            rounded2, dev2))
         else:
             ser = sl if el.kind.startswith("L_") else sc
-            rounded, dev = _snap(el.value, ser)
+            if is_bal and el.kind == "L_series":
+                rl_val, dev = _snap(0.5 * el.value, ser)
+                rounded = 2.0 * rl_val
+            elif is_bal and el.kind == "C_series":
+                rc_val, dev = _snap(2.0 * el.value, ser)
+                rounded = 0.5 * rc_val
+            else:
+                rounded, dev = _snap(el.value, ser)
             els.append(_dc_replace(el, value=rounded))
             entries.append(ElementRounding(el.kind, el.value, rounded, dev))
     rounded_ladder = LCLadder(els, ladder.r_source, ladder.r_load,
                               ladder.cutoff_hz, ladder.order, ladder.response,
-                              band=ladder.band)
+                              band=ladder.band, balanced=is_bal)
 
     label = sl if sl == sc else f"L:{sl}/C:{sc}"
     report = _reverify(ladder, rounded_ladder, label, entries)
