@@ -2,9 +2,14 @@
 
 Strategy (same as the rest of FilterLab):
 * Cross-check against scipy: bilinear_zpk, iirfilter-family designs
-  (via SOS frequency response), firwin taps.
+  (via SOS frequency response), firwin taps, cont2discrete (ZOH) for the
+  step-invariant identity.
 * Check defining properties: prewarp exactness, unit-circle stability,
   linear phase (constant group delay), window sidelobe levels, SOS == zpk.
+* Sampled transforms (impulse/step-invariant, matched-z): time-domain
+  identities (h_d[n] = h_a(nT); step == ZOH equivalent), singularity map
+  z_d = e^{s_a T}, matched-z gain-anchor property, and the refusals
+  (Nyquist edges, repeated poles, origin pole under step-invariance).
 """
 import numpy as np
 import pytest
@@ -12,12 +17,16 @@ from scipy import signal as sig
 
 from filterlab.core import Approximation, FilterSpec, FilterType, analyze, design_prototype
 from filterlab.digital import (
+    DIGITAL_METHODS,
     WINDOWS,
     DigitalFilter,
     bilinear_zpk,
     design_fir,
     design_iir,
+    impulse_invariance_zpk,
+    matched_z_zpk,
     prewarp,
+    step_invariance_zpk,
     window_taps,
 )
 
@@ -337,3 +346,295 @@ def test_iir_auto_order_meets_digital_fstop():
     _, h = sig.sosfreqz(dig.sos, worN=f, fs=FS)
     db = 20.0 * np.log10(np.maximum(np.abs(h), 1e-15))
     assert float(db.max()) <= -50.0 + 1e-6
+
+
+# ---------------------------------------------------------------------------
+# Sampled transforms: impulse-invariant / step-invariant / matched-z
+# ---------------------------------------------------------------------------
+
+FS_S = 20000.0   # sampling rate for the sampled-transform tests
+
+
+def _sampled_cases():
+    """(name, spec kwargs) across families: strictly proper and proper
+    (highpass), LP/HP/BP, with and without ripple."""
+    return [
+        ("buttLP", dict(approx=Approximation.BUTTERWORTH,
+                        ftype=FilterType.LOWPASS, order=5,
+                        cutoff_hz=1000.0, rp_db=0.5)),
+        ("buttHP", dict(approx=Approximation.BUTTERWORTH,
+                        ftype=FilterType.HIGHPASS, order=5,
+                        cutoff_hz=1000.0, rp_db=0.5)),
+        ("cheb1BP", dict(approx=Approximation.CHEBYSHEV1,
+                         ftype=FilterType.BANDPASS, order=5,
+                         cutoff_hz=500.0, cutoff2_hz=2000.0, rp_db=0.5)),
+        ("ellipLP", dict(approx=Approximation.ELLIPTIC,
+                         ftype=FilterType.LOWPASS, order=5,
+                         cutoff_hz=1000.0, rp_db=0.5, rs_db=40.0)),
+    ]
+
+
+def _analog_pf(z, p, k):
+    """Residues + direct term of k·prod(s-z)/prod(s-p) by the simple-pole
+    closed form r_i = k·prod(p_i - z)/prod_{j!=i}(p_i - p_j) — computed
+    here independently of the module's own residue machinery, so the
+    identity tests below pin the transform, not the helper."""
+    direct = float(k) if len(z) >= len(p) else 0.0
+    r = np.array([
+        k * (np.prod(pi - z) if len(z) else 1.0)
+        / np.prod([pi - pj for j, pj in enumerate(p) if j != i])
+        for i, pi in enumerate(p)
+    ], dtype=complex)
+    return r, direct
+
+
+def _sos_eval(sos, zz):
+    """SOS cascade value at z-plane points (ascending-u section form)."""
+    u = (1.0 / zz)[None, :]
+    H = np.ones(np.shape(zz), complex)
+    for row in np.atleast_2d(sos):
+        b0, b1, b2, a0, a1, a2 = row
+        H = H * (b0 + b1 * u + b2 * u**2) / (a0 + a1 * u + a2 * u**2)
+    return H
+
+
+def _zpk_val(pt, z, p, k):
+    """k·prod(pt - z)/prod(pt - p) at one point of the plane."""
+    num = complex(k)
+    for zi in np.asarray(z, complex):
+        num *= (pt - zi)
+    den = 1.0 + 0j
+    for pi in np.asarray(p, complex):
+        den *= (pt - pi)
+    return num / den
+
+
+def _zpk_mag(s, z, p, k):
+    """|k·prod(s - z)/prod(s - p)| over an array of s."""
+    s = np.asarray(s, complex)
+    num = np.full(s.shape, abs(complex(k)))
+    for zi in np.asarray(z, complex):
+        num *= np.abs(s - zi)
+    den = np.ones(s.shape)
+    for pi in np.asarray(p, complex):
+        den *= np.abs(s - pi)
+    return num / den
+
+
+def _rel(a, b):
+    """Max absolute deviation, normalized by max(1, |b|max)."""
+    return float(np.max(np.abs(np.ravel(a) - np.ravel(b)))
+                 / max(1.0, float(np.max(np.abs(np.ravel(b))))))
+
+
+def test_method_validation_and_default():
+    """Default is bilinear (byte-identical to the explicit call); unknown
+    methods are refused; info/describe disclose the transform."""
+    spec = FilterSpec(approx=Approximation.BUTTERWORTH,
+                      ftype=FilterType.LOWPASS, order=5,
+                      cutoff_hz=1000.0, rp_db=0.5)
+    d0 = design_iir(spec, FS_S)
+    d1 = design_iir(spec, FS_S, method="bilinear")
+    assert np.array_equal(d0.sos, d1.sos)
+    assert d0.info["method"] == "bilinear"
+    assert d0.info["gain_anchor_hz"] is None
+    assert "prewarped" in d0.describe()
+    with pytest.raises(ValueError, match="method must be one of"):
+        design_iir(spec, FS_S, method="marten-z")
+    for m in DIGITAL_METHODS:
+        if m == "bilinear":
+            continue
+        d = design_iir(spec, FS_S, method=m)
+        assert d.info["method"] == m
+        assert m in d.describe()
+        assert (d.info["gain_anchor_hz"] is not None) == (m == "matched-z")
+        assert d.order == len(d.poles)
+        # analog LHP poles must map strictly inside the unit circle
+        assert np.all(np.abs(d.poles) < 1.0)
+
+
+@pytest.mark.parametrize("name,kw", _sampled_cases())
+def test_impulse_invariance_time_identity(name, kw):
+    """Defining identity: h_d[n] = h_a(nT) at every sample point, with the
+    analog delta at the origin sampled as h_d[0] = k + h_a(0+).
+
+    Also pins the degree-short numerator: scipy's zpk2sos/tf2sos pad a
+    shortfall with zeros at the origin, whose (z - 0) = z factor vanishes
+    in the u = z^-1 domain — an extra z factor would show up here as a
+    wrong h[0] (and a wrong tail)."""
+    spec = FilterSpec(**kw)
+    proto = design_prototype(spec)
+    z = np.asarray(proto.zeros, complex)
+    p = np.asarray(proto.poles, complex)
+    g = float(proto.gain)
+    r, direct = _analog_pf(z, p, g)
+    q = np.exp(p / FS_S)
+    dig = design_iir(spec, FS_S, method="impulse-invariant")
+    assert _rel(dig.poles, q) < 1e-12          # pole map exact
+    n = 500
+    x = np.zeros(n)
+    x[0] = 1.0
+    hd = sig.sosfilt(dig.sos, x)
+    ha = np.real((q[None, :] ** np.arange(n)[:, None]) @ r)
+    ha[0] += direct.real
+    assert _rel(hd, ha) < 1e-8
+    rd = len(p) - len(z)          # relative degree of the analog H_a
+    if rd >= 2:
+        # relative degree >= 2: h_a(0+) = 0 — the digital n=0 sample
+        # vanishes (a wrong H(inf)=0 convention, e.g. an extra z factor
+        # from origin-zero padding, would show up right here)
+        assert abs(hd[0]) < 1e-8
+    elif rd == 1:
+        # relative degree 1 (elliptic): the analog impulse response jumps
+        # to h_a(0+) = k at the origin, and the n=0 sample carries it
+        assert hd[0] == pytest.approx(g, rel=1e-6)
+    else:
+        # proper-but-not-strictly-proper (highpass): the analog delta is
+        # sampled as a discrete impulse of weight k at n = 0
+        assert hd[0] == pytest.approx(direct + float(np.sum(r).real), abs=1e-8)
+
+
+@pytest.mark.parametrize("name,kw", _sampled_cases())
+def test_step_invariance_equals_zoh(name, kw):
+    """Defining identity: the digital step response equals the analog step
+    response at every sample point — step-invariance IS the ZOH equivalent.
+    Cross-checked against scipy.signal.cont2discrete(method='zoh')."""
+    spec = FilterSpec(**kw)
+    proto = design_prototype(spec)
+    z = np.asarray(proto.zeros, complex)
+    p = np.asarray(proto.poles, complex)
+    dig = design_iir(spec, FS_S, method="step-invariant")
+    b, a = sig.zpk2tf(z, p, float(proto.gain))
+    bz, az, _dt = sig.cont2discrete((np.ravel(b), np.ravel(a)),
+                                    dt=1.0 / FS_S, method="zoh")
+    n = 500
+    ys = sig.lfilter(np.ravel(bz), np.ravel(az), np.ones(n))
+    yd = sig.sosfilt(dig.sos, np.ones(n))
+    assert _rel(yd, ys) < 1e-8
+    assert _rel(dig.poles, np.exp(p / FS_S)) < 1e-12
+
+
+@pytest.mark.parametrize("name,kw", _sampled_cases())
+def test_sampled_sos_matches_parallel_form(name, kw):
+    """The SOS cascade must represent the parallel (partial-fraction) form
+
+        H(u) = const + sum_i c_i·u_factor(u)/(1 - q_i·u),  u = z^-1,
+
+    on the unit circle — this is exactly what scipy's zpk2sos gets wrong
+    for degree-short numerators (its origin-zero padding vanishes in u)."""
+    spec = FilterSpec(**kw)
+    proto = design_prototype(spec)
+    z = np.asarray(proto.zeros, complex)
+    p = np.asarray(proto.poles, complex)
+    g = float(proto.gain)
+    r, direct = _analog_pf(z, p, g)
+    q = np.exp(p / FS_S)
+    zz = np.exp(1j * np.linspace(0.01, np.pi, 120))
+    u = (1.0 / zz)[None, :]
+    # impulse-invariant: const = direct, c_i = r_i, u_factor = 1
+    dig = design_iir(spec, FS_S, method="impulse-invariant")
+    Ht = direct + np.sum(r[:, None] / (1.0 - q[:, None] * u), axis=0)
+    assert _rel(_sos_eval(dig.sos, zz), Ht) < 1e-7
+    # step-invariant: const = direct + r0, c_i = r_i/p_i, u_factor = 1 - u
+    if np.any(np.abs(p) < 1e-12):
+        pytest.skip("analog pole at the origin — step-invariant refuses")
+    ha0 = g * ((np.prod(-z) if len(z) else 1.0) / np.prod(-p))
+    ft0 = ha0 - direct
+    r0 = ft0 if abs(ft0) > 1e-12 else 0.0
+    c = r / p
+    dig = design_iir(spec, FS_S, method="step-invariant")
+    Ht = (direct + r0) + np.sum(c[:, None] * (1.0 - u)
+                                / (1.0 - q[:, None] * u), axis=0)
+    assert _rel(_sos_eval(dig.sos, zz), Ht) < 1e-7
+
+
+@pytest.mark.parametrize("name,kw", _sampled_cases())
+def test_matched_z_maps_poles_and_zeros(name, kw):
+    """Matched-z maps every analog singularity individually: z_d = e^{s_a T}.
+    LHP poles stay inside the unit circle; analog zeros at the origin
+    (highpass) land at z = 1 — the DC block survives the mapping."""
+    spec = FilterSpec(**kw)
+    proto = design_prototype(spec)
+    z = np.asarray(proto.zeros, complex)
+    p = np.asarray(proto.poles, complex)
+    dig = design_iir(spec, FS_S, method="matched-z")
+    assert _rel(dig.poles, np.exp(p / FS_S)) < 1e-12
+    if len(z):
+        assert _rel(dig.zeros, np.exp(z / FS_S)) < 1e-12
+    assert np.all(np.abs(dig.poles) < 1.0)
+    if kw["ftype"] is FilterType.HIGHPASS:
+        assert np.allclose(dig.zeros, 1.0, atol=1e-12)
+
+
+def test_matched_z_gain_anchor():
+    """Gain contract: |H_d| at the disclosed anchor frequency equals the
+    analog filter's maximum gain — verified against an independent dense
+    scan of |H_a(j·w)|, and the anchor itself sits at that maximum."""
+    for approx, ftype, extra in (
+            (Approximation.ELLIPTIC, FilterType.LOWPASS,
+             dict(rp_db=0.5, rs_db=40.0)),
+            (Approximation.CHEBYSHEV1, FilterType.BANDPASS,
+             dict(rp_db=0.5))):
+        is_band = ftype is FilterType.BANDPASS
+        fc = 1000.0 if not is_band else 500.0
+        spec = FilterSpec(approx=approx, ftype=ftype, order=5,
+                          cutoff_hz=fc,
+                          cutoff2_hz=3000.0 if is_band else None, **extra)
+        proto = design_prototype(spec)
+        z = np.asarray(proto.zeros, complex)
+        p = np.asarray(proto.poles, complex)
+        g = float(proto.gain)
+        dig = design_iir(spec, FS_S, method="matched-z")
+        fa = dig.info["gain_anchor_hz"]
+        assert fa is not None and fa > 0.0
+        wc = 2.0 * np.pi * fc
+        ws = np.geomspace(wc * 1e-6, wc * 1e7, 60001)   # independent scan
+        amax = float(np.max(_zpk_mag(1j * ws, z, p, g)))
+        za = np.exp(1j * 2.0 * np.pi * fa / FS_S)
+        hd_anchor = float(abs(_zpk_val(za, dig.zeros, dig.poles, dig.gain)))
+        ha_anchor = float(_zpk_mag(np.array([1j * 2.0 * np.pi * fa]),
+                                   z, p, g)[0])
+        assert hd_anchor == pytest.approx(amax, rel=1e-5)
+        assert ha_anchor == pytest.approx(amax, rel=1e-5)
+
+
+@pytest.mark.parametrize("method",
+                         ["impulse-invariant", "step-invariant", "matched-z"])
+def test_sampled_rejects_nyquist_edges(method):
+    """Sampled transforms have no exact frequency anchor: a critical
+    frequency at or above Nyquist aliases beyond recognition — refused."""
+    base = dict(approx=Approximation.BUTTERWORTH, order=5, rp_db=0.5)
+    with pytest.raises(ValueError, match="aliases beyond recognition"):
+        design_iir(FilterSpec(ftype=FilterType.LOWPASS,
+                              cutoff_hz=FS_S / 2, **base), FS_S, method=method)
+    with pytest.raises(ValueError, match="aliases beyond recognition"):
+        design_iir(FilterSpec(ftype=FilterType.BANDPASS, cutoff_hz=1000.0,
+                              cutoff2_hz=FS_S / 2 + 1.0, **base),
+                   FS_S, method=method)
+    with pytest.raises(ValueError, match="aliases beyond recognition"):
+        design_iir(FilterSpec(ftype=FilterType.LOWPASS, cutoff_hz=1000.0,
+                              fstop_hz=FS_S, **base), FS_S, method=method)
+
+
+def test_sampled_rejects_repeated_poles():
+    """The residue expansion needs simple poles: repeated analog poles are
+    refused by impulse/step-invariance; matched-z maps poles individually
+    and stays well-defined without them."""
+    p = np.array([-1.0 + 0j, -1.0 + 0j, -2.0 + 0j])
+    z = np.array([], dtype=complex)
+    with pytest.raises(NotImplementedError, match="repeated analog poles"):
+        impulse_invariance_zpk(z, p, 1.0, FS_S)
+    with pytest.raises(NotImplementedError, match="repeated analog poles"):
+        step_invariance_zpk(z, p, 1.0, FS_S)
+    zd, pd, kg, sos, fa = matched_z_zpk(z, p, 1.0, FS_S)
+    assert np.allclose(np.sort_complex(pd), np.sort_complex(np.exp(p / FS_S)),
+                       atol=1e-12)
+    assert len(sos) == 2 and sos.shape[1] == 6
+
+
+def test_step_invariance_rejects_origin_pole():
+    """G(s) = F(s)/s collides with an analog pole at the origin — the
+    expansion is undefined there; refusal is by name."""
+    with pytest.raises(NotImplementedError, match="origin"):
+        step_invariance_zpk(np.array([], dtype=complex),
+                            np.array([0.0 + 0j, -1.0 + 0j]), 1.0, FS_S)

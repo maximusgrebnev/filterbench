@@ -15,6 +15,40 @@ IIR path
 
 4. Group into second-order sections (SOS) for numerical robustness.
 
+Digitization methods (``design_iir(..., method=...)``)
+------------------------------------------------------
+The bilinear transform is the default; three sampled transforms are also
+supported, each with the Commercial Filter CAD manual's contract as the pin:
+
+* ``bilinear`` — conformal map, frequency-warped; edges hit exactly via
+  prewarping.  (Default.)
+* ``impulse-invariant`` — *exactly reproduces the analog impulse response
+  at every sample point* (manual: "retains the exact impulse response ...
+  properly performed on the parallel transfer function").  Parallel
+  residue expansion of the analog prototype; each term r/(s-p) becomes
+  r/(1 - e^{pT}z^-1); a direct (feedthrough) term lands as a discrete
+  impulse at n=0.  No prewarping — there is no exact frequency anchor for
+  a sampled transform; the analog prototype is designed as specified and
+  sampled.  The price is aliasing: the digital response equals the analog
+  one only where the analog response has decayed below the alias floor.
+* ``step-invariant`` — *exactly reproduces the analog step response at
+  every sample point* (manual: impulse-invariant applied to F(s)/s, then
+  multiplied back by (z-1)/(Tz)).  Same no-prewarping caveat.
+* ``matched-z`` — every analog pole *and zero* mapped individually by
+  z = e^{sT} (manual: "gain must be set to match the continuous gain").
+  No aliasing (each singularity maps on its own), but no frequency
+  correspondence either — the response is neither the analog shape nor a
+  warped copy of it.  Gain is matched to the analog filter's *maximum*
+  gain (dense log-frequency scan + parabolic refinement, disclosed in
+  ``info``); DC would fail for bandpass (H(0) = H(inf) = 0) and Nyquist
+  for lowpass peaking above DC, so the maximum is the one
+  family-agnostic anchor.
+
+All three sampled transforms refuse analog edges at or above Nyquist (an
+aliased prototype would not resemble the design) and repeated analog poles
+(the residue expansion is undefined there — an honest refusal, never a
+silently wrong expansion).
+
 FIR path
 --------
 Windowed-sinc: ideal lowpass/highpass/bandpass/bandstop impulse responses
@@ -47,12 +81,19 @@ __all__ = [
     "design_iir",
     "design_fir",
     "bilinear_zpk",
+    "impulse_invariance_zpk",
+    "step_invariance_zpk",
+    "matched_z_zpk",
+    "DIGITAL_METHODS",
     "prewarp",
     "window_taps",
     "WINDOWS",
 ]
 
 WINDOWS = ("rectangular", "hann", "hamming", "blackman", "kaiser")
+
+DIGITAL_METHODS = ("bilinear", "impulse-invariant", "step-invariant",
+                   "matched-z")
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +139,480 @@ def bilinear_zpk(z: np.ndarray, p: np.ndarray, k: float, fs: float):
     ratio = _log_ratio(fs2 - z if len(z) else [], fs2 - p)
     kd = float(np.real(complex(k) * ratio))
     return zd, pd, kd
+
+
+# ---------------------------------------------------------------------------
+# Sampled transforms: impulse-invariant, step-invariant, matched-z
+# ---------------------------------------------------------------------------
+
+def _check_distinct_poles(p: np.ndarray, method: str) -> None:
+    """The residue expansion needs simple poles; repeated ones are refused.
+
+    A repeated pole makes Pi_{j!=i}(p_i - p_j) vanish — the expansion is
+    undefined, and any code that merely proceeds would ship garbage.  The
+    prototype families in this core have simple poles; this guard exists so
+    a future family (or a hand-entered spec) fails loudly instead.
+    """
+    if len(p) < 2:
+        return
+    d = np.abs(p[:, None] - p[None, :])
+    np.fill_diagonal(d, np.inf)
+    closest = float(d.min())
+    scale = max(1.0, float(np.max(np.abs(p))))
+    if closest < 1e-9 * scale:
+        raise NotImplementedError(
+            f"{method}: repeated analog poles (closest pair {closest:.3e} "
+            f"rad/s) — the parallel residue expansion is undefined there; "
+            f"this transform requires simple poles")
+
+
+def _zpk_residues(z: np.ndarray, p: np.ndarray, k: float):
+    """Parallel residues of  H(s) = k + sum_i r_i/(s - p_i)  from zpk.
+
+        r_i = K · prod_j (p_i - z_j) / prod_{j != i} (p_i - p_j)
+
+    Scalar products only — no polynomial expansion, so no companion-matrix
+    conditioning loss at high order (the lesson of the LC Chebyshev
+    restructure applies here too).  The formula is exact for M < N and for
+    M == N alike: when the direct term k = K is stripped, the residue of
+    the remainder at p_i is still N(p_i)/D'(p_i) because D(p_i) = 0.
+
+    Returns (residues, direct_term); the direct term is K when the analog
+    filter is proper-but-not-strictly-proper (M == N — every highpass in
+    this core), else 0.
+    """
+    if len(z) > len(p):
+        raise ValueError("more zeros than poles: not a realizable analog filter")
+    direct = float(np.real(k)) if len(z) == len(p) else 0.0
+    r = np.empty(len(p), dtype=complex)
+    for i, pi in enumerate(p):
+        num = complex(k) * (np.prod(pi - z) if len(z) else 1.0)
+        den = np.prod(pi - np.delete(p, i)) if len(p) > 1 else 1.0
+        r[i] = num / den
+    return r, direct
+
+
+def _parallel_ba(const: complex,
+                 poles: list[complex],
+                 coeffs: list[complex],
+                 u_factor: np.ndarray):
+    """Common-denominator assembly in u = z^-1 (ascending coefficients).
+
+    The parallel form  H(u) = const + sum_i c_i·u_factor(u)/(1 - q_i·u)
+    put over  A(u) = prod_i (1 - q_i·u):
+
+        B(u) = const·A(u) + sum_i c_i·u_factor(u)·A_i(u),
+        A_i(u) = A(u)/(1 - q_i·u)
+
+    with every A_i built by *skipping* the i-th factor in the product —
+    exact synthetic construction, no polynomial division, no deflation, no
+    remainder to police.  ``u_factor`` is the ascending-u numerator factor
+    common to every term: ``[1]`` for impulse-invariant (the r/(1 - q·u)
+    terms as they stand), ``[1, -1]`` = 1 - u for step-invariant (the
+    (1 - z^-1) multiply-back of the ZOH equivalence).
+
+    Returns (B, A), both ascending in u, A[0] = 1.
+    """
+    A = np.array([1.0 + 0j])
+    for q in poles:
+        A = np.convolve(A, np.array([1.0 + 0j, -q]))
+    B = const * A.copy()
+    for i, (c, _q) in enumerate(zip(coeffs, poles)):
+        Ai = np.array([1.0 + 0j])
+        for j, qj in enumerate(poles):
+            if j != i:
+                Ai = np.convolve(Ai, np.array([1.0 + 0j, -qj]))
+        term = c * np.convolve(u_factor, Ai)
+        if len(term) < len(B):
+            # impulse-invariant's u_factor = [1] makes every term one
+            # degree below A — align the ascending-u arrays before adding
+            term = np.concatenate((term,
+                                   np.zeros(len(B) - len(term), complex)))
+        B = B + term
+    return B, A
+
+
+def _zpk_from_ba(B: np.ndarray, A: np.ndarray, lead: complex):
+    """Reported zpk (zeros, gain) of  H(z) = B(u)/A(u),  u = z^-1.
+
+    N(z) = z^N·B(1/z) = B_0·z^N + B_1·z^(N-1) + ... + B_M, degree N - M
+    (D(z) = z^N·A(1/z) is monic because A(0) = 1).  The degree decision
+    uses the ANALYTIC leading coefficient ``lead`` = H(inf): for strictly
+    proper analog prototypes it vanishes exactly, and keeping the noisy
+    assembled value (~1e-12 relative) at face value would masquerade as a
+    genuine z^N term whose root is garbage far off the plane.  When the
+    degree genuinely drops, the zpk honestly carries fewer zeros.
+    """
+    B = np.real(np.asarray(B, complex))
+    N = len(A) - 1
+    M = len(B) - 1
+    if M > N:
+        raise ValueError("degenerate transform: numerator degree exceeds "
+                         "denominator — not realizable")
+    num_desc = np.concatenate((B, np.zeros(N - M)))
+    scale = max(abs(lead), float(np.max(np.abs(num_desc))), 1e-300)
+    while len(num_desc) > 1 and abs(num_desc[0]) < 1e-9 * scale:
+        num_desc = num_desc[1:]
+    if float(np.max(np.abs(num_desc))) < 1e-300:
+        raise ValueError("degenerate transform: numerator vanished identically")
+    zeros = np.roots(num_desc) if len(num_desc) > 1 else np.array([], dtype=complex)
+    gain = float(np.real(num_desc[0]))
+    return zeros, gain
+
+
+def _real_den_sections(pd: np.ndarray):
+    """Exact real denominator sections (ascending u) from digital poles.
+
+    Conjugate pairs -> [1, -2·Re q, |q|²]; leftover real poles pair
+    together -> [1, -(p1+p2), p1·p2]; an unpaired real pole stands alone
+    -> [1, -p].  Pairing the reals maximally leaves floor(N/2) quadratic
+    slots, which is the maximum any numerator can ask for — that is the
+    feasibility guarantee for the first-fit packer.  Returns a list of
+    (factor, capacity) with capacity = factor degree.
+    """
+    pd = np.asarray(pd, complex)
+    secs: list[tuple[np.ndarray, int]] = []
+    used = np.zeros(len(pd), dtype=bool)
+    for i in range(len(pd)):
+        if used[i]:
+            continue
+        used[i] = True
+        q = pd[i]
+        if abs(q.imag) > 1e-12 * max(1.0, abs(q)):
+            j = -1
+            for kk in range(i + 1, len(pd)):
+                if not used[kk] and abs(pd[kk] - np.conj(q)) < 1e-9 * (1 + abs(q)):
+                    j = kk
+                    break
+            if j < 0:
+                raise ValueError("poles are not conjugate-closed")
+            used[j] = True
+            secs.append((np.array([1.0, -2.0 * q.real, float(abs(q) ** 2)]), 2))
+        else:
+            j = -1
+            for kk in range(i + 1, len(pd)):
+                if not used[kk] and abs(pd[kk].imag) <= 1e-12 * max(1.0, abs(pd[kk])):
+                    j = kk
+                    break
+            if j >= 0:
+                used[j] = True
+                pr = pd[j].real
+                secs.append((np.array([1.0, -(q.real + pr), q.real * pr]), 2))
+            else:
+                secs.append((np.array([1.0, -q.real]), 1))
+    return secs
+
+
+def _num_pieces_from_roots(x: np.ndarray):
+    """Real numerator factors (ascending u, root form) from u-plane roots.
+
+    Conjugate pair (x, x*) -> [|x|², -2·Re x, 1];  real root -> [-x, 1].
+    The product of the pieces is the monic factorization of the numerator
+    polynomial; the caller scales it back by the leading coefficient.
+    Roots within 1e-12 of the real axis are taken as real — the residual
+    error is at that level and the pieces stay exactly real.
+    """
+    x = np.asarray(x, complex)
+    pieces: list[np.ndarray] = []
+    used = np.zeros(len(x), dtype=bool)
+    for i in range(len(x)):
+        if used[i]:
+            continue
+        used[i] = True
+        xi = x[i]
+        if abs(xi.imag) > 1e-12 * max(1.0, abs(xi)):
+            j = -1
+            for kk in range(i + 1, len(x)):
+                if not used[kk] and abs(x[kk] - np.conj(xi)) < 1e-9 * (1 + abs(xi)):
+                    j = kk
+                    break
+            if j < 0:
+                raise ValueError("numerator roots are not conjugate-closed")
+            used[j] = True
+            pieces.append(np.array([float(abs(xi) ** 2), -2.0 * xi.real, 1.0]))
+        else:
+            pieces.append(np.array([-float(xi.real), 1.0]))
+    return pieces
+
+
+def _pack_sos(den_secs, pieces, scale: float = 1.0):
+    """First-fit pack of numerator pieces into denominator sections -> SOS.
+
+    The cascade product is invariant to the zero-to-section assignment
+    (numerator and denominator factors multiply independently), so any
+    feasible packing yields the same transfer function.  Pieces are taken
+    largest-degree first so quadratics land on quadratic slots; the
+    denominator has floor(N/2) quadratic slots (maximal real pairing),
+    which is never fewer than the numerator can ask for, so first-fit
+    cannot strand a piece.  ``scale`` (the numerator's leading
+    coefficient) is folded into the first piece.
+    """
+    pieces = list(pieces)
+    if scale != 1.0:
+        if pieces:
+            pieces[0] = pieces[0] * scale
+        else:
+            pieces = [np.array([scale])]
+    caps = [cap for (_f, cap) in den_secs]
+    assigned: list[list[np.ndarray]] = [[] for _ in den_secs]
+    for i in sorted(range(len(pieces)), key=lambda k: -len(pieces[k])):
+        piece = pieces[i]
+        deg = len(piece) - 1
+        for s in range(len(den_secs)):
+            used = sum(len(a) - 1 for a in assigned[s])
+            if caps[s] - used >= deg:
+                assigned[s].append(piece)
+                break
+        else:
+            raise ValueError("numerator degree exceeds denominator — "
+                             "not realizable")
+    rows = np.zeros((len(den_secs), 6))
+    for s, (a_sec, _cap) in enumerate(den_secs):
+        b_sec = np.array([1.0 + 0j])
+        for fac in assigned[s]:
+            b_sec = np.convolve(b_sec, fac)
+        b_sec = np.real(b_sec)
+        a_sec = np.real(a_sec)
+        rows[s, :len(b_sec)] = b_sec[:3]
+        rows[s, 3:3 + len(a_sec)] = a_sec[:3]
+    return rows
+
+
+def _sos_from_ba(B: np.ndarray, pd: np.ndarray):
+    """SOS cascade of  H(u) = B(u)/A(u)  with  A = prod(1 - q_i·u).
+
+    The denominator sections factor A *exactly* from the mapped poles q
+    (no root-finding — the mapped poles are known); the numerator sections
+    factor B by root-finding (the assembled B has no closed-form
+    factorization).  Root noise (~1e-12 relative) enters the numerator
+    only; the identity tests pin the resulting transfer-function error.
+
+    This is deliberately *not* scipy's zpk2sos/tf2sos: both pad a
+    degree-short numerator with zeros at the origin, and the factor
+    (z - 0) = z vanishes in the u-domain — they silently return H(z)·z
+    instead of H(z) whenever H(inf) = 0, which every strictly proper
+    sampled transform produces.
+    """
+    B = np.real(np.asarray(B, complex))
+    Bd = B[::-1]
+    tol = 1e-12 * max(1.0, float(np.max(np.abs(B))))
+    i_lead = 0
+    while i_lead < len(Bd) - 1 and abs(Bd[i_lead]) < tol:
+        i_lead += 1
+    lead = float(Bd[i_lead])
+    if abs(lead) < tol:
+        raise ValueError("degenerate transform: numerator vanished identically")
+    roots = np.roots(Bd[i_lead:]) if len(Bd) - i_lead > 1 \
+        else np.array([], dtype=complex)
+    pieces = _num_pieces_from_roots(roots)
+    return _pack_sos(_real_den_sections(pd), pieces, scale=lead)
+
+
+def _sos_from_zpk_exact(zd: np.ndarray, pd: np.ndarray, gain: float):
+    """SOS cascade of the matched-z zpk — exact pieces, no root-finding.
+
+    H_d(z) = gain·prod(z - zd)/prod(z - pd) becomes, in u = z^-1,
+
+        gain·u^(N-M)·prod(1 - zd_i·u) / prod(1 - pd_i·u),
+
+    so the numerator pieces are the delay factors u (one per missing
+    degree — the honest representation of zeros at infinity) and the
+    exact (1 - zd_i·u) factors, conjugate-grouped into real quadratics.
+    Every factor is known in closed form here, so the SOS carries no
+    root-finding noise at all.
+    """
+    zd = np.asarray(zd, complex)
+    pd = np.asarray(pd, complex)
+    N, M = len(pd), len(zd)
+    if M > N:
+        raise ValueError("more zeros than poles: not realizable")
+    pieces: list[np.ndarray] = [np.array([0.0, 1.0])] * (N - M)
+    used = np.zeros(M, dtype=bool)
+    for i in range(M):
+        if used[i]:
+            continue
+        used[i] = True
+        zi = zd[i]
+        if abs(zi.imag) > 1e-12 * max(1.0, abs(zi)):
+            j = -1
+            for kk in range(i + 1, M):
+                if not used[kk] and abs(zd[kk] - np.conj(zi)) < 1e-9 * (1 + abs(zi)):
+                    j = kk
+                    break
+            if j < 0:
+                raise ValueError("zeros are not conjugate-closed")
+            used[j] = True
+            pieces.append(np.array([1.0, -2.0 * zi.real, float(abs(zi) ** 2)]))
+        else:
+            pieces.append(np.array([1.0, -float(zi.real)]))
+    return _pack_sos(_real_den_sections(pd), pieces, scale=float(gain))
+
+
+def impulse_invariance_zpk(z: np.ndarray, p: np.ndarray, k: float, fs: float):
+    """Impulse-invariant transform (parallel/residue form) — zpk level.
+
+    The analog impulse response is sampled: h[n] = h_a(nT), T = 1/fs.  The
+    parallel expansion  H_a(s) = k + sum_i r_i/(s - p_i)  maps term-wise,
+        r_i/(s - p_i)   ->   r_i / (1 - e^{p_i T} z^-1) = r_i·z/(z - q_i),
+    and the direct term k becomes a discrete impulse k·delta[n].  The
+    digital impulse response therefore equals the analog one at every
+    sample point n >= 1 exactly, and h_d[0] = k + h_a(0+) at n = 0 (the
+    analog delta at the origin can only be sampled as a discrete impulse —
+    the standard, disclosed convention; for strictly proper prototypes
+    k = 0 and even n = 0 matches).
+
+    No frequency prewarping: a sampled transform has no exact frequency
+    anchor.  Aliasing is inherent — the digital response is the analog
+    one plus folded tails, exact only where those have decayed.
+
+    Returns (zeros, poles, gain, sos) with q_i = e^{p_i T}.
+    """
+    if fs <= 0:
+        raise ValueError("fs must be positive")
+    z = np.asarray(z, dtype=complex)
+    p = np.asarray(p, dtype=complex)
+    _check_distinct_poles(p, "impulse-invariant")
+    r, direct = _zpk_residues(z, p, k)
+    q = np.exp(p / fs)
+    B, A = _parallel_ba(complex(direct), list(q), list(r),
+                        np.array([1.0 + 0j]))
+    zeros, gain = _zpk_from_ba(B, A, lead=complex(direct) + np.sum(r))
+    sos = _sos_from_ba(B, q)
+    return zeros, q, gain, sos
+
+
+def step_invariance_zpk(z: np.ndarray, p: np.ndarray, k: float, fs: float):
+    """Step-invariant (zero-order-hold-equivalent) transform — zpk level.
+
+    The digital unit-step response equals the analog one at every sample
+    point, exactly.  Construction (the manual's route): apply the
+    impulse-invariant residue machinery to the *step* response, i.e. to
+    G(s) = F_tilde(s)/s where F_tilde = H_a - k is the strictly proper
+    part, then multiply back by (1 - z^-1):
+
+        G(s) = r_0/s + sum_i (r_i/p_i)/(s - p_i)      (r_0 = F_tilde(0),
+                                                        present iff != 0)
+        S(z) = (k + r_0)·z/(z - 1) + sum_i (r_i/p_i)·z/(z - q_i)
+        H(z) = (1 - z^-1)·S(z) = (k + r_0) + sum_i (r_i/p_i)·(z-1)/(z-q_i)
+
+    The s = 0 pole of G carries the analog step-response final value; the
+    k jump of a proper-but-not-strictly-proper analog (highpass) lands at
+    n = 0 exactly like the analog step's discontinuity.
+
+    Returns (zeros, poles, gain, sos) with q_i = e^{p_i T}.
+    """
+    if fs <= 0:
+        raise ValueError("fs must be positive")
+    z = np.asarray(z, dtype=complex)
+    p = np.asarray(p, dtype=complex)
+    _check_distinct_poles(p, "step-invariant")
+    r, direct = _zpk_residues(z, p, k)
+    # G = F_tilde/s: residues at the analog poles are r_i/p_i (prototype
+    # poles are never at the origin in this core — guarded below); the
+    # origin pole exists iff F_tilde(0) = H_a(0) - k != 0.
+    if np.any(np.abs(p) < 1e-12):
+        raise NotImplementedError(
+            "step-invariant: an analog pole at the origin collides with "
+            "G(s) = F(s)/s — the expansion is undefined")
+    ha0 = complex(k) * ((np.prod(-z) if len(z) else 1.0) / np.prod(-p))
+    ft0 = ha0 - direct                    # F_tilde(0) = H_a(0) - k
+    r0 = ft0 if abs(ft0) > 1e-12 else 0.0
+    q = np.exp(p / fs)
+    coeffs = list(r / p)
+    const = complex(direct + r0)
+    B, A = _parallel_ba(const, list(q), coeffs, np.array([1.0, -1.0]))
+    zeros, gain = _zpk_from_ba(B, A, lead=const + np.sum(coeffs))
+    sos = _sos_from_ba(B, q)
+    return zeros, q, gain, sos
+
+
+def _zpk_mag2(s: np.ndarray, z: np.ndarray, p: np.ndarray, k: float) -> np.ndarray:
+    """|H_a(s)|^2 of  k·prod(s - z_i)/prod(s - p_i)  over an array of s."""
+    s = np.asarray(s, dtype=complex)
+    num = np.full(s.shape, float(np.real(complex(k))) ** 2)
+    for zi in z:
+        num *= np.abs(s - zi) ** 2
+    den = np.ones(s.shape)
+    for pi in p:
+        den *= np.abs(s - pi) ** 2
+    return num / den
+
+
+def _zpk_val_z(zd_pt: complex, zd: np.ndarray, pd: np.ndarray) -> complex:
+    """Unit-gain digital zpk value at a point of the z-plane."""
+    num = 1.0 + 0j
+    for zi in zd:
+        num *= (zd_pt - zi)
+    den = 1.0 + 0j
+    for pi in pd:
+        den *= (zd_pt - pi)
+    return num / den
+
+
+def matched_z_zpk(z: np.ndarray, p: np.ndarray, k: float, fs: float):
+    """Matched-z (pole-zero) transform — zpk level.
+
+    Every analog pole *and zero* maps individually, z_d = e^{s_a T}
+    (manual: the simple translation of poles and zeros on the cascaded
+    transfer function).  No aliasing — each singularity lands on its own —
+    but also no frequency correspondence: the digital response is neither
+    the analog shape nor a warped copy of it.
+
+    Gain: "must be set to match the continuous gain" (manual).  The one
+    family-agnostic anchor is the analog filter's *maximum* gain: DC fails
+    for bandpass (H(0) = H(inf) = 0) and Nyquist fails for any prototype
+    whose peak is interior, so the maximum — which exists for every family
+    this core builds — is the anchor.  The digital filter's magnitude at
+    the anchor's frequency equals the analog maximum exactly; the anchor
+    frequency (Hz) is returned for disclosure in ``info``.
+
+    Returns (zeros, poles, gain, sos, anchor_hz).  The SOS factors are
+    exact here — every mapped singularity is known in closed form — see
+    ``_sos_from_zpk_exact``.
+    """
+    if fs <= 0:
+        raise ValueError("fs must be positive")
+    z = np.asarray(z, dtype=complex)
+    p = np.asarray(p, dtype=complex)
+    if len(p) == 0:
+        raise ValueError("matched-z needs at least one analog pole")
+    zd = np.exp(z / fs)
+    pd = np.exp(p / fs)
+
+    # analog |H_a(j w)|^2 on a dense log grid; the scale anchor is the
+    # pole magnitude, so no family-specific knowledge is needed
+    w_scale = float(np.max(np.abs(p)))
+    w = np.geomspace(w_scale * 1e-6, w_scale * 1e6, 20001)
+    mag2 = _zpk_mag2(1j * w, z, p, k)
+    gain_a = float(np.sqrt(mag2.max()))
+    if gain_a <= 0.0:
+        raise ValueError("matched-z: the analog filter has zero maximum "
+                         "gain — no gain anchor exists")
+    i_best = int(np.argmax(mag2))
+    # parabolic refinement of the peak in log-frequency (the grid is
+    # logarithmic, so the vertex formula applies to log-magnitude vs index)
+    shift = 0.0
+    if 0 < i_best < len(w) - 1:
+        y0 = np.log(mag2[i_best - 1])
+        y1 = np.log(mag2[i_best])
+        y2 = np.log(mag2[i_best + 1])
+        denom = y0 - 2.0 * y1 + y2
+        if abs(denom) > 1e-300:
+            shift = float(np.clip(0.5 * (y0 - y2) / denom, -1.0, 1.0))
+    step = np.log(w[1] / w[0]) if len(w) > 1 else 1.0
+    w_anchor = w[i_best] * np.exp(shift * step)
+    f_anchor = w_anchor / (2.0 * np.pi)
+
+    # scale so |H_d| at the anchor equals the analog maximum
+    za = np.exp(1j * w_anchor / fs)
+    h_unit = _zpk_val_z(za, zd, pd)
+    if abs(h_unit) <= 1e-14:
+        raise ValueError(
+            "matched-z: a mapped zero sits exactly at the gain anchor — "
+            "the anchor cannot carry gain")
+    gain = gain_a / abs(h_unit)
+    sos = _sos_from_zpk_exact(zd, pd, gain)
+    return zd, pd, float(gain), sos, float(f_anchor)
 
 
 # ---------------------------------------------------------------------------
@@ -185,9 +700,11 @@ class DigitalFilter:
                 head += f", cutoff {self.info.get('cutoff_hz'):g} Hz"
             return head
         approx = self.approx.value if self.approx else "iir"
+        method = self.info.get("method", "bilinear")
+        tag = "bilinear, prewarped" if method == "bilinear" else method
         head = (f"IIR {approx} {self.ftype.value if self.ftype else ''} "
                 f"N={self.order}, fs={self.fs:g} Hz "
-                f"(bilinear, prewarped)")
+                f"({tag})")
         if self.info.get("cutoff2_hz"):
             head += (f", edges {self.info['cutoff_hz']:g}.."
                      f"{self.info['cutoff2_hz']:g} Hz")
@@ -222,46 +739,92 @@ class DigitalFilter:
 # IIR design
 # ---------------------------------------------------------------------------
 
-def design_iir(spec: FilterSpec, fs: float) -> DigitalFilter:
-    """Digital IIR from an analog prototype via prewarped bilinear transform.
+def design_iir(spec: FilterSpec, fs: float,
+               method: str = "bilinear") -> DigitalFilter:
+    """Digital IIR from an analog prototype, by the chosen digitization.
 
-    ``spec.cutoff_hz``/``cutoff2_hz`` are *digital* frequencies in Hz; they are
-    prewarped so the realized digital filter hits them exactly.
+    ``spec.cutoff_hz``/``cutoff2_hz`` are *digital* frequencies in Hz.
+
+    With ``method="bilinear"`` (default) they are prewarped so the realized
+    digital filter hits them exactly.  With a sampled transform
+    (``impulse-invariant``, ``step-invariant``, ``matched-z``) there is no
+    exact frequency anchor — the analog prototype is designed *as
+    specified* and sampled, so every critical frequency must lie in
+    (0, fs/2) and the realized response deviates from the analog shape by
+    the method's inherent distortion (aliasing for impulse/step-invariant,
+    singularity-mapping warp for matched-z).  ``describe()`` and
+    ``info["method"]`` disclose which transform produced the filter.
     """
-    # Prewarp the digital edges to analog rad/s, then back to "analog Hz"
-    # so the core's spec-driven denormalization does the scaling.
-    wa = prewarp(spec.cutoff_hz, fs)
-    analog_cutoff_hz = wa / (2.0 * np.pi)
-    cutoff2 = None
-    if spec.is_band:
-        wb = prewarp(spec.cutoff2_hz, fs)
-        cutoff2 = wb / (2.0 * np.pi)
-    # The stopband edge is also a digital frequency: prewarp it too, so an
-    # auto-order search runs entirely in the prewarped analog domain and the
-    # bilinear transform maps the realized edge back exactly.
-    fstop_a = None
-    if spec.fstop_hz is not None:
-        fstop_a = prewarp(spec.fstop_hz, fs) / (2.0 * np.pi)
+    if method not in DIGITAL_METHODS:
+        raise ValueError(
+            f"method must be one of {DIGITAL_METHODS}, got {method!r}")
 
-    analog_spec = FilterSpec(
-        approx=spec.approx, ftype=spec.ftype, order=spec.order,
-        cutoff_hz=analog_cutoff_hz, cutoff2_hz=cutoff2,
-        rp_db=spec.rp_db, rs_db=spec.rs_db, fstop_hz=fstop_a,
-        asymmetric=spec.asymmetric, order_hi=spec.order_hi,
-    )
-    proto = design_prototype(analog_spec)
+    info = {"cutoff_hz": spec.cutoff_hz,
+            "cutoff2_hz": spec.cutoff2_hz,
+            "rp_db": spec.rp_db, "rs_db": spec.rs_db,
+            "asymmetric": spec.asymmetric, "order_hi": spec.order_hi,
+            "method": method, "gain_anchor_hz": None}
 
-    zd, pd, kd = bilinear_zpk(proto.zeros, proto.poles, proto.gain, fs)
-    sos = _sig.zpk2sos(zd, pd, kd)
+    if method == "bilinear":
+        # Prewarp the digital edges to analog rad/s, then back to "analog
+        # Hz" so the core's spec-driven denormalization does the scaling.
+        wa = prewarp(spec.cutoff_hz, fs)
+        analog_cutoff_hz = wa / (2.0 * np.pi)
+        cutoff2 = None
+        if spec.is_band:
+            wb = prewarp(spec.cutoff2_hz, fs)
+            cutoff2 = wb / (2.0 * np.pi)
+        # The stopband edge is also a digital frequency: prewarp it too, so
+        # an auto-order search runs entirely in the prewarped analog domain
+        # and the bilinear transform maps the realized edge back exactly.
+        fstop_a = None
+        if spec.fstop_hz is not None:
+            fstop_a = prewarp(spec.fstop_hz, fs) / (2.0 * np.pi)
+
+        analog_spec = FilterSpec(
+            approx=spec.approx, ftype=spec.ftype, order=spec.order,
+            cutoff_hz=analog_cutoff_hz, cutoff2_hz=cutoff2,
+            rp_db=spec.rp_db, rs_db=spec.rs_db, fstop_hz=fstop_a,
+            asymmetric=spec.asymmetric, order_hi=spec.order_hi,
+        )
+        proto = design_prototype(analog_spec)
+        zd, pd, kd = bilinear_zpk(proto.zeros, proto.poles, proto.gain, fs)
+        # Bilinear preserves the degree (len(zeros) == len(poles): every
+        # zero at infinity lands at z = -1), so scipy's zpk2sos is safe on
+        # this path.  The sampled transforms do NOT use it: they routinely
+        # produce H(inf) = 0 (degree-short numerator), and both of scipy's
+        # sectionizers pad that shortfall with zeros at the origin — whose
+        # (z - 0) = z factor vanishes in the u = z^-1 domain — silently
+        # returning H(z)·z instead of H(z).  Each sampled transform builds
+        # its own SOS from exact u-domain factors instead.
+        sos = _sig.zpk2sos(zd, pd, kd)
+    else:
+        # Sampled transforms: no prewarping — the analog prototype is the
+        # design; every critical frequency must sit below Nyquist or the
+        # sampled response aliases beyond recognition of the design.
+        for f in (spec.cutoff_hz, spec.cutoff2_hz, spec.fstop_hz):
+            if f is not None and not 0.0 < f < fs / 2.0:
+                raise ValueError(
+                    f"{method}: critical frequencies must lie in (0, fs/2) "
+                    f"= (0, {fs / 2.0:g}) Hz — at or above Nyquist the "
+                    f"sampled response aliases beyond recognition")
+        proto = design_prototype(spec)
+        if method == "impulse-invariant":
+            zd, pd, kd, sos = impulse_invariance_zpk(
+                proto.zeros, proto.poles, proto.gain, fs)
+        elif method == "step-invariant":
+            zd, pd, kd, sos = step_invariance_zpk(
+                proto.zeros, proto.poles, proto.gain, fs)
+        else:  # matched-z
+            zd, pd, kd, sos, anchor = matched_z_zpk(
+                proto.zeros, proto.poles, proto.gain, fs)
+            info["gain_anchor_hz"] = anchor
 
     return DigitalFilter(
         kind="iir", fs=fs, sos=np.atleast_2d(sos),
         zeros=zd, poles=pd, gain=kd,
         approx=spec.approx, ftype=spec.ftype, order=len(proto.poles),
-        info={"cutoff_hz": spec.cutoff_hz,
-              "cutoff2_hz": spec.cutoff2_hz,
-              "rp_db": spec.rp_db, "rs_db": spec.rs_db,
-              "asymmetric": spec.asymmetric, "order_hi": spec.order_hi},
+        info=info,
     )
 
 
