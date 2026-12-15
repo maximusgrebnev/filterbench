@@ -198,3 +198,52 @@ def test_lc_transforms_preserve_finite_q_and_parasitics_exact_identity():
     assert float(np.max(np.abs(s21_z - s21_0))) < 1e-13
     assert float(np.max(np.abs(s11_z - s11_0))) < 1e-13
 
+
+def test_norton_and_star_delta_preserve_uniform_constant_q():
+    """Norton transform and pi_to_t/t_to_pi preserve uniform constant-Q with exact S21/S11."""
+    import numpy as np
+    from filterbench.lc import ladder_s_params, with_component_q
+    from filterbench.lc_band import butterworth_bandpass
+    from filterbench.lc_transforms import norton_transform, pi_to_t, t_to_pi
+
+    bp = with_component_q(
+        butterworth_bandpass(3, 50.0, 9.5e6, 10.5e6),
+        q_coil=130.0,
+        q_cap=300.0,
+        freq_dependent=True,
+    )
+    f = np.geomspace(5e6, 20e6, 200)
+    s11_0, s21_0 = ladder_s_params(bp, f)
+
+    # Norton load-side on C_series[1] -> produces C_shunt-C_series-C_shunt (also verifies constant-Q)
+    n1 = norton_transform(bp, 1, 1.15, side="load").ladder
+    s11_1, s21_1 = ladder_s_params(n1, f)
+    assert float(np.max(np.abs(s21_1 - s21_0))) < 1e-13
+    assert float(np.max(np.abs(s11_1 - s11_0))) < 1e-13
+
+    # Norton source-side on L_series[4]
+    n2 = norton_transform(bp, 4, 1.12, side="source").ladder
+    s11_2, s21_2 = ladder_s_params(n2, f)
+    assert float(np.max(np.abs(s21_2 - s21_0))) < 1e-13
+    assert float(np.max(np.abs(s11_2 - s11_0))) < 1e-13
+
+    # Also test pi_to_t -> t_to_pi roundtrip on a constant-Q C-pi window
+    from filterbench.lc import LCElement, LCLadder
+    cpi = LCLadder(
+        [
+            LCElement("C_shunt", 20e-12, q_cap=300.0, q_freq_dependent=True),
+            LCElement("C_series", 10e-12, q_cap=300.0, q_freq_dependent=True),
+            LCElement("C_shunt", 25e-12, q_cap=300.0, q_freq_dependent=True),
+        ],
+        50.0, 50.0, 10e6, 3, "lowpass",
+    )
+    ct = pi_to_t(cpi, 0)
+    cback = t_to_pi(ct, 0)
+    s11_p, s21_p = ladder_s_params(cpi, f)
+    s11_t, s21_t = ladder_s_params(ct, f)
+    s11_b, s21_b = ladder_s_params(cback, f)
+    assert float(np.max(np.abs(s21_t - s21_p))) < 1e-13
+    assert float(np.max(np.abs(s11_t - s11_p))) < 1e-13
+    assert float(np.max(np.abs(s21_b - s21_p))) < 1e-13
+
+

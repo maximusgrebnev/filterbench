@@ -77,12 +77,13 @@ Transformations
     model, so a lossy window raises instead.
 
 ``split_element``
-    Replace one arm by *count* identical arms sharing its immittance (n
-    series arms of Z/n, or n parallel arms of Z·... per family): series L →
-    n×(L/n, R_s/n); series C → n×(n·C); shunt C → n×(C/n); shunt L →
-    n×(n·L, n·R_s).  Exact identity through the cascade — the S-parameters
-    come out identical to machine precision.  Resonant composite kinds raise
-    (a parallel tank does not split into series tanks of uniform values).
+    Replace one arm by *count* identical arms sharing its immittance (m
+    series arms of Z/m, or m parallel shunt arms of Y/m): series L →
+    m×(L/m, R_s/m); series C → m×(m·C); shunt C → m×(C/m); shunt L →
+    m×(m·L, m·R_s); series parallel-tank ``LpCp_series`` → m×(L/m || m·C);
+    shunt series-trap ``LsCs_shunt`` → m×(m·L + C/m).  Exact identity through
+    the cascade — S-parameters and tank notch frequencies come out identical
+    to machine precision (even with finite Q, DCR, SRF, and ESL).
 
 ``scale_impedance``
     Every impedance (L·k, C/k, R_s·k, R_S·k, R_L·k; composites scale their
@@ -263,6 +264,13 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
             "(a resistive arm would need a lossy shunt equivalent outside "
             "the ladder model) — refused, not approximated.")
 
+    is_c = el.kind == "C_series"
+    q_kw = (
+        dict(q_cap=el.q_cap, q_freq_dependent=el.q_freq_dependent)
+        if is_c
+        else dict(q_coil=el.q_coil, q_freq_dependent=el.q_freq_dependent)
+    )
+
     k = n * n
     left = els[:index]
     right = [_scaled_element(e, k) for e in els[index + 1:]]
@@ -286,7 +294,13 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
                 f"CA = {ca:.6g} into the neighbouring {shunt_kind} "
                 f"({left[left_match].value:.6g}) would give {total:.6g} ≤ 0 — the "
                 "transformation is not realizable at this ratio.")
-        left[left_match] = LCElement(shunt_kind, total, left[left_match].r_series)
+        nb = left[left_match]
+        left[left_match] = LCElement(
+            shunt_kind, total, nb.r_series,
+            r_esr=nb.r_esr, q_coil=nb.q_coil, q_cap=nb.q_cap,
+            q_freq_dependent=nb.q_freq_dependent,
+            dcr_ohm=nb.dcr_ohm, srf_hz=nb.srf_hz, esl_h=nb.esl_h,
+        )
         absorbed_ca = True
     else:
         if ca <= 0.0:
@@ -295,7 +309,7 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
                 f"negative (ratio {n:g}) and no same-family shunt neighbour "
                 f"exists to absorb it — not realizable; choose another "
                 "ratio, transform position, or neighbour element.")
-        left.append(LCElement(shunt_kind, ca))
+        left.append(LCElement(shunt_kind, ca, **q_kw))
 
     # Load-side branch: scan the entire contiguous shunt run at the right node.
     absorbed_cc = False
@@ -315,7 +329,13 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
                 f"({right[right_match].value:.6g}, scaled by n² = {k:g}) would give "
                 f"{total:.6g} ≤ 0 — the transformation is not realizable "
                 "at this ratio.")
-        right[right_match] = LCElement(shunt_kind, total, right[right_match].r_series)
+        nb = right[right_match]
+        right[right_match] = LCElement(
+            shunt_kind, total, nb.r_series,
+            r_esr=nb.r_esr, q_coil=nb.q_coil, q_cap=nb.q_cap,
+            q_freq_dependent=nb.q_freq_dependent,
+            dcr_ohm=nb.dcr_ohm, srf_hz=nb.srf_hz, esl_h=nb.esl_h,
+        )
         absorbed_cc = True
     else:
         if cc <= 0.0:
@@ -324,11 +344,12 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
                 f"negative (ratio {n:g}) and no same-family shunt neighbour "
                 f"exists to absorb it — not realizable; choose another "
                 "ratio, transform position, or neighbour element.")
-        right.insert(0, LCElement(shunt_kind, cc))
+        right.insert(0, LCElement(shunt_kind, cc, **q_kw))
 
-    new_els = left + [LCElement(el.kind, cb)] + right
+    new_els = left + [LCElement(el.kind, cb, **q_kw)] + right
     new_lad = LCLadder(new_els, lad.r_source, lad.r_load * k,
-                       lad.cutoff_hz, lad.order, lad.response, lad.band)
+                       lad.cutoff_hz, lad.order, lad.response, lad.band,
+                       balanced=lad.balanced)
     return new_lad, ca, cb, cc, absorbed_ca, absorbed_cc
 
 
@@ -367,13 +388,13 @@ def norton_transform(ladder: LCLadder, index: int, ratio: float, *,
     rev = LCLadder(list(reversed(ladder.elements)),
                    ladder.r_load, ladder.r_source,
                    ladder.cutoff_hz, ladder.order, ladder.response,
-                   ladder.band)
+                   ladder.band, balanced=ladder.balanced)
     rev_lad, ca, cb, cc, a_ca, a_cc = _norton_load_side(
         rev, len(ladder.elements) - 1 - index, n)
     new_lad = LCLadder(list(reversed(rev_lad.elements)),
                        rev_lad.r_load, rev_lad.r_source,
                        rev_lad.cutoff_hz, rev_lad.order, rev_lad.response,
-                       rev_lad.band)
+                       rev_lad.band, balanced=ladder.balanced)
     return NortonTransform(new_lad, ca, cb, cc, a_ca, a_cc)
 
 
@@ -439,14 +460,20 @@ def pi_to_t(ladder: LCLadder, index: int) -> LCLadder:
         l_val = ssum / c
         g_val = ssum / b
         r_val = ssum / a
+    win = ladder.elements[index:index + 3]
+    q_kw = (
+        dict(q_coil=win[0].q_coil, q_freq_dependent=win[0].q_freq_dependent)
+        if family == "L"
+        else dict(q_cap=win[0].q_cap, q_freq_dependent=win[0].q_freq_dependent)
+    )
     new_els = (ladder.elements[:index]
-               + [LCElement(f"{family}_series", l_val),
-                  LCElement(f"{family}_shunt", g_val),
-                  LCElement(f"{family}_series", r_val)]
+               + [LCElement(f"{family}_series", l_val, **q_kw),
+                  LCElement(f"{family}_shunt", g_val, **q_kw),
+                  LCElement(f"{family}_series", r_val, **q_kw)]
                + ladder.elements[index + 3:])
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band)
+                    ladder.band, balanced=ladder.balanced)
 
 
 def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
@@ -466,14 +493,20 @@ def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
         a_val = l_val * g_val / tot
         b_val = l_val * r_val / tot
         c_val = r_val * g_val / tot
+    win = ladder.elements[index:index + 3]
+    q_kw = (
+        dict(q_coil=win[0].q_coil, q_freq_dependent=win[0].q_freq_dependent)
+        if family == "L"
+        else dict(q_cap=win[0].q_cap, q_freq_dependent=win[0].q_freq_dependent)
+    )
     new_els = (ladder.elements[:index]
-               + [LCElement(f"{family}_shunt", a_val),
-                  LCElement(f"{family}_series", b_val),
-                  LCElement(f"{family}_shunt", c_val)]
+               + [LCElement(f"{family}_shunt", a_val, **q_kw),
+                  LCElement(f"{family}_series", b_val, **q_kw),
+                  LCElement(f"{family}_shunt", c_val, **q_kw)]
                + ladder.elements[index + 3:])
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band)
+                    ladder.band, balanced=ladder.balanced)
 
 
 # ---------------------------------------------------------------------------
@@ -482,10 +515,12 @@ def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
 
 def split_element(ladder: LCLadder, index: int, count: int) -> LCLadder:
     """Replace the arm at *index* by *count* identical arms sharing its
-    immittance (series: each carries Z/count; shunt: each Z·count in
-    parallel).  Exact identity — S-parameters come out identical to machine
-    precision.  Resonant composite kinds are refused (a tank does not split
-    into uniform series tanks).
+    immittance (series: each carries Z/count; shunt: each carries Y/count in
+    parallel).  Supports pure reactances (``L_series``, ``C_series``,
+    ``L_shunt``, ``C_shunt``) as well as resonant LC tanks (``LpCp_series`` →
+    *count* series sub-tanks ``(L/count || count·C)``; ``LsCs_shunt`` →
+    *count* parallel shunt traps ``(count·L + C/count)``).  Exact identity —
+    S-parameters and resonant frequencies match to machine precision.
     """
     index = _check_index(ladder, index, "split_element")
     if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
@@ -536,11 +571,40 @@ def split_element(ladder: LCLadder, index: int, count: int) -> LCLadder:
             )
             for _ in range(count)
         ]
+    elif el.kind == "LpCp_series":
+        if el.value2 <= 0.0:
+            raise ValueError(
+                f"split_element: element {index} ({el.kind}) has value2 = "
+                f"{el.value2:g} ≤ 0 — splitting requires positive tank C."
+            )
+        copies = [
+            LCElement(
+                "LpCp_series", el.value / m, el.r_series / m, el.value2 * m,
+                r_esr=el.r_esr / m, q_coil=el.q_coil, q_cap=el.q_cap,
+                q_freq_dependent=el.q_freq_dependent,
+                dcr_ohm=el.dcr_ohm / m, srf_hz=el.srf_hz, esl_h=el.esl_h / m,
+            )
+            for _ in range(count)
+        ]
+    elif el.kind == "LsCs_shunt":
+        if el.value2 <= 0.0:
+            raise ValueError(
+                f"split_element: element {index} ({el.kind}) has value2 = "
+                f"{el.value2:g} ≤ 0 — splitting requires positive trap C."
+            )
+        copies = [
+            LCElement(
+                "LsCs_shunt", el.value * m, el.r_series * m, el.value2 / m,
+                r_esr=el.r_esr * m, q_coil=el.q_coil, q_cap=el.q_cap,
+                q_freq_dependent=el.q_freq_dependent,
+                dcr_ohm=el.dcr_ohm * m, srf_hz=el.srf_hz, esl_h=el.esl_h * m,
+            )
+            for _ in range(count)
+        ]
     else:
         raise ValueError(
-            f"split_element: cannot split {el.kind!r} — a resonant composite "
-            "has no uniform splitting into identical series/parallel copies "
-            "within the chain model; refused, not approximated.")
+            f"split_element: cannot split unknown element kind {el.kind!r}."
+        )
 
     new_els = ladder.elements[:index] + copies + ladder.elements[index + 1:]
     return LCLadder(new_els, ladder.r_source, ladder.r_load,

@@ -541,6 +541,38 @@ def test_split_all_pure_kinds_and_losses():
     assert _s_diff(s21_s, s21_o) < 1e-13
 
 
+def test_split_resonant_tanks_exact_identity():
+    """Splitting LpCp_series (L/m || m*C) and LsCs_shunt (m*L + C/m) is an exact identity."""
+    lad = composite_band_ladder()
+    f = np.linspace(5e6, 2.0e7, 201)
+    s11_o, s21_o = ladder_s_params(lad, f)
+
+    # Split series parallel-tank LpCp_series[0] into 3 identical series sub-tanks
+    sp_ser = split_element(lad, 0, 3)
+    assert len(sp_ser.elements) == len(lad.elements) + 2
+    for e in sp_ser.elements[:3]:
+        assert e.kind == "LpCp_series"
+        assert e.value == pytest.approx(lad.elements[0].value / 3.0, rel=1e-15)
+        assert e.value2 == pytest.approx(lad.elements[0].value2 * 3.0, rel=1e-15)
+        assert e.r_series == pytest.approx(lad.elements[0].r_series / 3.0, rel=1e-15)
+        assert e.resonates_at_hz == pytest.approx(lad.elements[0].resonates_at_hz, rel=1e-14)
+    s11_s, s21_s = ladder_s_params(sp_ser, f)
+    assert _s_diff(s11_s, s11_o) < 1e-13
+    assert _s_diff(s21_s, s21_o) < 1e-13
+
+    # Split shunt series-trap LsCs_shunt[1] into 2 identical parallel shunt traps
+    sp_sh = split_element(lad, 1, 2)
+    assert len(sp_sh.elements) == len(lad.elements) + 1
+    for e in sp_sh.elements[1:3]:
+        assert e.kind == "LsCs_shunt"
+        assert e.value == pytest.approx(lad.elements[1].value * 2.0, rel=1e-15)
+        assert e.value2 == pytest.approx(lad.elements[1].value2 / 2.0, rel=1e-15)
+        assert e.resonates_at_hz == pytest.approx(lad.elements[1].resonates_at_hz, rel=1e-14)
+    s11_h, s21_h = ladder_s_params(sp_sh, f)
+    assert _s_diff(s11_h, s11_o) < 1e-13
+    assert _s_diff(s21_h, s21_o) < 1e-13
+
+
 def test_split_refusals():
     lad = g3otk_ladder()
     with pytest.raises(ValueError, match="integer"):
@@ -551,8 +583,10 @@ def test_split_refusals():
         split_element(lad, 1, 0)
     with pytest.raises(ValueError, match="out of range"):
         split_element(lad, 9, 3)
-    with pytest.raises(ValueError, match="cannot split"):
-        split_element(composite_band_ladder(), 0, 3)
+    with pytest.raises(ValueError, match=">= 1"):
+        split_element(lad, 1, -2)
+    with pytest.raises(ValueError, match="out of range"):
+        split_element(lad, -1, 2)
 
 
 # ---------------------------------------------------------------------------

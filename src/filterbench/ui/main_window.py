@@ -990,6 +990,17 @@ class FilterBenchWindow(QMainWindow):
         self._touchstone_overlay: dict[str, Any] | None = None
         self._compare_overlay: dict[str, Any] | None = None
         self._zero_order: tuple[int, ...] | None = None
+        self._lc_bom_meta: dict[str, Any] = {
+            "source_mode": "",
+            "series_l": None,
+            "series_c": None,
+            "badge": "",
+        }
+        self._lc_variants: dict[str, dict[str, Any]] = {}
+        self._lc_base_clean: dict[str, Any] | None = None
+        self._active_lc_variant: str = "base"
+        self._lc_variants_spec_key: tuple[Any, ...] | None = None
+        self._lc_has_manual_edit: bool = False
 
         self._layout_mode: str = "side_by_side"
         self._prev_split_layout: str = "side_by_side"
@@ -2103,6 +2114,49 @@ class FilterBenchWindow(QMainWindow):
         top_bar.addWidget(self.btn_max_circuit)
         tlay.addLayout(top_bar)
 
+        # Shared LC Realization Variant Switcher (visible on Schematic & BOM tabs)
+        self.bom_variant_bar = QWidget(self.circuit_panel)
+        self.bom_variant_bar.setObjectName("RowWrap")
+        bv_lay = QHBoxLayout(self.bom_variant_bar)
+        bv_lay.setContentsMargins(2, 0, 2, 0)
+        bv_lay.setSpacing(4)
+
+        seg_bom = QFrame(self.bom_variant_bar)
+        seg_bom.setObjectName("SegTrack")
+        sb_lay = QHBoxLayout(seg_bom)
+        sb_lay.setContentsMargins(2, 2, 2, 2)
+        sb_lay.setSpacing(1)
+
+        self.btn_var_base = QPushButton("ABCD Verified", seg_bom)
+        self.btn_var_fit = QPushButton("Discrete Fit", seg_bom)
+        self.btn_var_xform = QPushButton("LC Transformed", seg_bom)
+        self._bom_var_buttons: dict[str, QPushButton] = {
+            "base": self.btn_var_base,
+            "fit": self.btn_var_fit,
+            "transform": self.btn_var_xform,
+        }
+        for vkey, vbtn in self._bom_var_buttons.items():
+            vbtn.setObjectName("SegButton")
+            vbtn.setCheckable(True)
+            vbtn.setFixedHeight(22)
+            vbtn.setStyleSheet("padding: 1px 6px;")
+            vbtn.clicked.connect(lambda _ck=False, k=vkey: self.switch_lc_variant(k))
+            sb_lay.addWidget(vbtn)
+        bv_lay.addWidget(seg_bom, 0)
+        bv_lay.addStretch(1)
+
+        self.btn_reset_bom = QPushButton("Reset BOM", self.bom_variant_bar)
+        self.btn_reset_bom.setObjectName("ToolButton")
+        self.btn_reset_bom.setFixedHeight(24)
+        self.btn_reset_bom.setStyleSheet("padding: 2px 8px;")
+        self.btn_reset_bom.setToolTip(
+            "Clear stored Discrete Fit / LC Transformed schematic & BOM variants and revert to ABCD Verified"
+        )
+        self.btn_reset_bom.clicked.connect(lambda: self.reset_bom_variants(confirm=True))
+        bv_lay.addWidget(self.btn_reset_bom, 0)
+        self.bom_variant_bar.setVisible(False)
+        tlay.addWidget(self.bom_variant_bar)
+
         self.circuit_tabs = QTabWidget(self.circuit_panel)
         self.circuit_tabs.currentChanged.connect(self._update_circuit_tab_controls)
         self.schematic_view = SchematicWidget(self._pal, self.circuit_tabs)
@@ -2111,7 +2165,8 @@ class FilterBenchWindow(QMainWindow):
         self.circuit_tabs.addTab(self.schematic_view, "Schematic")
 
         # Tab 2: Editable Components (BOM) with Edit Selected toolbar
-        bom_tab = QWidget(self.circuit_tabs)
+        self.bom_tab = QWidget(self.circuit_tabs)
+        bom_tab = self.bom_tab
         bom_lay = QVBoxLayout(bom_tab)
         bom_lay.setContentsMargins(6, 6, 6, 6)
         bom_lay.setSpacing(6)
@@ -2123,6 +2178,13 @@ class FilterBenchWindow(QMainWindow):
         lbl_bhint.setWordWrap(True)
         bom_bar.addWidget(lbl_bhint, 1)
 
+        self.btn_copy_bom = QPushButton("Copy CSV", bom_tab)
+        self.btn_copy_bom.setObjectName("ToolButton")
+        self.btn_copy_bom.setFixedHeight(24)
+        self.btn_copy_bom.setToolTip("Copy Bill of Materials table as CSV to clipboard")
+        self.btn_copy_bom.clicked.connect(self._on_copy_bom_csv)
+        bom_bar.addWidget(self.btn_copy_bom)
+
         self.btn_edit_bom = QPushButton("Edit Selected…", bom_tab)
         self.btn_edit_bom.setObjectName("ToolButton")
         self.btn_edit_bom.setFixedHeight(24)
@@ -2130,11 +2192,16 @@ class FilterBenchWindow(QMainWindow):
         bom_bar.addWidget(self.btn_edit_bom)
         bom_lay.addLayout(bom_bar)
 
-        self.bom_table = QTableWidget(0, 5, bom_tab)
+        self.bom_table = QTableWidget(0, 8, bom_tab)
         self.bom_table.setHorizontalHeaderLabels(
-            ["RefDes", "Element", "Value", "Q / Loss", "Resonance"]
+            ["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Δ / Status"]
         )
-        self.bom_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        hdr_bom = self.bom_table.horizontalHeader()
+        hdr_bom.setSectionResizeMode(QHeaderView.Interactive)
+        hdr_bom.setStretchLastSection(True)
+        hdr_bom.setMinimumSectionSize(44)
+        self.bom_table.setWordWrap(False)
+        self.bom_table.setHorizontalScrollMode(QTableWidget.ScrollPerPixel)
         self.bom_table.verticalHeader().setVisible(False)
         self.bom_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.bom_table.setSelectionMode(QTableWidget.SingleSelection)
@@ -2650,9 +2717,13 @@ class FilterBenchWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _capture_snapshot(self, label: str = "Edit") -> dict[str, Any]:
-        is_manual_lc = (
+        src_mode = str(self._lc_bom_meta.get("source_mode") or "")
+        is_custom_lc = (
             self._last_lc_real is not None
-            and self.lbl_verify.text().startswith("✎")
+            and (
+                self.lbl_verify.text().startswith("✎")
+                or src_mode in ("manual", "fit", "transform")
+            )
         )
         is_manual_st = (
             self._last_st is not None
@@ -2663,9 +2734,12 @@ class FilterBenchWindow(QMainWindow):
             "params": dict(self.export_project().params),
             "manual_lc": (
                 _dc_replace(self._last_lc_real, elements=list(self._last_lc_real.elements))
-                if is_manual_lc
+                if is_custom_lc
                 else None
             ),
+            "lc_bom_meta": dict(self._lc_bom_meta) if is_custom_lc else None,
+            "verify_label": self.lbl_verify.text() if is_custom_lc else "",
+            "active_lc_variant": self._active_lc_variant,
             "manual_st": (
                 _dc_replace(self._last_st, elements=list(self._last_st.elements))
                 if is_manual_st
@@ -2681,6 +2755,7 @@ class FilterBenchWindow(QMainWindow):
         same = (
             new_snap["params"] == cur["params"]
             and new_snap["manual_lc"] == cur["manual_lc"]
+            and new_snap.get("lc_bom_meta") == cur.get("lc_bom_meta")
             and new_snap["manual_st"] == cur["manual_st"]
         )
         if same:
@@ -2729,12 +2804,29 @@ class FilterBenchWindow(QMainWindow):
             self._loading_state = False
 
         try:
+            self._active_lc_variant = "base"
             self.on_design()
             if snap.get("manual_lc") is not None and self._last_lc_real is not None:
                 self._last_lc_real = _dc_replace(
                     snap["manual_lc"], elements=list(snap["manual_lc"].elements)
                 )
-                badge = "✎ Manual Tune"
+                meta = dict(snap.get("lc_bom_meta") or {
+                    "source_mode": "manual", "series_l": None, "series_c": None, "badge": "✎ Manual Tune",
+                })
+                self._lc_bom_meta = meta
+                badge = str(meta.get("badge") or "✎ Manual Tune")
+                v_lbl = str(snap.get("verify_label") or badge)
+                v_key = str(snap.get("active_lc_variant") or ("fit" if meta.get("source_mode") == "fit" else ("transform" if meta.get("source_mode") == "transform" else "base")))
+                if v_key in ("fit", "transform"):
+                    self._store_lc_variant(
+                        v_key,
+                        self._last_lc_real,
+                        meta=meta,
+                        verify_label=v_lbl,
+                        tooltip=badge,
+                        activate=False,
+                    )
+                    self._active_lc_variant = v_key
                 spec = self._last_spec
                 doc = schematic_from_lc_ladder(
                     self._last_lc_real,
@@ -2743,11 +2835,17 @@ class FilterBenchWindow(QMainWindow):
                     rs_db=spec.rs_db if spec else None,
                     badge=badge,
                     sig=self._settings.display_digits,
+                    ideal_ladder=self._last_lc_ideal,
+                    source_mode=str(meta.get("source_mode") or "manual"),
+                    series_l=meta.get("series_l"),
+                    series_c=meta.get("series_c"),
                 )
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
-                self.lbl_verify.setText(badge)
+                self.lbl_verify.setText(v_lbl)
+                self.lbl_verify.setToolTip(badge)
+                self._sync_bom_variant_ui()
                 self._update_activity_pill()
                 self._update_info_label_analog()
                 self._redraw_plots()
@@ -3581,19 +3679,40 @@ class FilterBenchWindow(QMainWindow):
                         return b
         return None
 
+    def _on_copy_bom_csv(self) -> None:
+        if self._last_doc is None or not self._last_doc.bom:
+            return
+        import csv as _csv
+        import io as _io
+
+        buf = _io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow(["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Delta / Status"])
+        for r in self._last_doc.bom:
+            w.writerow([r.refdes, r.kind, r.value, r.loss_q, r.resonance, r.qty, r.ideal_value, r.delta_status])
+        QApplication.clipboard().setText(buf.getvalue())
+        self.show_toast("Copied BOM CSV to clipboard")
+
     def _ideal_value_for_bom(self, row: BOMRow) -> float | None:
         lad = self._last_lc_ideal
         if lad is None:
             return None
+        is_bal = bool(getattr(lad, "balanced", False))
         if row.sub_part == "r_source":
-            return float(lad.r_source)
+            return (0.5 * float(lad.r_source)) if is_bal else float(lad.r_source)
         if row.sub_part == "r_load":
             return float(lad.r_load)
         if row.element_index is not None and 0 <= row.element_index < len(lad.elements):
             el = lad.elements[row.element_index]
             if row.sub_part == "tank_c":
-                return float(el.value2)
-            return float(el.value)
+                mul = 2.0 if (is_bal and el.kind == "LpCp_series") else 1.0
+                return float(el.value2) * mul
+            if row.sub_part == "tank_l":
+                mul = 0.5 if (is_bal and el.kind == "LpCp_series") else 1.0
+                return float(el.value) * mul
+            is_l = el.kind.startswith("L")
+            mul = (0.5 if is_l else 2.0) if (is_bal and el.kind.endswith("_series")) else 1.0
+            return float(el.value) * mul
         return None
 
     def edit_component_by_refdes(self, refdes: str) -> bool:
@@ -3762,6 +3881,22 @@ class FilterBenchWindow(QMainWindow):
 
             self._last_lc_real = _dc_replace(lad, elements=new_els, r_source=r_s, r_load=r_l)
             badge = "✎ Manual Tune"
+            self._lc_has_manual_edit = True
+            self._lc_bom_meta = {
+                "source_mode": "manual",
+                "series_l": None,
+                "series_c": None,
+                "badge": badge,
+            }
+            if self._active_lc_variant in self._lc_variants:
+                self._store_lc_variant(
+                    self._active_lc_variant,
+                    self._last_lc_real,
+                    meta=self._lc_bom_meta,
+                    verify_label=badge,
+                    tooltip=badge,
+                    activate=False,
+                )
             spec = self._last_spec
             doc = schematic_from_lc_ladder(
                 self._last_lc_real,
@@ -3770,12 +3905,15 @@ class FilterBenchWindow(QMainWindow):
                 rs_db=spec.rs_db if spec else None,
                 badge=badge,
                 sig=self._settings.display_digits,
+                ideal_ladder=self._last_lc_ideal,
+                source_mode="manual",
             )
             self._last_doc = doc
             self.schematic_view.set_document(doc)
             self._populate_bom(doc)
             self._set_pending_synthesis(False)
             self.lbl_verify.setText(badge)
+            self._sync_bom_variant_ui()
             self._update_activity_pill()
             self._update_info_label_analog()
             self._redraw_plots()
@@ -4052,11 +4190,40 @@ class FilterBenchWindow(QMainWindow):
         clean_ext = ext if (not ext or ext.startswith(".")) else f".{ext}"
         return f"{stem}{clean_ext}"
 
-    def _default_save_dir(self) -> Path:
-        """Default directory suggested by Open/Save/Export dialogs (project folder or Documents)."""
+    def _default_save_dir(self, *, for_export: bool = False) -> Path:
+        """Default directory suggested by Open/Save/Export dialogs.
+
+        For exports, prefers the last user-chosen export folder (persisted in
+        ``AppSettings.last_export_dir``) when it still exists, falling back to
+        the active project folder or the user's Documents folder.
+        """
+        if for_export:
+            raw = str(getattr(self._settings, "last_export_dir", "") or "").strip()
+            if raw:
+                cand = Path(raw).expanduser()
+                if cand.is_dir():
+                    return cand
         if self._project_path is not None and self._project_path.parent.is_dir():
             return self._project_path.parent
         return default_documents_dir()
+
+    def _remember_export_dir(self, file_path: str | Path) -> None:
+        """Persist the parent folder of an exported document for subsequent exports."""
+        try:
+            folder = Path(file_path).expanduser().resolve().parent
+        except OSError:
+            return
+        if not folder.is_dir():
+            return
+        folder_str = str(folder)
+        if self._settings.last_export_dir == folder_str:
+            return
+        self._settings = _dc_replace(self._settings, last_export_dir=folder_str).normalized()
+        if self._settings_path is not None:
+            try:
+                save_settings(self._settings, self._settings_path)
+            except OSError:
+                pass
 
     def _default_export_path(
         self,
@@ -4065,6 +4232,7 @@ class FilterBenchWindow(QMainWindow):
         suffix: str = "",
         filename: str | None = None,
         now: datetime.datetime | None = None,
+        for_export: bool = True,
     ) -> str:
         """Default full save path ``<default_save_dir>/<filename>`` for Save/Export dialogs."""
         fname = (
@@ -4072,7 +4240,7 @@ class FilterBenchWindow(QMainWindow):
             if filename is not None
             else self._default_export_filename(ext, suffix=suffix, now=now)
         )
-        return str(self._default_save_dir() / fname)
+        return str(self._default_save_dir(for_export=for_export) / fname)
 
     def _save_logs(self) -> None:
         chosen, _ = QFileDialog.getSaveFileName(
@@ -4085,6 +4253,7 @@ class FilterBenchWindow(QMainWindow):
             dest = Path(chosen)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(self.log_view.toPlainText(), encoding="utf-8")
+            self._remember_export_dir(dest)
             self.statusBar().showMessage(f"Saved App Logs -> {dest}")
             self.show_toast(f"Logs saved · {dest.name}")
         except OSError as exc:
@@ -4132,10 +4301,15 @@ class FilterBenchWindow(QMainWindow):
         return True
 
     def _update_circuit_tab_controls(self, _index: int = -1) -> None:
-        """Show schematic zoom/Fit/SVG buttons only when the Schematic tab is active."""
+        """Show schematic zoom/Fit/SVG buttons on Schematic tab and variant bar on Schematic/BOM."""
         if hasattr(self, "schematic_toolbar") and hasattr(self, "circuit_tabs"):
-            is_schematic = self.circuit_tabs.currentWidget() is self.schematic_view
+            cur_w = self.circuit_tabs.currentWidget()
+            is_schematic = cur_w is self.schematic_view
             self.schematic_toolbar.setVisible(is_schematic)
+            if hasattr(self, "bom_variant_bar"):
+                has_lc = self._last_lc_real is not None and ("base" in self._lc_variants)
+                is_sch_or_bom = is_schematic or (cur_w is getattr(self, "bom_tab", None))
+                self.bom_variant_bar.setVisible(has_lc and is_sch_or_bom)
 
     def _update_window_title(self) -> None:
         star = "*" if self._project_dirty else ""
@@ -4369,6 +4543,7 @@ class FilterBenchWindow(QMainWindow):
 
         self._project_dirty = False
         self._update_window_title()
+        self._clear_lc_variants()
         self.on_design()
 
     def new_project(self) -> None:
@@ -4457,7 +4632,9 @@ class FilterBenchWindow(QMainWindow):
             )
             default_name = str(self._project_path.parent / fname)
         else:
-            default_name = self._default_export_path(PROJECT_EXTENSION, suffix="project")
+            default_name = self._default_export_path(
+                PROJECT_EXTENSION, suffix="project", for_export=False
+            )
         chosen, _ = QFileDialog.getSaveFileName(
             self,
             "Save FilterBench Project As",
@@ -4526,6 +4703,7 @@ class FilterBenchWindow(QMainWindow):
         spec = self._last_spec
         badge = self._last_doc.badge if self._last_doc is not None else self.lbl_verify.text()
         if self._last_lc_real is not None:
+            meta = self._lc_bom_meta
             doc = schematic_from_lc_ladder(
                 self._last_lc_real,
                 approx_label=self._last_approx_label,
@@ -4533,12 +4711,23 @@ class FilterBenchWindow(QMainWindow):
                 rs_db=spec.rs_db if spec else None,
                 badge=badge,
                 sig=sig,
+                ideal_ladder=self._last_lc_ideal,
+                source_mode=str(meta.get("source_mode") or ""),
+                series_l=meta.get("series_l"),
+                series_c=meta.get("series_c"),
             )
         elif self._last_st is not None:
             doc = schematic_from_st_ladder(self._last_st, badge=badge, sig=sig)
         elif self._last_cascade is not None:
             title = self._last_doc.title if self._last_doc is not None else "Active Op-Amp Cascade"
-            doc = schematic_from_active_cascade(self._last_cascade, title=title, badge=badge, sig=sig)
+            doc = schematic_from_active_cascade(
+                self._last_cascade,
+                title=title,
+                badge=badge,
+                sig=sig,
+                series_r=self.cb_active_eseries_r.currentData(),
+                series_c=self.cb_active_eseries_c.currentData(),
+            )
         else:
             return
         self._last_doc = doc
@@ -4672,6 +4861,7 @@ class FilterBenchWindow(QMainWindow):
             self._loading_state = False
         self._mark_dirty()
         self._append_log("PRESET", f"Loaded preset: {ex['title']}")
+        self._clear_lc_variants()
         self.on_design()
         self._record_undo_step(f"Preset: {ex['title']}")
 
@@ -4866,12 +5056,27 @@ class FilterBenchWindow(QMainWindow):
             return
         self.bom_table.setRowCount(len(doc.bom))
         for r, row in enumerate(doc.bom):
-            for c, val in enumerate((row.refdes, row.kind, row.value, row.loss_q, row.resonance)):
+            cols = (
+                row.refdes,
+                row.kind,
+                row.value,
+                row.loss_q,
+                row.resonance,
+                str(row.qty),
+                row.ideal_value,
+                row.delta_status,
+            )
+            for c, val in enumerate(cols):
                 item = QTableWidgetItem(val)
-                item.setTextAlignment(Qt.AlignCenter if c in (0, 3, 4) else Qt.AlignLeft | Qt.AlignVCenter)
+                item.setTextAlignment(
+                    Qt.AlignCenter if c in (0, 3, 4, 5, 7) else Qt.AlignLeft | Qt.AlignVCenter
+                )
                 if row.editable:
                     item.setToolTip(f"Double-click to edit {row.refdes}")
                 self.bom_table.setItem(r, c, item)
+        self.bom_table.resizeColumnsToContents()
+        for c in range(self.bom_table.columnCount()):
+            self.bom_table.setColumnWidth(c, self.bom_table.columnWidth(c) + 12)
 
     def _update_info_label_analog(self) -> None:
         spec = self._last_spec
@@ -4957,6 +5162,7 @@ class FilterBenchWindow(QMainWindow):
         sig = self._settings.display_digits
 
         if mode == "active":
+            self._clear_lc_variants()
             from ..eseries import round_active_cascade
             try:
                 cap = self.sp_cap_nf.value() * 1e-9
@@ -4986,6 +5192,8 @@ class FilterBenchWindow(QMainWindow):
                     title=f"Active {topo_lbl} — {spec.describe()}",
                     badge=badge,
                     sig=sig,
+                    series_r=ser_r,
+                    series_c=ser_c,
                 )
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
@@ -4999,6 +5207,7 @@ class FilterBenchWindow(QMainWindow):
                 return f"Active cascade unavailable: {exc}"
 
         if isinstance(mode, str) and mode.startswith("st_"):
+            self._clear_lc_variants()
             side = mode.split("_", 1)[1]
             if spec.asymmetric:
                 self.schematic_view.set_document(
@@ -5215,20 +5424,22 @@ class FilterBenchWindow(QMainWindow):
                     f"passband Δ = {rep.passband_max_delta_db:.3f} dB"
                 )
 
-            q_l = self.sp_ql.value() if self.ck_ql.isChecked() else None
-            q_c = self.sp_qc.value() if self.ck_qc.isChecked() else None
+            lossless_base = real_lad
+            loss_cfg = self._current_parasitic_kwargs()
+            q_l = loss_cfg["q_coil"]
+            q_c = loss_cfg["q_cap"]
             if q_l is not None or q_c is not None:
-                model_lbl = "Constant-Q RF" if self.ck_q_const.isChecked() else "Fixed-f0 ESR"
+                model_lbl = "Constant-Q RF" if loss_cfg["q_const"] else "Fixed-f0 ESR"
                 real_lad = with_component_q(
                     real_lad, q_coil=q_l, q_cap=q_c,
-                    freq_dependent=self.ck_q_const.isChecked(),
+                    freq_dependent=loss_cfg["q_const"],
                 )
                 extra_notes.append(f"Loss model: {model_lbl} (Q_L={q_l or 'inf'}, Q_C={q_c or 'inf'})")
 
             if self.ck_parasitics.isChecked():
-                dcr_v = float(self.sp_dcr.value())
-                srf_v = float(self.sp_srf.value()) if self.ck_srf.isChecked() else None
-                esl_v = float(self.sp_esl.value()) if self.ck_esl.isChecked() else 0.0
+                dcr_v = float(loss_cfg["dcr_ohm"])
+                srf_v = loss_cfg["srf_hz"]
+                esl_v = float(loss_cfg["esl_h"])
                 if dcr_v > 0.0 or srf_v is not None or esl_v > 0.0:
                     real_lad = with_parasitics(real_lad, dcr_ohm=dcr_v, srf_hz=srf_v, esl_h=esl_v)
                     extra_notes.append(
@@ -5237,18 +5448,87 @@ class FilterBenchWindow(QMainWindow):
                         f"ESL={format_si(esl_v, 'H', 3)}"
                     )
 
-            self._last_lc_real = real_lad
+            src_mode = "snap" if (ser_l is not None or ser_c is not None) else ""
+            base_meta = {
+                "source_mode": src_mode,
+                "series_l": ser_l,
+                "series_c": ser_c,
+                "badge": ver_str,
+            }
+            spec_key = self._current_lc_spec_key(spec, mode, r0, is_balanced)
+            same_structural_spec = (
+                self._lc_variants_spec_key is not None
+                and self._lc_variants_spec_key == spec_key
+            )
+            self._lc_variants_spec_key = spec_key
+
+            base_entry = {
+                "ladder": real_lad,
+                "lossless_ladder": lossless_base,
+                "loss_cfg": dict(loss_cfg),
+                "meta": dict(base_meta),
+                "verify_label": "✓ ABCD Verified",
+                "tooltip": ver_str,
+            }
+            self._lc_variants["base"] = base_entry
+            self._lc_base_clean = dict(base_entry)
+
+            # Refresh loss/parasitics on stored custom variants ONLY if loss settings changed
+            for vkey in ("fit", "transform"):
+                if vkey in self._lc_variants:
+                    ventry = self._lc_variants[vkey]
+                    if ventry.get("loss_cfg") != loss_cfg:
+                        ventry["ladder"] = self._apply_lc_loss_cfg(ventry["lossless_ladder"], loss_cfg)
+                        ventry["loss_cfg"] = dict(loss_cfg)
+
+            # Preserve active Discrete Fit / LC Transformed BOM across Synthesize & Analyze!
+            keep_custom = (
+                same_structural_spec
+                and self._active_lc_variant in ("fit", "transform")
+                and self._active_lc_variant in self._lc_variants
+            )
+            if keep_custom:
+                active_entry = self._lc_variants[self._active_lc_variant]
+                active_lad = active_entry["ladder"]
+                active_meta = dict(active_entry["meta"])
+                active_vlabel = str(active_entry["verify_label"])
+                active_tip = str(active_entry["tooltip"])
+                v_disp = "Discrete Fit" if self._active_lc_variant == "fit" else "LC Transformed"
+                extra_notes.append(
+                    f"Preserved stored {v_disp} BOM (use BOM panel to switch to ABCD Verified or Reset BOM)"
+                )
+            else:
+                if (
+                    (not same_structural_spec)
+                    and ("fit" in self._lc_variants or "transform" in self._lc_variants)
+                ):
+                    extra_notes.append(
+                        "Synthesized new ABCD Verified baseline (previous Discrete Fit / LC Transformed BOMs remain stored until Reset BOM)"
+                    )
+                self._active_lc_variant = "base"
+                active_lad = real_lad
+                active_meta = dict(base_meta)
+                active_vlabel = "✓ ABCD Verified"
+                active_tip = ver_str
+
+            self._last_lc_real = active_lad
+            self._lc_bom_meta = active_meta
             doc = schematic_from_lc_ladder(
-                real_lad, approx_label=approx_label,
-                rp_db=spec.rp_db, rs_db=spec.rs_db, badge=ver_str,
+                active_lad, approx_label=approx_label,
+                rp_db=spec.rp_db, rs_db=spec.rs_db, badge=str(active_meta.get("badge") or ver_str),
                 sig=sig,
+                ideal_ladder=lad,
+                source_mode=str(active_meta.get("source_mode") or ""),
+                series_l=active_meta.get("series_l"),
+                series_c=active_meta.get("series_c"),
             )
             self._last_doc = doc
             self.schematic_view.set_document(doc)
             self._populate_bom(doc)
-            self.lbl_verify.setText("✓ ABCD Verified")
-            self.lbl_verify.setToolTip(ver_str)
-            report = [f"Verification: {ver_str}"] + extra_notes + [real_lad.describe(approx=approx_label)]
+            self.lbl_verify.setText(active_vlabel)
+            self.lbl_verify.setToolTip(active_tip)
+            self._sync_bom_variant_ui()
+            report = [f"Verification: {active_tip}"] + extra_notes + [active_lad.describe(approx=approx_label)]
             return "\n".join(report)
         except (StopbandLCError, ValueError, RuntimeError, NotImplementedError) as exc:
             if (
@@ -5320,6 +5600,7 @@ class FilterBenchWindow(QMainWindow):
                 self._last_dig = dig
                 self._last_resp = resp
                 self._last_lc_ideal = self._last_lc_real = self._last_st = self._last_cascade = None
+                self._clear_lc_variants()
                 self._last_doc = None
                 self.schematic_view.set_document(
                     None,
@@ -5366,6 +5647,7 @@ class FilterBenchWindow(QMainWindow):
                 self._last_dig = dig
                 self._last_resp = resp
                 self._last_lc_ideal = self._last_lc_real = self._last_st = self._last_cascade = None
+                self._clear_lc_variants()
                 self._last_doc = None
                 self.schematic_view.set_document(
                     None,
@@ -5918,6 +6200,250 @@ class FilterBenchWindow(QMainWindow):
             esl_h=float(self.sp_esl.value()) if (par_on and self.ck_esl.isChecked()) else 0.0,
         )
 
+    def _current_lc_spec_key(
+        self, spec: FilterSpec, mode: Any, r0: float, is_balanced: bool
+    ) -> tuple[Any, ...]:
+        return (
+            spec.approx.value,
+            spec.ftype.value,
+            int(spec.order or 0),
+            round(float(spec.cutoff_hz), 9),
+            round(float(spec.cutoff2_hz), 9) if spec.cutoff2_hz is not None else None,
+            round(float(spec.rp_db), 6),
+            round(float(spec.rs_db), 6),
+            round(float(r0), 6),
+            str(mode),
+            bool(is_balanced),
+            bool(self.ck_end_coupled.isChecked()),
+            bool(self.ck_coupled_auto_l.isChecked()),
+            round(float(self.sp_coupled_l.value()), 15) if not self.ck_coupled_auto_l.isChecked() else None,
+            bool(self.ck_swap_end_lc.isChecked()),
+            self._zero_order,
+        )
+
+    @staticmethod
+    def _strip_lc_loss(ladder):
+        from ..lc import LCElement
+        clean_els = [LCElement(e.kind, e.value, 0.0, e.value2) for e in ladder.elements]
+        return _dc_replace(ladder, elements=clean_els)
+
+    @staticmethod
+    def _apply_lc_loss_cfg(lossless_ladder, loss_cfg: dict[str, Any]):
+        from ..lc import with_component_q, with_parasitics
+        lad = lossless_ladder
+        ql = loss_cfg.get("q_coil")
+        qc = loss_cfg.get("q_cap")
+        if ql is not None or qc is not None:
+            lad = with_component_q(
+                lad, q_coil=ql, q_cap=qc, freq_dependent=bool(loss_cfg.get("q_const", True))
+            )
+        dcr_v = float(loss_cfg.get("dcr_ohm") or 0.0)
+        srf_v = loss_cfg.get("srf_hz")
+        esl_v = float(loss_cfg.get("esl_h") or 0.0)
+        if dcr_v > 0.0 or srf_v is not None or esl_v > 0.0:
+            lad = with_parasitics(lad, dcr_ohm=dcr_v, srf_hz=srf_v, esl_h=esl_v)
+        return lad
+
+    def _clear_lc_variants(self) -> None:
+        self._lc_variants.clear()
+        self._lc_base_clean = None
+        self._active_lc_variant = "base"
+        self._lc_variants_spec_key = None
+        self._lc_has_manual_edit = False
+        self._sync_bom_variant_ui()
+
+    def _sync_bom_variant_ui(self) -> None:
+        has_lc = self._last_lc_real is not None and ("base" in self._lc_variants)
+        cur_w = self.circuit_tabs.currentWidget() if hasattr(self, "circuit_tabs") else None
+        is_sch_or_bom = (cur_w is self.schematic_view) or (cur_w is getattr(self, "bom_tab", None))
+        self.bom_variant_bar.setVisible(has_lc and is_sch_or_bom)
+        if not has_lc:
+            return
+        has_fit = "fit" in self._lc_variants
+        has_xform = "transform" in self._lc_variants
+        self.btn_var_base.setEnabled(True)
+        self.btn_var_fit.setEnabled(has_fit)
+        self.btn_var_xform.setEnabled(has_xform)
+
+        self.btn_var_base.setToolTip(str(self._lc_variants["base"].get("tooltip") or "Synthesized ABCD Verified LC ladder"))
+        self.btn_var_fit.setToolTip(
+            str(self._lc_variants["fit"].get("tooltip") or "Stored Discrete Fit BOM")
+            if has_fit
+            else "Run 'Discrete Fit…' to create and store a Discrete Fit BOM variant"
+        )
+        self.btn_var_xform.setToolTip(
+            str(self._lc_variants["transform"].get("tooltip") or "Stored LC Transformed BOM")
+            if has_xform
+            else "Run 'LC Transforms…' (Split / Norton / π↔T / Scale) to store an LC Transformed BOM variant"
+        )
+
+        for vkey, vbtn in self._bom_var_buttons.items():
+            vbtn.blockSignals(True)
+            vbtn.setChecked(vkey == self._active_lc_variant and vbtn.isEnabled())
+            vbtn.blockSignals(False)
+
+        can_reset = has_fit or has_xform or self._lc_has_manual_edit
+        self.btn_reset_bom.setEnabled(can_reset)
+
+    def _store_lc_variant(
+        self,
+        key: str,
+        ladder,
+        *,
+        meta: dict[str, Any],
+        verify_label: str,
+        tooltip: str,
+        activate: bool = True,
+    ) -> None:
+        loss_cfg = self._current_parasitic_kwargs()
+        self._lc_variants[key] = {
+            "ladder": ladder,
+            "lossless_ladder": self._strip_lc_loss(ladder),
+            "loss_cfg": dict(loss_cfg),
+            "meta": dict(meta),
+            "verify_label": verify_label,
+            "tooltip": tooltip,
+        }
+        if activate:
+            self._active_lc_variant = key
+        self._sync_bom_variant_ui()
+
+    def switch_lc_variant(self, key: str, *, show_toast_msg: bool = True) -> bool:
+        """Switch active LC realization between ``base``, ``fit``, and ``transform``."""
+        if key not in self._lc_variants:
+            self._sync_bom_variant_ui()
+            return False
+        self._active_lc_variant = key
+        var = self._lc_variants[key]
+        self._last_lc_real = var["ladder"]
+        self._lc_bom_meta = dict(var["meta"])
+        spec = self._last_spec
+        badge = str(self._lc_bom_meta.get("badge") or var["tooltip"])
+        doc = schematic_from_lc_ladder(
+            self._last_lc_real,
+            approx_label=self._last_approx_label,
+            rp_db=spec.rp_db if spec else None,
+            rs_db=spec.rs_db if spec else None,
+            badge=badge,
+            sig=self._settings.display_digits,
+            ideal_ladder=self._last_lc_ideal,
+            source_mode=str(self._lc_bom_meta.get("source_mode") or ""),
+            series_l=self._lc_bom_meta.get("series_l"),
+            series_c=self._lc_bom_meta.get("series_c"),
+        )
+        self._last_doc = doc
+        self.schematic_view.set_document(doc)
+        self._populate_bom(doc)
+        self.lbl_verify.setText(str(var["verify_label"]))
+        self.lbl_verify.setToolTip(str(var["tooltip"]))
+        self._set_pending_synthesis(False)
+        self._sync_bom_variant_ui()
+        self._update_activity_pill()
+        self._update_info_label_analog()
+        self._redraw_plots()
+        if show_toast_msg:
+            names = {"base": "ABCD Verified", "fit": "Discrete Fit", "transform": "LC Transformed"}
+            self.show_toast(f"BOM switched to {names.get(key, key)}")
+        return True
+
+    def reset_bom_variants(self, *, confirm: bool = True) -> bool:
+        """Clear stored Discrete Fit / LC Transformed BOM variants after confirmation."""
+        stored: list[str] = []
+        if "fit" in self._lc_variants:
+            stored.append("Discrete Fit")
+        if "transform" in self._lc_variants:
+            stored.append("LC Transformed")
+        if self._lc_has_manual_edit:
+            stored.append("Manual Edits")
+        if not stored:
+            return False
+        if confirm:
+            ans = QMessageBox.question(
+                self,
+                "Reset BOM",
+                f"Reset stored BOM variants ({', '.join(stored)}) and revert to the synthesized ABCD Verified circuit?",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            if ans != QMessageBox.Yes:
+                return False
+
+        self._lc_variants.pop("fit", None)
+        self._lc_variants.pop("transform", None)
+        self._lc_has_manual_edit = False
+        if self._lc_base_clean is not None:
+            self._lc_variants["base"] = dict(self._lc_base_clean)
+        self._active_lc_variant = "base"
+        if "base" in self._lc_variants:
+            self.switch_lc_variant("base", show_toast_msg=False)
+        else:
+            self.on_design()
+        self._mark_dirty()
+        self._record_undo_step("Reset BOM")
+        self._append_log("BOM", f"Reset BOM ({', '.join(stored)}) → ABCD Verified")
+        self.show_toast("BOM reset to ABCD Verified")
+        return True
+
+    def apply_discrete_fit_ladder(
+        self,
+        ladder,
+        *,
+        series_l: str,
+        series_c: str | None = None,
+        report_desc: str = "",
+        badge: str | None = None,
+    ) -> None:
+        """Store and activate a Discrete Fit LC ladder as the ``fit`` BOM variant."""
+        badge_s = badge or f"✓ Discrete Fit (L={series_l}, C={series_c or 'Opt'})"
+        meta = {
+            "source_mode": "fit",
+            "series_l": series_l,
+            "series_c": series_c,
+            "badge": badge_s,
+        }
+        self._store_lc_variant(
+            "fit",
+            ladder,
+            meta=meta,
+            verify_label="✓ Discrete Fit",
+            tooltip=badge_s,
+            activate=True,
+        )
+        self.switch_lc_variant("fit", show_toast_msg=False)
+        self._mark_dirty()
+        self._record_undo_step("Discrete Fit")
+        if report_desc:
+            self._append_log("FIT", badge_s, details=report_desc)
+        self.show_toast(f"Applied {badge_s}")
+
+    def apply_lc_transform_ladder(
+        self,
+        ladder,
+        *,
+        badge: str = "✓ LC Transformed",
+        tooltip: str = "Exact S-parameter circuit transform applied",
+    ) -> None:
+        """Store and activate a transformed LC ladder as the ``transform`` BOM variant."""
+        meta = {
+            "source_mode": "transform",
+            "series_l": None,
+            "series_c": None,
+            "badge": badge,
+        }
+        self._store_lc_variant(
+            "transform",
+            ladder,
+            meta=meta,
+            verify_label=badge,
+            tooltip=tooltip,
+            activate=True,
+        )
+        self.switch_lc_variant("transform", show_toast_msg=False)
+        self._mark_dirty()
+        self._record_undo_step("LC Transform")
+        self._append_log("TRANSFORM", badge, details=ladder.describe())
+        self.show_toast("Applied LC circuit transform")
+
     def _on_open_discrete_fit(self) -> None:
         if self._last_lc_ideal is None:
             QMessageBox.information(
@@ -5932,40 +6458,19 @@ class FilterBenchWindow(QMainWindow):
             ideal_ladder=self._last_lc_ideal,
             default_series_l=str(ser_l),
             default_series_c=ser_c,
+            sig=self._settings.display_digits,
             **self._current_parasitic_kwargs(),
             palette=self._pal,
             parent=self,
         )
         if dlg.exec() == QDialog.Accepted and dlg.applied_ladder is not None:
-            self._last_lc_real = dlg.applied_ladder
-            spec = self._last_spec
             rep = dlg.last_report
-            badge = (
-                f"✓ Discrete Fit (L={rep.series_l}, C={rep.series_c or 'Opt'})"
-                if rep is not None
-                else "✓ Discrete Fit"
+            self.apply_discrete_fit_ladder(
+                dlg.applied_ladder,
+                series_l=rep.series_l if rep is not None else str(ser_l),
+                series_c=rep.series_c if rep is not None else ser_c,
+                report_desc=rep.describe() if rep is not None else "",
             )
-            doc = schematic_from_lc_ladder(
-                self._last_lc_real,
-                approx_label=self._last_approx_label,
-                rp_db=spec.rp_db if spec else None,
-                rs_db=spec.rs_db if spec else None,
-                badge=badge,
-                sig=self._settings.display_digits,
-            )
-            self._last_doc = doc
-            self.schematic_view.set_document(doc)
-            self._populate_bom(doc)
-            self.lbl_verify.setText("✓ Discrete Fit")
-            self.lbl_verify.setToolTip(badge)
-            self._set_pending_synthesis(False)
-            self._update_info_label_analog()
-            self._redraw_plots()
-            self._mark_dirty()
-            self._record_undo_step("Discrete Fit")
-            if rep is not None:
-                self._append_log("FIT", badge, details=rep.describe())
-            self.show_toast(f"Applied {badge}")
 
     def _on_open_sequence_zeros(self) -> None:
         spec = self._last_spec
@@ -6021,29 +6526,7 @@ class FilterBenchWindow(QMainWindow):
             parent=self,
         )
         if dlg.exec() == QDialog.Accepted and dlg.applied_ladder is not None:
-            self._last_lc_real = dlg.applied_ladder
-            spec = self._last_spec
-            badge = "✓ LC Transformed"
-            doc = schematic_from_lc_ladder(
-                self._last_lc_real,
-                approx_label=self._last_approx_label,
-                rp_db=spec.rp_db if spec else None,
-                rs_db=spec.rs_db if spec else None,
-                badge=badge,
-                sig=self._settings.display_digits,
-            )
-            self._last_doc = doc
-            self.schematic_view.set_document(doc)
-            self._populate_bom(doc)
-            self.lbl_verify.setText(badge)
-            self.lbl_verify.setToolTip("Exact S-parameter circuit transform applied")
-            self._set_pending_synthesis(False)
-            self._update_info_label_analog()
-            self._redraw_plots()
-            self._mark_dirty()
-            self._record_undo_step("LC Transform")
-            self._append_log("TRANSFORM", badge, details=self._last_lc_real.describe())
-            self.show_toast("Applied LC circuit transform")
+            self.apply_lc_transform_ladder(dlg.applied_ladder)
 
     def pin_compare_overlay(self) -> bool:
         """Pin the currently synthesized filter's response as a live comparison overlay."""
@@ -6093,7 +6576,7 @@ class FilterBenchWindow(QMainWindow):
             chosen, _ = QFileDialog.getOpenFileName(
                 self,
                 "Import / Overlay Touchstone S-Parameters",
-                str(self._default_save_dir()),
+                str(self._default_save_dir(for_export=True)),
                 "Touchstone Files (*.s2p *.s1p);;All Files (*)",
             )
             if not chosen:
@@ -6230,6 +6713,7 @@ class FilterBenchWindow(QMainWindow):
             return
         try:
             m = self._export_spice(chosen)
+            self._remember_export_dir(m["path"])
             msg = (
                 f"Wrote {m['path']} — verified by simulation: "
                 f"max |H_sim/H_ref - 1| = {m['deviation']:.2e} over {m['n_grid']} pts"
@@ -6279,6 +6763,7 @@ class FilterBenchWindow(QMainWindow):
             return
         try:
             p = write_spice_netlist(lad, chosen)
+            self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote Passive LC SPICE netlist -> {p}")
             self._append_log("EXPORT", f"Wrote Passive LC SPICE netlist -> {p}")
             self.show_toast(f"LC SPICE exported · {p.name}")
@@ -6319,6 +6804,7 @@ class FilterBenchWindow(QMainWindow):
         f = f[ok]
         try:
             p = write_touchstone_s2p(lad, f, chosen)
+            self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote Touchstone .s2p -> {p} ({len(f)} pts)")
             self._append_log("EXPORT", f"Wrote Touchstone .s2p -> {p} ({len(f)} pts)")
             self.show_toast(f"Touchstone exported · {p.name}")
@@ -6363,6 +6849,7 @@ class FilterBenchWindow(QMainWindow):
                 self._last_resp.to_csv(dest)
             else:
                 raise ValueError("No synthesized frequency response available to export.")
+            self._remember_export_dir(dest)
             self.statusBar().showMessage(f"Wrote response CSV -> {dest}")
             self._append_log("EXPORT", f"Wrote response CSV -> {dest}")
             self.show_toast(f"CSV exported · {dest.name}")
@@ -6383,6 +6870,7 @@ class FilterBenchWindow(QMainWindow):
             return
         try:
             p = self.schematic_view.export_svg(chosen)
+            self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote schematic SVG -> {p}")
             self._append_log("EXPORT", f"Wrote schematic SVG -> {p}")
             self.show_toast(f"Schematic SVG exported · {p.name}")
@@ -6403,6 +6891,7 @@ class FilterBenchWindow(QMainWindow):
             return
         try:
             p = self.schematic_view.export_png(chosen)
+            self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote schematic PNG -> {p}")
             self._append_log("EXPORT", f"Wrote schematic PNG -> {p}")
             self.show_toast(f"Schematic PNG exported · {p.name}")
@@ -6444,7 +6933,12 @@ class FilterBenchWindow(QMainWindow):
         if domain == "analog":
             spec_rows.append(("Topology", self.cb_analog_mode.currentText()))
             if self.cb_analog_mode.currentData() == "active":
+                spec_rows.append(("Biquad Stage", self.cb_active_stage_topo.currentText()))
                 spec_rows.append(("Active Base C", format_si(self.sp_cap_nf.value() * 1e-9, "F", 4)))
+                spec_rows.append((
+                    "E-Series (R / C)",
+                    f"{self.cb_active_eseries_r.currentData() or 'Exact'} / {self.cb_active_eseries_c.currentData() or 'Exact'}",
+                ))
             else:
                 spec_rows.append(("Impedance R0", format_si(self.sp_r0.value(), "Ω", 4)))
                 ql_txt = f"{self.sp_ql.value():g}" if self.ck_ql.isChecked() else "Ideal (∞)"
@@ -6452,10 +6946,16 @@ class FilterBenchWindow(QMainWindow):
                 spec_rows.append(("Inductor Q_L", ql_txt))
                 spec_rows.append(("Capacitor Q_C", qc_txt))
                 spec_rows.append(("Loss Model", "Constant-Q RF" if self.ck_q_const.isChecked() else "Fixed-f0 ESR"))
-                spec_rows.append((
-                    "E-Series (L / C)",
-                    f"{self.cb_eseries_l.currentData() or 'Exact'} / {self.cb_eseries_c.currentData() or 'Exact'}",
-                ))
+                meta = self._lc_bom_meta
+                if meta.get("source_mode") == "fit":
+                    es_txt = f"Discrete Fit (L={meta.get('series_l') or 'Exact'} / C={meta.get('series_c') or 'Opt'})"
+                elif meta.get("source_mode") == "transform":
+                    es_txt = "LC Transformed"
+                elif meta.get("source_mode") == "manual":
+                    es_txt = "Manual Tune"
+                else:
+                    es_txt = f"{self.cb_eseries_l.currentData() or 'Exact'} / {self.cb_eseries_c.currentData() or 'Exact'}"
+                spec_rows.append(("E-Series (L / C)", es_txt))
         else:
             spec_rows.append(("Sample Rate f_s", format_si(self.sp_fs.value(), "Hz", 4)))
             if domain == "iir":
@@ -6532,6 +7032,7 @@ class FilterBenchWindow(QMainWindow):
             return
         try:
             p = self.export_pdf(chosen)
+            self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote printable PDF report -> {p}")
             self._append_log("EXPORT", f"Wrote printable PDF engineering report -> {p}")
             self.show_toast(f"PDF report exported · {p.name}")

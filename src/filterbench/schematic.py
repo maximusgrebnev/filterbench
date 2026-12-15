@@ -99,6 +99,9 @@ class BOMRow:
     unit: str = ""
     q_value: float | None = None
     editable: bool = False
+    qty: int = 1
+    ideal_value: str = "—"
+    delta_status: str = "Exact"
 
 
 @dataclass
@@ -174,18 +177,63 @@ def _build_lc_doc(
     balanced: bool = False,
     badge: str = "",
     sig: int = 4,
+    ideal_elements=None,
+    ideal_r_source: float | None = None,
+    ideal_r_load: float | None = None,
+    source_mode: str = "",
+    series_l: str | None = None,
+    series_c: str | None = None,
 ) -> SchematicDocument:
     """Shared layout engine for single-ended and balanced differential ladders."""
     sig = max(2, min(6, int(sig)))
     def _fsi(v: float, u: str) -> str:
         return format_si(v, u, sig)
+
+    els = list(elements)
+    id_els = None
+    if ideal_elements is not None:
+        cand_id = list(ideal_elements)
+        if len(cand_id) == len(els) and all(a.kind == b.kind for a, b in zip(cand_id, els)):
+            id_els = cand_id
+
+    def _ideal_and_status(
+        actual: float,
+        ideal_val: float | None,
+        unit: str,
+        *,
+        is_l: bool = False,
+        is_r: bool = False,
+    ) -> tuple[str, str]:
+        if ideal_val is None or (not math.isfinite(ideal_val)) or ideal_val <= 0.0:
+            if source_mode == "transform":
+                return "—", "Transformed"
+            return "—", "Exact"
+        id_s = _fsi(ideal_val, unit)
+        pct = 100.0 * (actual - ideal_val) / ideal_val
+        is_exact = abs(pct) < 5e-4
+        if source_mode == "fit" and not is_r:
+            if is_l:
+                tag = series_l or "Fit"
+                return id_s, f"{pct:+.2f}% ({tag})"
+            tag = f"Fit·{series_c}" if series_c else "Fit"
+            return id_s, f"{pct:+.2f}% ({tag})"
+        if source_mode == "snap" and not is_r:
+            ser = series_l if is_l else series_c
+            if ser:
+                return id_s, f"{pct:+.2f}% ({ser})"
+            return id_s, ("Exact" if is_exact else f"{pct:+.2f}%")
+        if source_mode == "manual":
+            return id_s, ("Exact" if is_exact else f"{pct:+.2f}% (Edited)")
+        if source_mode == "transform":
+            return id_s, ("Transformed" if is_exact else f"{pct:+.2f}% (Xform)")
+        return id_s, ("Exact" if is_exact else f"{pct:+.2f}%")
+
     wires: list[Wire] = []
     junctions: list[Junction] = []
     symbols: list[Symbol] = []
     annotations: list[Annotation] = []
     bom: list[BOMRow] = []
 
-    els = list(elements)
     has_series_tank = any(e.kind == "LpCp_series" for e in els)
 
     # Vertical reference coordinates
@@ -248,6 +296,12 @@ def _build_lc_doc(
             raw_value=rs_rail, unit="Ω", editable=True,
         ))
         wires.append(Wire(x_rs_mid + 22.0, y_top, x_rs_end, y_top))
+        rs_id = (
+            (0.5 * float(ideal_r_source) if balanced else float(ideal_r_source))
+            if (ideal_r_source is not None and math.isfinite(ideal_r_source) and ideal_r_source > 0.0)
+            else None
+        )
+        rs_id_s, rs_stat = _ideal_and_status(rs_rail, rs_id, "Ω", is_r=True)
         if balanced:
             wires.append(Wire(x_cur, y_bot, x_rs_mid - 22.0, y_bot))
             symbols.append(Symbol(
@@ -261,12 +315,14 @@ def _build_lc_doc(
                 "RSa / RSb", "Source R (bal ×2)", _fsi(rs_rail, "Ω"), "—", "—",
                 element_index=-1, sub_part="r_source",
                 raw_value=rs_rail, unit="Ω", editable=True,
+                qty=2, ideal_value=rs_id_s, delta_status=rs_stat,
             ))
         else:
             bom.append(BOMRow(
                 "RS", "Source R", _fsi(rs_rail, "Ω"), "—", "—",
                 element_index=-1, sub_part="r_source",
                 raw_value=rs_rail, unit="Ω", editable=True,
+                qty=1, ideal_value=rs_id_s, delta_status=rs_stat,
             ))
         x_cur = x_rs_end
     else:
@@ -353,6 +409,10 @@ def _build_lc_doc(
                     Annotation(x_mid, (y_mid if balanced else y_tank_bot + 42.0), f0_s, role="freq")
                 )
             x_cur = x_right + 14.0
+            id_l_val = (0.5 * float(id_els[orig_i].value) if balanced else float(id_els[orig_i].value)) if id_els is not None else None
+            id_c_val = (2.0 * float(id_els[orig_i].value2) if balanced else float(id_els[orig_i].value2)) if id_els is not None else None
+            l_id_s, l_stat = _ideal_and_status(l_rail, id_l_val, "H", is_l=True)
+            c_id_s, c_stat = _ideal_and_status(c_rail, id_c_val, "F", is_l=False)
             bom.append(BOMRow(
                 f"L{part_idx}a / L{part_idx}b" if balanced else l_ref,
                 "Tank L (bal ×2)" if balanced else "Tank L (series)",
@@ -360,6 +420,7 @@ def _build_lc_doc(
                 _q_text_ind(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=l_rail, unit="H", q_value=ql, editable=True,
+                qty=2 if balanced else 1, ideal_value=l_id_s, delta_status=l_stat,
             ))
             bom.append(BOMRow(
                 f"C{part_idx}a / C{part_idx}b" if balanced else c_ref,
@@ -368,6 +429,7 @@ def _build_lc_doc(
                 _q_text_cap(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=c_rail, unit="F", q_value=qc, editable=True,
+                qty=2 if balanced else 1, ideal_value=c_id_s, delta_status=c_stat,
             ))
 
         elif gkind == "LsCs_shunt":
@@ -408,12 +470,17 @@ def _build_lc_doc(
             if f0_s:
                 annotations.append(Annotation(x_sh, y_bot + (24.0 if balanced else 16.0), f0_s, role="freq"))
             x_cur = x_end_sh
+            id_l_val = float(id_els[orig_i].value) if id_els is not None else None
+            id_c_val = float(id_els[orig_i].value2) if id_els is not None else None
+            l_id_s, l_stat = _ideal_and_status(float(el.value), id_l_val, "H", is_l=True)
+            c_id_s, c_stat = _ideal_and_status(float(el.value2), id_c_val, "F", is_l=False)
             bom.append(BOMRow(
                 l_ref, "Shunt SLC L (diff)" if balanced else "Shunt SLC L",
                 _fsi(el.value, "H"),
                 _q_text_ind(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+                qty=1, ideal_value=l_id_s, delta_status=l_stat,
             ))
             bom.append(BOMRow(
                 c_ref, "Shunt SLC C (diff)" if balanced else "Shunt SLC C",
@@ -421,6 +488,7 @@ def _build_lc_doc(
                 _q_text_cap(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+                qty=1, ideal_value=c_id_s, delta_status=c_stat,
             ))
 
         elif gkind == "bp_series":
@@ -476,6 +544,11 @@ def _build_lc_doc(
             for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
                 is_l = el.kind == "L_series"
                 rail_val = (0.5 * float(el.value) if is_l else 2.0 * float(el.value)) if balanced else float(el.value)
+                id_val = (
+                    ((0.5 * float(id_els[orig_i].value) if is_l else 2.0 * float(id_els[orig_i].value)) if balanced else float(id_els[orig_i].value))
+                    if id_els is not None else None
+                )
+                id_s, stat_s = _ideal_and_status(rail_val, id_val, "H" if is_l else "F", is_l=is_l)
                 qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
                 sym_ch = "L" if is_l else "C"
                 bom.append(BOMRow(
@@ -487,6 +560,7 @@ def _build_lc_doc(
                     element_index=orig_i, sub_part="primary",
                     raw_value=rail_val, unit="H" if is_l else "F",
                     q_value=qv, editable=True,
+                    qty=2 if balanced else 1, ideal_value=id_s, delta_status=stat_s,
                 ))
 
         elif gkind == "bp_shunt":
@@ -524,6 +598,8 @@ def _build_lc_doc(
             x_cur = x_end
             for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
                 is_l = el.kind == "L_shunt"
+                id_val = float(id_els[orig_i].value) if id_els is not None else None
+                id_s, stat_s = _ideal_and_status(float(el.value), id_val, "H" if is_l else "F", is_l=is_l)
                 qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
                 bom.append(BOMRow(
                     f"{'L' if is_l else 'C'}{offset}",
@@ -534,6 +610,7 @@ def _build_lc_doc(
                     element_index=orig_i, sub_part="primary",
                     raw_value=float(el.value), unit="H" if is_l else "F",
                     q_value=qv, editable=True,
+                    qty=1, ideal_value=id_s, delta_status=stat_s,
                 ))
 
         elif gkind in ("L_series", "C_series"):
@@ -571,6 +648,11 @@ def _build_lc_doc(
                 ))
                 wires.append(Wire(x_mid + half, y_bot, x_end, y_bot))
             x_cur = x_end
+            id_val = (
+                ((0.5 * float(id_els[orig_i].value) if is_l else 2.0 * float(id_els[orig_i].value)) if balanced else float(id_els[orig_i].value))
+                if id_els is not None else None
+            )
+            id_s, stat_s = _ideal_and_status(rail_val, id_val, "H" if is_l else "F", is_l=is_l)
             bom.append(BOMRow(
                 f"{sym_ch}{part_idx}a / {sym_ch}{part_idx}b" if balanced else ref,
                 ("Series L (bal ×2)" if is_l else "Series C (bal ×2)") if balanced else ("Series Inductor" if is_l else "Series Capacitor"),
@@ -580,6 +662,7 @@ def _build_lc_doc(
                 element_index=orig_i, sub_part="primary",
                 raw_value=rail_val, unit="H" if is_l else "F",
                 q_value=qv, editable=True,
+                qty=2 if balanced else 1, ideal_value=id_s, delta_status=stat_s,
             ))
 
         elif gkind in ("C_shunt", "L_shunt"):
@@ -608,6 +691,8 @@ def _build_lc_doc(
             ))
             wires.append(Wire(x_sh, y_mid + half, x_sh, y_bot))
             x_cur = x_end
+            id_val = float(id_els[orig_i].value) if id_els is not None else None
+            id_s, stat_s = _ideal_and_status(float(el.value), id_val, "H" if is_l else "F", is_l=is_l)
             bom.append(BOMRow(
                 ref,
                 ("Shunt L (diff)" if is_l else "Shunt C (diff)") if balanced else ("Shunt Inductor" if is_l else "Shunt Capacitor"),
@@ -617,6 +702,7 @@ def _build_lc_doc(
                 element_index=orig_i, sub_part="primary",
                 raw_value=float(el.value), unit="H" if is_l else "F",
                 q_value=qv, editable=True,
+                qty=1, ideal_value=id_s, delta_status=stat_s,
             ))
 
     # Load termination (vertical R_L or open output port)
@@ -633,11 +719,18 @@ def _build_lc_doc(
             raw_value=float(r_load), unit="Ω", editable=True,
         ))
         wires.append(Wire(x_rl, y_mid + 22.0, x_rl, y_bot))
+        rl_id = (
+            float(ideal_r_load)
+            if (ideal_r_load is not None and math.isfinite(ideal_r_load) and ideal_r_load > 0.0)
+            else None
+        )
+        rl_id_s, rl_stat = _ideal_and_status(float(r_load), rl_id, "Ω", is_r=True)
         bom.append(BOMRow(
             "RL", "Load R (diff)" if balanced else "Load R",
             _fsi(r_load, "Ω"), "—", "—",
             element_index=-2, sub_part="r_load",
             raw_value=float(r_load), unit="Ω", editable=True,
+            qty=1, ideal_value=rl_id_s, delta_status=rl_stat,
         ))
         x_end_all = x_rl + 88.0
     else:
@@ -685,6 +778,10 @@ def schematic_from_lc_ladder(
     rs_db: float | None = None,
     badge: str = "",
     sig: int = 4,
+    ideal_ladder=None,
+    source_mode: str = "",
+    series_l: str | None = None,
+    series_c: str | None = None,
 ) -> SchematicDocument:
     """Build a :class:`SchematicDocument` from a doubly-terminated :class:`LCLadder`."""
     sig = max(2, min(6, int(sig)))
@@ -738,6 +835,12 @@ def schematic_from_lc_ladder(
         balanced=is_bal,
         badge=badge,
         sig=sig,
+        ideal_elements=ideal_ladder.elements if ideal_ladder is not None else None,
+        ideal_r_source=ideal_ladder.r_source if ideal_ladder is not None else None,
+        ideal_r_load=ideal_ladder.r_load if ideal_ladder is not None else None,
+        source_mode=source_mode,
+        series_l=series_l,
+        series_c=series_c,
     )
 
 
@@ -776,6 +879,8 @@ def schematic_from_active_cascade(
     *,
     badge: str = "",
     sig: int = 4,
+    series_r: str | None = None,
+    series_c: str | None = None,
 ) -> SchematicDocument:
     """Build a clean block/stage schematic for an :class:`ActiveCascade`."""
     from .active_cascade import BiquadStage, FirstOrderHP, GainStage, NotchSection
@@ -956,6 +1061,19 @@ def schematic_from_active_cascade(
     ]
     annotations.append(Annotation(20.0, 26.0, title, role="title", align="left"))
     annotations.append(Annotation(20.0, 46.0, subtitle[0], role="subtitle", align="left"))
+
+    if series_r or series_c:
+        act_status = f"R:{series_r or 'Exact'} C:{series_c or 'Exact'}"
+        bom = [
+            BOMRow(
+                r.refdes, r.kind, r.value, r.loss_q, r.resonance,
+                element_index=r.element_index, sub_part=r.sub_part,
+                raw_value=r.raw_value, unit=r.unit, q_value=r.q_value,
+                editable=r.editable, qty=r.qty,
+                ideal_value=r.ideal_value, delta_status=act_status,
+            )
+            for r in bom
+        ]
 
     return SchematicDocument(
         title=title,

@@ -744,6 +744,11 @@ def build_qss(pal: dict) -> str:
         border-color: {pal['accent_hover']};
         color: {accent_fg};
     }}
+    QPushButton#PrimaryButton:disabled {{
+        background-color: {"rgba(255, 255, 255, 0.04)" if is_dark else "rgba(0, 0, 0, 0.04)"};
+        border-color: {"rgba(255, 255, 255, 0.08)" if is_dark else "rgba(0, 0, 0, 0.09)"};
+        color: {pal['muted']};
+    }}
     QPushButton#RunButton {{
         background-color: {pal['accent']};
         color: {accent_fg};
@@ -800,6 +805,11 @@ def build_qss(pal: dict) -> str:
         background-color: {pal['accent']};
         color: {accent_fg};
         border-color: {pal['accent']};
+    }}
+    QPushButton#SegButton:disabled {{
+        background-color: transparent;
+        border-color: transparent;
+        color: {"rgba(242, 242, 247, 0.25)" if is_dark else "rgba(29, 29, 31, 0.28)"};
     }}
 
     /* Modern Flat Xcode Document Tabs */

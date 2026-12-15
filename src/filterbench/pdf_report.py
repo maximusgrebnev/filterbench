@@ -428,12 +428,12 @@ def _draw_schematic_vector(ax, doc: SchematicDocument) -> None:
                 fontsize=6.5, fontweight="bold", family="monospace", color=_PRINT["q_col"])
 
 
-_BOM_COL_WIDTHS = [0.10, 0.23, 0.33, 0.16, 0.18]
-_BOM_COL_CHARS = [10, 22, 31, 15, 17]
+_BOM_COL_WIDTHS = [0.09, 0.16, 0.18, 0.13, 0.11, 0.05, 0.12, 0.16]
+_BOM_COL_CHARS = [9, 16, 18, 13, 11, 4, 12, 16]
 
 
 def _wrap_bom_row(r: BOMRow) -> list[str]:
-    raw = [r.refdes, r.kind, r.value, r.loss_q, r.resonance]
+    raw = [r.refdes, r.kind, r.value, r.loss_q, r.resonance, str(r.qty), r.ideal_value, r.delta_status]
     return [_wrap_cell(val, w) for val, w in zip(raw, _BOM_COL_CHARS)]
 
 
@@ -447,7 +447,7 @@ def _draw_bom_table(
     ax.axis("off")
     ax.text(0.0, 1.015, heading, fontsize=9.5, fontweight="bold",
             color=_PRINT["accent"], transform=ax.transAxes, va="bottom")
-    headers = ["RefDes", "Element", "Value", "Q / Loss", "Resonance"]
+    headers = ["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Δ / Status"]
     tbl = ax.table(
         cellText=wrapped_rows,
         colLabels=headers,
@@ -456,7 +456,7 @@ def _draw_bom_table(
         cellLoc="left",
     )
     tbl.auto_set_font_size(False)
-    tbl.set_fontsize(7.4)
+    tbl.set_fontsize(6.9)
 
     hdr_h = _row_height_in(1, base_in=0.22) / max(0.25, ax_height_in)
     row_heights = [
@@ -464,7 +464,7 @@ def _draw_bom_table(
         for row in wrapped_rows
     ]
     for (r, c), cell in tbl.get_celld().items():
-        cell.PAD = 0.045
+        cell.PAD = 0.038
         cell.set_edgecolor(_PRINT["hairline"])
         cell.set_linewidth(0.55)
         if r == 0:
@@ -476,7 +476,7 @@ def _draw_bom_table(
             cell.set_height(row_heights[r - 1])
             cell.set_facecolor("#FFFFFF" if r % 2 else "#F8FAFC")
             cell.get_text().set_color(_PRINT["ink"])
-            if c in (0, 2, 3, 4):
+            if c in (0, 2, 3, 4, 5, 6, 7):
                 cell.get_text().set_family("monospace")
 
 

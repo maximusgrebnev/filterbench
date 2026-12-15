@@ -47,6 +47,7 @@ class AppSettings:
     auto_save_project: bool = False
     timestamp_filenames: bool = True
     spice_verify_points: int = 4001
+    last_export_dir: str = ""
 
     def normalized(self) -> AppSettings:
         """Return a sanitized copy with every field clamped to valid domains."""
@@ -77,6 +78,7 @@ class AppSettings:
                 digits = 4
         except (TypeError, ValueError):
             digits = 4
+        last_exp = str(self.last_export_dir or "").strip()
         return AppSettings(
             theme=theme,
             default_layout=layout,
@@ -93,6 +95,7 @@ class AppSettings:
             auto_save_project=bool(self.auto_save_project),
             timestamp_filenames=bool(self.timestamp_filenames),
             spice_verify_points=grid,
+            last_export_dir=last_exp,
         )
 
     def to_dict(self) -> dict[str, Any]:

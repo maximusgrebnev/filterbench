@@ -172,10 +172,25 @@ class SchematicWidget(QWidget):
             self._hovered_symbol = hit
             if hit is not None:
                 self.setCursor(Qt.PointingHandCursor)
-                val = f" ({hit.value_str})" if hit.value_str else ""
+                parts = [f"{hit.refdes}: {hit.value_str}" if hit.value_str else hit.refdes]
+                bom_match = None
+                if self._doc is not None and hit.element_index is not None:
+                    for b in self._doc.bom:
+                        if b.element_index == hit.element_index and b.sub_part == hit.sub_part:
+                            bom_match = b
+                            break
+                if bom_match is not None:
+                    if bom_match.qty > 1:
+                        parts.append(f"Qty {bom_match.qty}")
+                    if bom_match.ideal_value and bom_match.ideal_value != "—":
+                        parts.append(f"Ideal {bom_match.ideal_value}")
+                    if bom_match.delta_status and bom_match.delta_status != "Exact":
+                        parts.append(bom_match.delta_status)
+                    if bom_match.loss_q and bom_match.loss_q not in ("—", "Ideal"):
+                        parts.append(bom_match.loss_q)
                 QToolTip.showText(
                     event.globalPosition().toPoint(),
-                    f"Click to edit {hit.refdes}{val}",
+                    " · ".join(parts) + " (click to edit)",
                     self,
                 )
             else:

@@ -227,6 +227,7 @@ class SettingsDialog(QDialog):
 
     def load_from_settings(self, s: AppSettings) -> None:
         self._loading = True
+        self._last_export_dir = str(s.last_export_dir or "")
         try:
             for cb, val in (
                 (self.cb_theme, s.theme),
@@ -268,6 +269,7 @@ class SettingsDialog(QDialog):
             auto_save_project=bool(self.sw_auto_save.isChecked()),
             timestamp_filenames=bool(self.sw_timestamp.isChecked()),
             spice_verify_points=int(self.cb_spice_grid.currentData()),
+            last_export_dir=str(getattr(self, "_last_export_dir", "") or ""),
         ).normalized()
 
     def _emit_changed(self) -> None:

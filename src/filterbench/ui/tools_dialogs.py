@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -1153,6 +1154,7 @@ class DiscreteFitDialog(QDialog):
         ideal_ladder: LCLadder,
         default_series_l: str = "E12",
         default_series_c: str | None = None,
+        sig: int = 4,
         q_coil: float | None = None,
         q_cap: float | None = None,
         q_const: bool = True,
@@ -1164,6 +1166,7 @@ class DiscreteFitDialog(QDialog):
     ):
         super().__init__(parent)
         self._ideal = ideal_ladder
+        self._sig = max(2, min(6, int(sig)))
         self._rw_kw = dict(
             q_coil=q_coil,
             q_cap=q_cap,
@@ -1193,6 +1196,7 @@ class DiscreteFitDialog(QDialog):
 
         clay.addWidget(QLabel("Lock Inductors", ctrl))
         self.cb_ser_l = CleanComboBox(ctrl, min_popup_width=110)
+        self.cb_ser_l.setMinimumWidth(88)
         for ser in ("E6", "E12", "E24", "E48", "E96"):
             self.cb_ser_l.addItem(ser, ser)
         idx_l = self.cb_ser_l.findData(default_series_l if default_series_l else "E12")
@@ -1200,7 +1204,8 @@ class DiscreteFitDialog(QDialog):
         clay.addWidget(self.cb_ser_l)
 
         clay.addWidget(QLabel("Capacitors", ctrl))
-        self.cb_ser_c = CleanComboBox(ctrl, min_popup_width=150)
+        self.cb_ser_c = CleanComboBox(ctrl, min_popup_width=176)
+        self.cb_ser_c.setMinimumWidth(172)
         self.cb_ser_c.addItem("Continuous (Exact)", None)
         for ser in ("E6", "E12", "E24", "E48", "E96"):
             self.cb_ser_c.addItem(f"Discrete {ser}", ser)
@@ -1291,9 +1296,9 @@ class DiscreteFitDialog(QDialog):
             pct = 100.0 * (v_ft - v_id) / max(v_id, 1e-30)
             for c_i, txt in enumerate((
                 lbl,
-                format_si(v_id, unit, 4),
-                format_si(v_nv, unit, 4),
-                format_si(v_ft, unit, 4),
+                format_si(v_id, unit, self._sig),
+                format_si(v_nv, unit, self._sig),
+                format_si(v_ft, unit, self._sig),
                 f"{pct:+.2f}%",
             )):
                 self.tbl.setItem(r_i, c_i, QTableWidgetItem(txt))
@@ -1377,7 +1382,8 @@ class LCTransformsDialog(QDialog):
         self.applied_ladder = None
 
         self.setWindowTitle("FilterBench — LC Circuit Transforms (Norton / π↔T / Split / Scale)")
-        self.resize(840, 620)
+        self.resize(900, 640)
+        self.setMinimumSize(780, 540)
         self.setStyleSheet(build_qss(self._pal))
 
         lay = QVBoxLayout(self)
@@ -1396,56 +1402,78 @@ class LCTransformsDialog(QDialog):
 
         ctrl = QFrame(self)
         ctrl.setObjectName("OverlayBar")
-        cl = QHBoxLayout(ctrl)
-        cl.setContentsMargins(10, 8, 10, 8)
-        cl.setSpacing(8)
+        cv = QVBoxLayout(ctrl)
+        cv.setContentsMargins(12, 9, 12, 9)
+        cv.setSpacing(8)
 
-        cl.addWidget(QLabel("Transform:", ctrl))
-        self.cb_op = CleanComboBox(ctrl)
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.setSpacing(8)
+
+        lbl_op = QLabel("Transform:", ctrl)
+        lbl_op.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        row1.addWidget(lbl_op)
+        self.cb_op = CleanComboBox(ctrl, min_popup_width=220)
+        self.cb_op.setFixedWidth(210)
         self.cb_op.addItem("Norton Transform", "norton")
         self.cb_op.addItem("Split Element", "split")
         self.cb_op.addItem("Star-Delta: π → T", "pi_to_t")
         self.cb_op.addItem("Star-Delta: T → π", "t_to_pi")
         self.cb_op.addItem("Scale Impedance", "scale_z")
         self.cb_op.addItem("Scale Frequency", "scale_f")
-        cl.addWidget(self.cb_op)
+        row1.addWidget(self.cb_op)
 
         self.lbl_idx = QLabel("Element:", ctrl)
-        cl.addWidget(self.lbl_idx)
-        self.cb_idx = CleanComboBox(ctrl)
-        self.cb_idx.setMinimumWidth(145)
-        cl.addWidget(self.cb_idx)
+        self.lbl_idx.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        row1.addWidget(self.lbl_idx)
+        self.cb_idx = CleanComboBox(ctrl, min_popup_width=320)
+        self.cb_idx.setMinimumWidth(260)
+        self.cb_idx.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        row1.addWidget(self.cb_idx, 1)
+
+        self._row1_spacer = QWidget(ctrl)
+        self._row1_spacer.setObjectName("RowWrap")
+        self._row1_spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        row1.addWidget(self._row1_spacer, 1)
+        cv.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(8)
 
         self.lbl_param = QLabel("Turns n:", ctrl)
-        cl.addWidget(self.lbl_param)
+        self.lbl_param.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        row2.addWidget(self.lbl_param)
         self.sp_factor = QDoubleSpinBox(ctrl)
         self.sp_factor.setLocale(QLocale.c())
         self.sp_factor.setDecimals(4)
         self.sp_factor.setRange(0.01, 100.0)
         self.sp_factor.setSingleStep(0.1)
-        self.sp_factor.setValue(1.5)
-        self.sp_factor.setFixedWidth(86)
-        cl.addWidget(self.sp_factor)
+        self.sp_factor.setValue(1.15)
+        self.sp_factor.setFixedWidth(96)
+        row2.addWidget(self.sp_factor)
 
         self.sp_count = QSpinBox(ctrl)
         self.sp_count.setLocale(QLocale.c())
         self.sp_count.setRange(2, 8)
         self.sp_count.setValue(2)
-        self.sp_count.setFixedWidth(64)
-        cl.addWidget(self.sp_count)
+        self.sp_count.setFixedWidth(74)
+        row2.addWidget(self.sp_count)
 
-        self.cb_side = CleanComboBox(ctrl)
+        self.cb_side = CleanComboBox(ctrl, min_popup_width=150)
         self.cb_side.addItem("Load side", "load")
         self.cb_side.addItem("Source side", "source")
-        self.cb_side.setFixedWidth(104)
-        cl.addWidget(self.cb_side)
+        self.cb_side.setFixedWidth(142)
+        row2.addWidget(self.cb_side)
+
+        row2.addStretch(1)
 
         self.btn_step = QPushButton("Apply Step", ctrl)
         self.btn_step.setObjectName("PrimaryButton")
         self.btn_step.clicked.connect(self.apply_step)
-        cl.addWidget(self.btn_step)
+        row2.addWidget(self.btn_step)
 
-        cl.addStretch(1)
+        cv.addLayout(row2)
         lay.addWidget(ctrl)
 
         self.lbl_status = QLabel("Ready — choose a transform and click Apply Step.", self)
@@ -1495,31 +1523,146 @@ class LCTransformsDialog(QDialog):
         foot.addWidget(self.btn_apply)
         lay.addLayout(foot)
 
-        self.cb_op.currentIndexChanged.connect(self._sync_controls)
+        self.cb_op.currentIndexChanged.connect(lambda _i: self._sync_controls(preserve_status=False))
+        self.cb_side.currentIndexChanged.connect(lambda _i: self._sync_controls(preserve_status=False))
+        self.cb_idx.currentIndexChanged.connect(self._on_target_changed)
         disable_wheel_scroll(self)
         self._refresh_table()
-        self._sync_controls()
+        self._select_default_op()
+        self._sync_controls(preserve_status=False)
 
     def current_ladder(self):
         return self._history[-1][1]
 
-    def _sync_controls(self) -> None:
+    @staticmethod
+    def _norton_candidates(els, side: str) -> list[tuple[int, bool, bool]]:
+        """Return realizable Norton arms ``(index, can_gt1, can_lt1)`` for ``side``."""
+        out: list[tuple[int, bool, bool]] = []
+        for i, el in enumerate(els):
+            if el.kind not in ("L_series", "C_series") or el.r_series != 0.0:
+                continue
+            sh_kind = "L_shunt" if el.kind == "L_series" else "C_shunt"
+            has_left = False
+            for j in range(i - 1, -1, -1):
+                if not els[j].kind.endswith("_shunt"):
+                    break
+                if els[j].kind == sh_kind and els[j].r_series == 0.0:
+                    has_left = True
+                    break
+            has_right = False
+            for j in range(i + 1, len(els)):
+                if not els[j].kind.endswith("_shunt"):
+                    break
+                if els[j].kind == sh_kind and els[j].r_series == 0.0:
+                    has_right = True
+                    break
+            if has_left or has_right:
+                can_gt1 = has_right if side == "load" else has_left
+                can_lt1 = has_left if side == "load" else has_right
+                out.append((i, can_gt1, can_lt1))
+        return out
+
+    def _available_ops_summary(self) -> str:
+        els = self.current_ladder().elements
+        avail: list[str] = []
+        if self._norton_candidates(els, "load"):
+            avail.append("Norton")
+        if any(
+            el.kind in ("L_series", "L_shunt", "C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+            for el in els
+        ):
+            avail.append("Split Element")
+        if any(
+            (els[i].kind, els[i + 1].kind, els[i + 2].kind) in (
+                ("L_shunt", "L_series", "L_shunt"),
+                ("C_shunt", "C_series", "C_shunt"),
+            )
+            for i in range(max(0, len(els) - 2))
+        ):
+            avail.append("Star-Delta π→T")
+        if any(
+            (els[i].kind, els[i + 1].kind, els[i + 2].kind) in (
+                ("L_series", "L_shunt", "L_series"),
+                ("C_series", "C_shunt", "C_series"),
+            )
+            for i in range(max(0, len(els) - 2))
+        ):
+            avail.append("Star-Delta T→π")
+        avail.extend(["Scale Impedance", "Scale Frequency"])
+        return ", ".join(avail)
+
+    def _select_default_op(self) -> None:
+        els = self.current_ladder().elements
+        preferred = "scale_z"
+        if self._norton_candidates(els, "load"):
+            preferred = "norton"
+        elif any(
+            (els[i].kind, els[i + 1].kind, els[i + 2].kind) in (
+                ("L_shunt", "L_series", "L_shunt"),
+                ("C_shunt", "C_series", "C_shunt"),
+            )
+            for i in range(max(0, len(els) - 2))
+        ):
+            preferred = "pi_to_t"
+        elif any(
+            el.kind in ("L_series", "L_shunt", "C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+            for el in els
+        ):
+            preferred = "split"
+        idx = self.cb_op.findData(preferred)
+        if idx >= 0:
+            self.cb_op.blockSignals(True)
+            self.cb_op.setCurrentIndex(idx)
+            self.cb_op.blockSignals(False)
+
+    def _on_target_changed(self) -> None:
+        if str(self.cb_op.currentData() or "") != "norton":
+            return
+        meta = self._norton_meta.get(self.cb_idx.currentIndex())
+        if not meta:
+            return
+        can_gt1, can_lt1 = meta
+        cur = float(self.sp_factor.value())
+        if can_gt1 and not can_lt1 and cur <= 1.0:
+            self.sp_factor.setValue(1.15)
+        elif can_lt1 and not can_gt1 and cur >= 1.0:
+            self.sp_factor.setValue(0.85)
+
+    def _sync_controls(self, *, preserve_status: bool = True) -> None:
         op = str(self.cb_op.currentData() or "norton")
+        side = str(self.cb_side.currentData() or "load")
         lad = self.current_ladder()
         els = lad.elements
+        self._norton_meta: dict[int, tuple[bool, bool]] = {}
 
         self.cb_idx.blockSignals(True)
         self.cb_idx.clear()
         if op == "norton":
-            for i, el in enumerate(els):
-                if el.kind in ("L_series", "C_series"):
-                    u = "H" if el.kind.startswith("L") else "F"
-                    self.cb_idx.addItem(f"[{i}] {el.kind} ({format_si(el.value, u, self._sig)})", i)
+            for i, can_gt1, can_lt1 in self._norton_candidates(els, side):
+                el = els[i]
+                u = "H" if el.kind.startswith("L") else "F"
+                hint = "n ≠ 1" if (can_gt1 and can_lt1) else ("n > 1" if can_gt1 else "0 < n < 1")
+                row_i = self.cb_idx.count()
+                self.cb_idx.addItem(
+                    f"[{i}] {el.kind} ({format_si(el.value, u, self._sig)}) · {hint}",
+                    i,
+                )
+                self._norton_meta[row_i] = (can_gt1, can_lt1)
         elif op == "split":
             for i, el in enumerate(els):
                 if el.kind in ("L_series", "L_shunt", "C_series", "C_shunt"):
                     u = "H" if el.kind.startswith("L") else "F"
                     self.cb_idx.addItem(f"[{i}] {el.kind} ({format_si(el.value, u, self._sig)})", i)
+                elif el.kind == "LpCp_series":
+                    self.cb_idx.addItem(
+                        f"[{i}] {el.kind} ({format_si(el.value, 'H', self._sig)} ∥ {format_si(el.value2, 'F', self._sig)})",
+                        i,
+                    )
+                elif el.kind == "LsCs_shunt":
+                    self.cb_idx.addItem(
+                        f"[{i}] {el.kind} ({format_si(el.value, 'H', self._sig)} + {format_si(el.value2, 'F', self._sig)})",
+                        i,
+                    )
         elif op == "pi_to_t":
             for i in range(max(0, len(els) - 2)):
                 a, b, c = els[i], els[i + 1], els[i + 2]
@@ -1541,6 +1684,7 @@ class LCTransformsDialog(QDialog):
         needs_idx = op in ("norton", "split", "pi_to_t", "t_to_pi")
         self.lbl_idx.setVisible(needs_idx)
         self.cb_idx.setVisible(needs_idx)
+        self._row1_spacer.setVisible(not needs_idx)
         self.sp_factor.setVisible(op in ("norton", "scale_z", "scale_f"))
         self.sp_count.setVisible(op == "split")
         self.cb_side.setVisible(op == "norton")
@@ -1555,9 +1699,50 @@ class LCTransformsDialog(QDialog):
             self.lbl_param.setText("Factor k:")
 
         has_target = (not needs_idx) or (self.cb_idx.count() > 0)
+        self.cb_idx.setEnabled(has_target)
         self.btn_step.setEnabled(has_target)
         if not has_target:
-            self.cb_idx.addItem("(none available)", -1)
+            self.cb_idx.blockSignals(True)
+            self.cb_idx.addItem("(none available for this topology)", -1)
+            self.cb_idx.blockSignals(False)
+            avail = self._available_ops_summary()
+            if op == "norton":
+                self.lbl_status.setText(
+                    "ℹ Norton Transform needs a pure L_series or C_series next to a same-family shunt arm "
+                    f"(e.g. Bandpass / Coupled-Resonator). Available here: {avail}."
+                )
+            elif op == "pi_to_t":
+                self.lbl_status.setText(
+                    "ℹ Star-Delta (π → T) needs 3 consecutive same-family arms (shunt–series–shunt, "
+                    f"e.g. C_shunt–C_series–C_shunt). Available here: {avail}."
+                )
+            elif op == "t_to_pi":
+                self.lbl_status.setText(
+                    "ℹ Star-Delta (T → π) needs 3 consecutive same-family arms (series–shunt–series, "
+                    f"e.g. after π → T). Available here: {avail}."
+                )
+            else:
+                self.lbl_status.setText(f"ℹ No splittable pure L/C elements on this ladder. Available here: {avail}.")
+        else:
+            if op == "norton":
+                self._on_target_changed()
+            if not preserve_status:
+                if op == "norton":
+                    self.lbl_status.setText(
+                        "Ready — Norton scales R_L (or R_S) by n² while absorbing the negative shunt branch into a neighbor."
+                    )
+                elif op == "split":
+                    self.lbl_status.setText(
+                        "Ready — Split divides any L, C, or resonant LC tank into equal series/parallel parts (exact S21/S11 & f0)."
+                    )
+                elif op == "pi_to_t":
+                    self.lbl_status.setText("Ready — Star-Delta converts a 3-element same-family π window into an equivalent T.")
+                elif op == "t_to_pi":
+                    self.lbl_status.setText("Ready — Star-Delta converts a 3-element same-family T window into an equivalent π.")
+                elif op == "scale_z":
+                    self.lbl_status.setText("Ready — Scale Impedance multiplies R_S, R_L, and L by k (and divides C by k); S21/S11 unchanged.")
+                elif op == "scale_f":
+                    self.lbl_status.setText("Ready — Scale Frequency shifts cutoff & resonances by factor k (divides all L and C by k).")
 
     def _refresh_table(self) -> None:
         lad = self.current_ladder()

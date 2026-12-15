@@ -2093,6 +2093,290 @@ def test_track1_active_biquads_precision_lc_transforms_and_compare_overlay(win, 
     assert not win.act_clear_compare.isEnabled()
 
 
+def test_bom_qty_ideal_delta_and_discrete_fit_undo(win, tmp_path):
+    """BOM displays Qty/Ideal/Δ-Status across Discrete Fit, Balanced mode, Undo/Redo, CSV & PDF."""
+    from PySide6.QtWidgets import QApplication
+    from filterbench.lc_tuning import discrete_fit_optimize
+    from filterbench.schematic import schematic_from_lc_ladder
+
+    win._load_example("ellip7_58m")
+    assert win.bom_table.columnCount() == 8
+    headers = [win.bom_table.horizontalHeaderItem(c).text() for c in range(8)]
+    assert headers == ["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Δ / Status"]
+
+    # Ideal synthesis: Qty=1, Delta/Status=Exact
+    assert win.bom_table.item(2, 5).text() == "1"
+    assert win.bom_table.item(2, 7).text() == "Exact"
+    orig_l2_val = win.bom_table.item(2, 2).text()
+
+    # Apply Discrete Fit programmatically through the exact same workbench apply flow
+    rep = discrete_fit_optimize(
+        win._last_lc_ideal,
+        series_l="E12",
+        series_c="E24",
+        **win._current_parasitic_kwargs(),
+    )
+    win._last_lc_real = rep.fitted_ladder
+    badge = f"✓ Discrete Fit (L={rep.series_l}, C={rep.series_c})"
+    win._lc_bom_meta = {
+        "source_mode": "fit",
+        "series_l": rep.series_l,
+        "series_c": rep.series_c,
+        "badge": badge,
+    }
+    doc = schematic_from_lc_ladder(
+        win._last_lc_real,
+        approx_label=win._last_approx_label,
+        rp_db=win._last_spec.rp_db,
+        rs_db=win._last_spec.rs_db,
+        badge=badge,
+        sig=win._settings.display_digits,
+        ideal_ladder=win._last_lc_ideal,
+        source_mode="fit",
+        series_l=rep.series_l,
+        series_c=rep.series_c,
+    )
+    win._last_doc = doc
+    win.schematic_view.set_document(doc)
+    win._populate_bom(doc)
+    win.lbl_verify.setText("✓ Discrete Fit")
+    win._record_undo_step("Discrete Fit")
+
+    # BOM must now show Ideal value, E12 on inductors, Fit·E24 on capacitors
+    assert win.bom_table.item(2, 6).text() == orig_l2_val
+    assert "(E12)" in win.bom_table.item(2, 7).text()
+    assert "(Fit·E24)" in win.bom_table.item(3, 7).text()
+    fitted_l2_val = win.bom_table.item(2, 2).text()
+
+    # Copy BOM CSV must include all 8 headers & rows
+    win._on_copy_bom_csv()
+    csv_text = QApplication.clipboard().text()
+    assert "RefDes,Element,Value,Q / Loss,Resonance,Qty,Ideal,Delta / Status" in csv_text
+    assert "(Fit·E24)" in csv_text
+
+    # PDF export with 8-column BOM must succeed
+    from filterbench.pdf_report import export_pdf_report
+    pdf_path = tmp_path / "discrete_fit_bom.pdf"
+    export_pdf_report(win.build_pdf_report_data(), pdf_path)
+    assert pdf_path.exists() and pdf_path.stat().st_size > 20_000
+
+    # Undo must revert Discrete Fit back to exact ideal BOM, Redo must restore it!
+    assert win.undo()
+    assert win.bom_table.item(2, 2).text() == orig_l2_val
+    assert win.bom_table.item(2, 7).text() == "Exact"
+    assert win.redo()
+    assert win.bom_table.item(2, 2).text() == fitted_l2_val
+    assert "(E12)" in win.bom_table.item(2, 7).text()
+
+    # Balanced mode: series rails report Qty=2, shunt elements report Qty=1
+    win.ck_balanced.setChecked(True)
+    try:
+        win.on_design()
+        qty_by_ref = {
+            win.bom_table.item(r, 0).text(): win.bom_table.item(r, 5).text()
+            for r in range(win.bom_table.rowCount())
+        }
+        assert qty_by_ref["RSa / RSb"] == "2"
+        assert qty_by_ref["C1"] == "1"
+        assert any(ref.startswith("L") and " / " in ref and q == "2" for ref, q in qty_by_ref.items())
+    finally:
+        win.ck_balanced.setChecked(False)
+        win.on_design()
+
+
+def test_bom_variants_persist_across_synthesize_switch_and_confirm_reset(win, monkeypatch):
+    """Stored Discrete Fit & LC Transformed BOMs survive Synthesize & Analyze, switch cleanly, and confirm Reset BOM."""
+    from PySide6.QtWidgets import QMessageBox
+    from filterbench.lc_transforms import split_element
+    from filterbench.lc_tuning import discrete_fit_optimize
+
+    win._load_example("ellip7_58m")
+    # Variant bar is shared across Schematic & BOM tabs and hidden on Logs & TF
+    win.circuit_tabs.setCurrentIndex(0)  # Schematic
+    assert not win.bom_variant_bar.isHidden()
+    win.circuit_tabs.setCurrentIndex(1)  # BOM
+    assert not win.bom_variant_bar.isHidden()
+    win.circuit_tabs.setCurrentIndex(2)  # Logs
+    assert win.bom_variant_bar.isHidden()
+    win.circuit_tabs.setCurrentIndex(0)  # Back to Schematic
+    assert not win.bom_variant_bar.isHidden()
+    assert win.btn_var_base.isEnabled() and win.btn_var_base.isChecked()
+    assert not win.btn_var_fit.isEnabled()
+    assert not win.btn_var_xform.isEnabled()
+    assert not win.btn_reset_bom.isEnabled()
+    base_rows = win.bom_table.rowCount()
+    base_l2 = win.bom_table.item(2, 2).text()
+
+    # 1. Apply Discrete Fit -> fit variant stored & active
+    rep = discrete_fit_optimize(
+        win._last_lc_ideal, series_l="E12", series_c="E24", **win._current_parasitic_kwargs()
+    )
+    win.apply_discrete_fit_ladder(rep.fitted_ladder, series_l=rep.series_l, series_c=rep.series_c)
+    assert win.btn_var_fit.isEnabled() and win.btn_var_fit.isChecked()
+    assert win.btn_reset_bom.isEnabled()
+    fit_l2 = win.bom_table.item(2, 2).text()
+    assert "(E12)" in win.bom_table.item(2, 7).text()
+
+    # 2. Press Synthesize & Analyze -> BOM MUST NOT reset!
+    win.on_design()
+    assert win._active_lc_variant == "fit"
+    assert win.btn_var_fit.isChecked()
+    assert win.bom_table.item(2, 2).text() == fit_l2
+    assert "(E12)" in win.bom_table.item(2, 7).text()
+
+    # 3. Tweak Q_L and press Synthesize & Analyze -> still preserves fitted L/C with updated Q!
+    orig_ql = win.sp_ql.value()
+    win.sp_ql.setValue(90.0)
+    try:
+        win.on_design()
+        assert win._active_lc_variant == "fit"
+        assert win.bom_table.item(2, 2).text() == fit_l2
+        assert "Q=90" in win.bom_table.item(2, 3).text()
+    finally:
+        win.sp_ql.setValue(orig_ql)
+        win.on_design()
+
+    # 4. Apply LC Transform (split LpCp_series[1] x2) -> transform variant stored & active
+    split_lad = split_element(win._last_lc_real, 1, 2)
+    win.apply_lc_transform_ladder(split_lad)
+    assert win.btn_var_xform.isEnabled() and win.btn_var_xform.isChecked()
+    assert win.btn_var_fit.isEnabled()
+    xform_rows = win.bom_table.rowCount()
+    assert xform_rows == base_rows + 2  # split tank adds L + C BOM rows
+
+    # 5. Press Synthesize & Analyze while on LC Transformed -> BOM MUST NOT reset!
+    win.on_design()
+    assert win._active_lc_variant == "transform"
+    assert win.btn_var_xform.isChecked()
+    assert win.bom_table.rowCount() == xform_rows
+
+    # 6. Switch freely between ABCD Verified <-> Discrete Fit <-> LC Transformed
+    assert win.switch_lc_variant("base")
+    assert win.btn_var_base.isChecked()
+    assert win.bom_table.rowCount() == base_rows
+    assert win.bom_table.item(2, 2).text() == base_l2
+    assert win.bom_table.item(2, 7).text() == "Exact"
+
+    assert win.switch_lc_variant("fit")
+    assert win.btn_var_fit.isChecked()
+    assert win.bom_table.rowCount() == base_rows
+    assert win.bom_table.item(2, 2).text() == fit_l2
+
+    assert win.switch_lc_variant("transform")
+    assert win.btn_var_xform.isChecked()
+    assert win.bom_table.rowCount() == xform_rows
+    # Schematic document itself reflects the split tank (two 60 nH inductors!)
+    sch_l_vals = [s.value_str for s in win._last_doc.symbols if s.kind == "inductor"]
+    assert sch_l_vals.count("60 nH") >= 2
+
+    # 7. Reset BOM canceled -> nothing cleared
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.Cancel)
+    assert not win.reset_bom_variants(confirm=True)
+    assert win._active_lc_variant == "transform"
+    assert win.btn_var_fit.isEnabled() and win.btn_var_xform.isEnabled()
+
+    # 8. Reset BOM confirmed -> clears fit & transform and reverts to ABCD Verified
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.Yes)
+    assert win.reset_bom_variants(confirm=True)
+    assert win._active_lc_variant == "base"
+    assert win.btn_var_base.isChecked()
+    assert not win.btn_var_fit.isEnabled()
+    assert not win.btn_var_xform.isEnabled()
+    assert not win.btn_reset_bom.isEnabled()
+    assert win.bom_table.rowCount() == base_rows
+    assert win.bom_table.item(2, 2).text() == base_l2
+
+
+def test_export_remembers_last_export_folder_across_exports_and_restarts(qapp, tmp_path, monkeypatch):
+    """Exporting PDF or any document stores its folder in settings for all subsequent exports."""
+    from pathlib import Path
+    import filterbench.ui.main_window as mw
+    from filterbench.ui.settings_dialog import SettingsDialog
+
+    settings_file = tmp_path / "settings.json"
+    dir_a = tmp_path / "exports_pdf"
+    dir_b = tmp_path / "exports_svg"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    w1 = FilterBenchWindow(settings_path=settings_file, prompt_on_close=False)
+    try:
+        w1._load_example("ellip7_58m")
+
+        # 1. Export PDF into dir_a -> must remember dir_a
+        target_pdf = dir_a / "report_a.pdf"
+        seen_defaults: list[Path] = []
+
+        def save_pdf_a(_parent, _title, default_path, _flt=""):
+            seen_defaults.append(Path(default_path))
+            return (str(target_pdf), "PDF Document (*.pdf)")
+
+        monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(save_pdf_a))
+        w1._on_export_pdf()
+        assert target_pdf.exists()
+        assert Path(w1._settings.last_export_dir) == dir_a.resolve()
+
+        # 2. Next exports (CSV, LC SPICE, S2P, PNG, Logs) must default to dir_a
+        seen_defaults.clear()
+
+        def capture_only(_parent, _title, default_path, _flt=""):
+            seen_defaults.append(Path(default_path))
+            return ("", "")
+
+        monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(capture_only))
+        w1._on_export_csv()
+        w1._on_export_lc_spice()
+        w1._on_export_s2p()
+        w1._on_export_png()
+        w1._save_logs()
+        assert len(seen_defaults) == 5
+        assert all(p.parent == dir_a.resolve() for p in seen_defaults)
+
+        # 3. Export SVG into dir_b -> updates remembered export folder to dir_b
+        target_svg = dir_b / "sch_b.svg"
+        monkeypatch.setattr(
+            mw.QFileDialog, "getSaveFileName",
+            staticmethod(lambda _p, _t, _d, _f="": (str(target_svg), "SVG (*.svg)")),
+        )
+        w1._on_export_svg()
+        assert target_svg.exists()
+        assert Path(w1._settings.last_export_dir) == dir_b.resolve()
+
+        # 4. SettingsDialog preserves last_export_dir when changing other settings
+        sdlg = SettingsDialog(w1._settings, palette=w1._pal, parent=w1)
+        try:
+            assert Path(sdlg.current_settings().last_export_dir) == dir_b.resolve()
+        finally:
+            sdlg.close()
+            sdlg.deleteLater()
+    finally:
+        w1.close()
+        w1.deleteLater()
+
+    # 5. Fresh window restart loads persisted last_export_dir == dir_b
+    w2 = FilterBenchWindow(settings_path=settings_file, prompt_on_close=False)
+    try:
+        w2._load_example("ellip7_58m")
+        captured: list[Path] = []
+        monkeypatch.setattr(
+            mw.QFileDialog, "getSaveFileName",
+            staticmethod(lambda _p, _t, default_path, _f="": (captured.append(Path(default_path)) or "", "")),
+        )
+        w2._on_export_pdf()
+        assert captured and captured[0].parent == dir_b.resolve()
+
+        # 6. If remembered folder no longer exists, gracefully falls back to Documents
+        target_svg.unlink()
+        dir_b.rmdir()
+        assert w2._default_save_dir(for_export=True) == mw.default_documents_dir()
+    finally:
+        w2.close()
+        w2.deleteLater()
+
+
+
+
+
 
 
 
