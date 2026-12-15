@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from ..eseries import nearest
 from ..presets import BUILTIN_PRESETS, PRESET_GROUPS, load_user_presets
 from ..schematic import format_si
-from .controls import BlueCheckBox, CleanComboBox, ToggleSwitch
+from .controls import BlueCheckBox, CleanComboBox, ToggleSwitch, disable_wheel_scroll
 from .theme import DARK_PALETTE, build_qss
 
 
@@ -224,6 +224,7 @@ class ComponentEditDialog(QDialog):
         btn_row.addWidget(btn_cancel)
         btn_row.addWidget(btn_apply)
         lay.addLayout(btn_row)
+        disable_wheel_scroll(self)
 
     def _on_unit_changed(self) -> None:
         if self._updating_scale:
@@ -330,6 +331,7 @@ class SavePresetDialog(QDialog):
         row.addWidget(btn_cancel)
         row.addWidget(btn_save)
         lay.addLayout(row)
+        disable_wheel_scroll(self)
 
     def _on_accept(self) -> None:
         if not self.ed_name.text().strip():

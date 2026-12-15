@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..settings import AppSettings, default_settings
-from .controls import CleanComboBox, ToggleSwitch
+from .controls import CleanComboBox, ToggleSwitch, disable_wheel_scroll
 from .theme import DARK_PALETTE, THEME_ORDER, THEMES, build_qss
 
 
@@ -158,6 +158,7 @@ class SettingsDialog(QDialog):
             cb.currentIndexChanged.connect(self._emit_changed)
         for sw in self._switches:
             sw.toggled.connect(self._emit_changed)
+        disable_wheel_scroll(self)
 
     def _make_combo(self, items: list[tuple[str, Any]]) -> CleanComboBox:
         cb = CleanComboBox(self)

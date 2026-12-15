@@ -41,7 +41,13 @@ from ..active_cascade import ActiveCascade
 from ..allpass import DelayEqualizerError, EqualizerReport, design_delay_equalizer, verify_allpass
 from ..core.prototype import Prototype
 from ..core.response import _group_delay_from_zpk
-from ..lc import LCLadder
+from ..lc import LCLadder, ladder_s_params
+from ..lc_tuning import (
+    DiscreteFitReport,
+    SequenceZerosReport,
+    discrete_fit_optimize,
+    sequence_zeros_analyze,
+)
 from ..matching import MatchL, MatchPi, MatchT, l_match, match_q_min, pi_match, t_match
 from ..montecarlo import (
     monte_carlo_gt,
@@ -52,11 +58,17 @@ from ..montecarlo import (
 )
 from ..schematic import format_si
 from ..smith import constant_r_circle, constant_x_circle, z_to_gamma
-from .controls import CleanComboBox
+from .controls import CleanComboBox, disable_wheel_scroll
 from .plot_canvas import delay_scale_unit, freq_scale_unit
 from .theme import DARK_PALETTE, build_qss
 
-__all__ = ["MonteCarloSensitivityDialog", "ZmatchDialog", "DelayEqualizerDialog"]
+__all__ = [
+    "MonteCarloSensitivityDialog",
+    "ZmatchDialog",
+    "DelayEqualizerDialog",
+    "SequenceZerosDialog",
+    "DiscreteFitDialog",
+]
 
 
 _FREQ_SCALES: list[tuple[str, float]] = [
@@ -266,6 +278,7 @@ class MonteCarloSensitivityDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
         lay.addLayout(foot)
+        disable_wheel_scroll(self)
 
         self.run_analysis()
 
@@ -597,6 +610,7 @@ class ZmatchDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
         lay.addLayout(foot)
+        disable_wheel_scroll(self)
 
         self.cb_topo.currentIndexChanged.connect(self._sync_q_enabled)
         self._sync_q_enabled()
@@ -852,6 +866,7 @@ class DelayEqualizerDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
         lay.addLayout(foot)
+        disable_wheel_scroll(self)
 
         self.synthesize()
 
@@ -915,4 +930,418 @@ class DelayEqualizerDialog(QDialog):
         leg = ax.legend(loc="best", fontsize=7.8, facecolor=pal["card_bg"], edgecolor=pal["border"])
         for tx in leg.get_texts():
             tx.set_color(pal["text"])
+        self.canvas.draw_idle()
+
+
+# ---------------------------------------------------------------------------
+# 4. Sequence Zeros Permutation Dialog (Elliptic / Chebyshev-II odd N)
+# ---------------------------------------------------------------------------
+
+class SequenceZerosDialog(QDialog):
+    """Evaluate and rank all realizable transmission-zero tank orderings."""
+
+    def __init__(
+        self,
+        *,
+        order: int,
+        approx: str,
+        ftype: str,
+        r0: float,
+        fc_hz: float,
+        cutoff2_hz: float | None = None,
+        rp_db: float = 0.5,
+        rs_db: float = 40.0,
+        topology: str = "pi",
+        balanced: bool = False,
+        q_coil: float | None = None,
+        q_cap: float | None = None,
+        q_const: bool = True,
+        dcr_ohm: float = 0.0,
+        srf_hz: float | None = None,
+        esl_h: float = 0.0,
+        palette: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._spec_kw = dict(
+            n=order,
+            approx=approx,
+            ftype=ftype,
+            r0=r0,
+            fc_hz=fc_hz,
+            cutoff2_hz=cutoff2_hz,
+            rp_db=rp_db,
+            rs_db=rs_db,
+            topology=topology,
+            balanced=balanced,
+            q_coil=q_coil,
+            q_cap=q_cap,
+            q_const=q_const,
+            dcr_ohm=dcr_ohm,
+            srf_hz=srf_hz,
+            esl_h=esl_h,
+        )
+        self._pal = palette or DARK_PALETTE
+        self.last_report: SequenceZerosReport | None = None
+        self.selected_zero_order: tuple[int, ...] | None = None
+
+        self.setWindowTitle(f"Sequence Zeros — {approx.title()} {ftype.title()} N={order} ({topology.upper()})")
+        self.resize(880, 580)
+        self.setMinimumSize(720, 480)
+        self.setStyleSheet(build_qss(self._pal))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        ctrl = QFrame(self)
+        ctrl.setObjectName("SettingsCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(10)
+        clay.addWidget(QLabel("Rank Permutations By", ctrl))
+        self.cb_rank = CleanComboBox(ctrl, min_popup_width=190)
+        for lbl, key in (
+            ("Combined L×C Spread", "spread"),
+            ("Min Inductor Spread", "l_spread"),
+            ("Min Capacitor Spread", "c_spread"),
+            ("Min Passband Edge Loss (Q)", "loss"),
+        ):
+            self.cb_rank.addItem(lbl, key)
+        clay.addWidget(self.cb_rank)
+        clay.addStretch(1)
+        self.btn_run = QPushButton("Re-Rank Sequences", ctrl)
+        self.btn_run.setObjectName("PrimaryButton")
+        self.btn_run.clicked.connect(self.run_analysis)
+        clay.addWidget(self.btn_run)
+        lay.addWidget(ctrl)
+
+        self.lbl_status = QLabel("Ready", self)
+        self.lbl_status.setObjectName("VerifyBadge")
+        self.lbl_status.setWordWrap(True)
+        lay.addWidget(self.lbl_status)
+
+        self.fig = Figure(figsize=(7.6, 2.6), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        lay.addWidget(self.canvas, 3)
+
+        self.tbl = QTableWidget(0, 6, self)
+        self.tbl.setHorizontalHeaderLabels([
+            "Sequence", "Tank Notch Order", "L-Spread", "C-Spread", "Edge IL (dB)", "PB |S11| (dB)"
+        ])
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setSelectionBehavior(QTableWidget.SelectRows)
+        self.tbl.setSelectionMode(QTableWidget.SingleSelection)
+        self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tbl.currentCellChanged.connect(self._on_row_selected)
+        lay.addWidget(self.tbl, 3)
+
+        foot = QHBoxLayout()
+        self.btn_copy = QPushButton("Copy Table", self)
+        self.btn_copy.setObjectName("ToolButton")
+        self.btn_copy.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.last_report.describe() if self.last_report else "")
+        )
+        foot.addWidget(self.btn_copy)
+        foot.addStretch(1)
+        btn_cancel = QPushButton("Close", self)
+        btn_cancel.setObjectName("ToolButton")
+        btn_cancel.clicked.connect(self.reject)
+        foot.addWidget(btn_cancel)
+        self.btn_apply = QPushButton("Apply Selected Sequence", self)
+        self.btn_apply.setObjectName("PrimaryButton")
+        self.btn_apply.clicked.connect(self._on_apply)
+        foot.addWidget(self.btn_apply)
+        lay.addLayout(foot)
+        disable_wheel_scroll(self)
+
+        self.cb_rank.currentIndexChanged.connect(self.run_analysis)
+        self.run_analysis()
+
+    def _on_row_selected(self, row: int, _col: int, _pr: int, _pc: int) -> None:
+        if self.last_report is None or not (0 <= row < len(self.last_report.candidates)):
+            return
+        self._redraw_chart(row)
+
+    def _on_apply(self) -> None:
+        if self.last_report is None or not self.last_report.candidates:
+            self.reject()
+            return
+        row = max(0, self.tbl.currentRow())
+        row = min(row, len(self.last_report.candidates) - 1)
+        self.selected_zero_order = self.last_report.candidates[row].zero_order
+        self.accept()
+
+    def run_analysis(self) -> None:
+        score_by = str(self.cb_rank.currentData() or "spread")
+        try:
+            rep = sequence_zeros_analyze(**self._spec_kw, score_by=score_by)
+        except Exception as exc:
+            self.last_report = None
+            self.lbl_status.setText(f"Sequence Zeros unavailable: {exc}")
+            self.tbl.setRowCount(0)
+            self.btn_apply.setEnabled(False)
+            return
+
+        self.last_report = rep
+        self.btn_apply.setEnabled(True)
+        best = rep.best
+        self.lbl_status.setText(
+            f"✓ {len(rep.candidates)}/{rep.n_total_perms} realizable zero sequences · "
+            f"Best {best.label}: L-spread {best.l_spread:.2f}×, C-spread {best.c_spread:.2f}×, "
+            f"Edge IL {best.edge_loss_db:.2f} dB"
+        )
+        self.tbl.blockSignals(True)
+        self.tbl.setRowCount(len(rep.candidates))
+        for r_i, c in enumerate(rep.candidates):
+            notches_s = " → ".join(format_si(f, "Hz", 3) for f in c.notch_freqs_hz)
+            vals = [
+                f"#{r_i + 1}  {c.label}",
+                notches_s,
+                f"{c.l_spread:.2f}×",
+                f"{c.c_spread:.2f}×",
+                f"{c.edge_loss_db:.3f}",
+                f"{c.worst_pb_s11_db:.2f}",
+            ]
+            for c_i, txt in enumerate(vals):
+                self.tbl.setItem(r_i, c_i, QTableWidgetItem(txt))
+        self.tbl.selectRow(0)
+        self.tbl.blockSignals(False)
+        self._redraw_chart(0)
+
+    def _redraw_chart(self, selected_idx: int) -> None:
+        rep = self.last_report
+        if rep is None or not rep.candidates:
+            return
+        pal = self._pal
+        self.fig.clear()
+        self.fig.set_facecolor(pal["plot_bg"])
+        ax = self.fig.add_subplot(111)
+        shown = rep.candidates[:12]
+        xs = np.arange(len(shown))
+        w = 0.36
+        l_vals = [c.l_spread for c in shown]
+        c_vals = [c.c_spread for c in shown]
+        l_cols = [pal["s21_trace"] if i == selected_idx else pal["accent"] for i in range(len(shown))]
+        c_cols = [pal["s11_trace"] if i == selected_idx else pal["gd_trace"] for i in range(len(shown))]
+        ax.bar(xs - w / 2, l_vals, width=w, color=l_cols, alpha=0.88, label="Inductor Spread (max L / min L)")
+        ax.bar(xs + w / 2, c_vals, width=w, color=c_cols, alpha=0.82, label="Capacitor Spread (max C / min C)")
+        ax.set_xticks(xs)
+        ax.set_xticklabels([c.label for c in shown], fontsize=8.0)
+        ax.set_ylabel("Value Spread Ratio (×)")
+        ax.set_title("Component Spread Across Realizable Tank Zero Sequences", fontsize=9.5, fontweight="bold")
+        _style_mpl_ax(ax, pal)
+        leg = ax.legend(loc="best", fontsize=7.8, facecolor=pal["card_bg"], edgecolor=pal["border"])
+        for tx in leg.get_texts():
+            tx.set_color(pal["text"])
+        self.canvas.draw_idle()
+
+
+# ---------------------------------------------------------------------------
+# 5. Discrete Fit Optimizer Dialog (Lock Standard Coils, Re-tune Capacitors)
+# ---------------------------------------------------------------------------
+
+class DiscreteFitDialog(QDialog):
+    """Lock E-series inductors and optimize capacitors to recover passband, S11 & notches."""
+
+    def __init__(
+        self,
+        *,
+        ideal_ladder: LCLadder,
+        default_series_l: str = "E12",
+        default_series_c: str | None = None,
+        q_coil: float | None = None,
+        q_cap: float | None = None,
+        q_const: bool = True,
+        dcr_ohm: float = 0.0,
+        srf_hz: float | None = None,
+        esl_h: float = 0.0,
+        palette: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._ideal = ideal_ladder
+        self._rw_kw = dict(
+            q_coil=q_coil,
+            q_cap=q_cap,
+            q_const=q_const,
+            dcr_ohm=dcr_ohm,
+            srf_hz=srf_hz,
+            esl_h=esl_h,
+        )
+        self._pal = palette or DARK_PALETTE
+        self.last_report: DiscreteFitReport | None = None
+        self.applied_ladder: LCLadder | None = None
+
+        self.setWindowTitle("Discrete Fit Optimizer — Lock Standard Inductors & Re-Tune Capacitors")
+        self.resize(900, 620)
+        self.setMinimumSize(740, 520)
+        self.setStyleSheet(build_qss(self._pal))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        ctrl = QFrame(self)
+        ctrl.setObjectName("SettingsCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(10)
+
+        clay.addWidget(QLabel("Lock Inductors", ctrl))
+        self.cb_ser_l = CleanComboBox(ctrl, min_popup_width=110)
+        for ser in ("E6", "E12", "E24", "E48", "E96"):
+            self.cb_ser_l.addItem(ser, ser)
+        idx_l = self.cb_ser_l.findData(default_series_l if default_series_l else "E12")
+        self.cb_ser_l.setCurrentIndex(max(0, idx_l))
+        clay.addWidget(self.cb_ser_l)
+
+        clay.addWidget(QLabel("Capacitors", ctrl))
+        self.cb_ser_c = CleanComboBox(ctrl, min_popup_width=150)
+        self.cb_ser_c.addItem("Continuous (Exact)", None)
+        for ser in ("E6", "E12", "E24", "E48", "E96"):
+            self.cb_ser_c.addItem(f"Discrete {ser}", ser)
+        idx_c = self.cb_ser_c.findData(default_series_c)
+        self.cb_ser_c.setCurrentIndex(max(0, idx_c))
+        clay.addWidget(self.cb_ser_c)
+
+        clay.addStretch(1)
+        self.btn_run = QPushButton("Optimize Fit", ctrl)
+        self.btn_run.setObjectName("PrimaryButton")
+        self.btn_run.clicked.connect(self.run_fit)
+        clay.addWidget(self.btn_run)
+        lay.addWidget(ctrl)
+
+        self.lbl_status = QLabel("Ready", self)
+        self.lbl_status.setObjectName("VerifyBadge")
+        self.lbl_status.setWordWrap(True)
+        lay.addWidget(self.lbl_status)
+
+        self.fig = Figure(figsize=(7.8, 3.3), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        lay.addWidget(self.canvas, 4)
+
+        self.tbl = QTableWidget(0, 5, self)
+        self.tbl.setHorizontalHeaderLabels(["Component", "Ideal Value", "Naive Snap", "Fitted Value", "Δ vs Ideal"])
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tbl.setMaximumHeight(165)
+        lay.addWidget(self.tbl, 2)
+
+        foot = QHBoxLayout()
+        self.btn_copy = QPushButton("Copy Fit Report", self)
+        self.btn_copy.setObjectName("ToolButton")
+        self.btn_copy.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.last_report.describe() if self.last_report else "")
+        )
+        foot.addWidget(self.btn_copy)
+        foot.addStretch(1)
+        btn_cancel = QPushButton("Close", self)
+        btn_cancel.setObjectName("ToolButton")
+        btn_cancel.clicked.connect(self.reject)
+        foot.addWidget(btn_cancel)
+        self.btn_apply = QPushButton("Apply Fitted Parts to Workbench", self)
+        self.btn_apply.setObjectName("PrimaryButton")
+        self.btn_apply.clicked.connect(self._on_apply)
+        foot.addWidget(self.btn_apply)
+        lay.addLayout(foot)
+        disable_wheel_scroll(self)
+
+        self.run_fit()
+
+    def _on_apply(self) -> None:
+        if self.last_report is not None:
+            self.applied_ladder = self.last_report.fitted_ladder
+            self.accept()
+        else:
+            self.reject()
+
+    def run_fit(self) -> None:
+        ser_l = str(self.cb_ser_l.currentData() or "E12")
+        ser_c = self.cb_ser_c.currentData()
+        try:
+            rep = discrete_fit_optimize(self._ideal, series_l=ser_l, series_c=ser_c, **self._rw_kw)
+        except Exception as exc:
+            self.last_report = None
+            self.lbl_status.setText(f"Discrete Fit failed: {exc}")
+            self.btn_apply.setEnabled(False)
+            return
+
+        self.last_report = rep
+        self.btn_apply.setEnabled(True)
+        notch_txt = (
+            f" · Notch err {rep.before_notch_err_pct:.2f}% → {rep.after_notch_err_pct:.2f}%"
+            if (rep.before_notch_err_pct > 0.0 or rep.after_notch_err_pct > 0.0)
+            else ""
+        )
+        self.lbl_status.setText(
+            f"✓ Fit Complete (L={ser_l}, C={ser_c or 'Continuous'}) · "
+            f"PB |ΔS21|: {rep.before_pb_delta_db:.3f} → {rep.after_pb_delta_db:.3f} dB · "
+            f"Worst PB |S11|: {rep.before_worst_s11_db:.1f} → {rep.after_worst_s11_db:.1f} dB{notch_txt}"
+        )
+
+        # Populate parts comparison table
+        self.tbl.setRowCount(len(rep.changes))
+        for r_i, (lbl, v_id, v_nv, v_ft) in enumerate(rep.changes):
+            unit = "H" if lbl.startswith("L") else "F"
+            pct = 100.0 * (v_ft - v_id) / max(v_id, 1e-30)
+            for c_i, txt in enumerate((
+                lbl,
+                format_si(v_id, unit, 4),
+                format_si(v_nv, unit, 4),
+                format_si(v_ft, unit, 4),
+                f"{pct:+.2f}%",
+            )):
+                self.tbl.setItem(r_i, c_i, QTableWidgetItem(txt))
+
+        # Plot before (naive) vs after (fitted) vs ideal S21 & S11
+        pal = self._pal
+        self.fig.clear()
+        self.fig.set_facecolor(pal["plot_bg"])
+        gs = self.fig.add_gridspec(2, 1, height_ratios=[1.15, 1.0])
+        ax1 = self.fig.add_subplot(gs[0])
+        ax2 = self.fig.add_subplot(gs[1], sharex=ax1)
+
+        lad = rep.ideal_ladder
+        if lad.is_band and lad.band is not None:
+            f_sw = np.geomspace(lad.band[0] / 2.2, lad.band[1] * 2.2, 420)
+        else:
+            f_sw = np.geomspace(lad.cutoff_hz / 4.0, lad.cutoff_hz * 3.5, 420)
+
+        s11_id, s21_id = ladder_s_params(rep.ideal_ladder, f_sw)
+        s11_nv, s21_nv = ladder_s_params(rep.naive_ladder, f_sw)
+        s11_ft, s21_ft = ladder_s_params(rep.fitted_ladder, f_sw)
+
+        def _db(x):
+            return 20.0 * np.log10(np.maximum(np.abs(x), 1e-6))
+
+        f_div, f_unit = freq_scale_unit(f_sw, lad.cutoff_hz)
+        x = f_sw / f_div
+
+        ax1.plot(x, _db(s21_id), color=pal["base_trace"], lw=1.2, ls="--", label="Target Reference")
+        ax1.plot(x, _db(s21_nv), color=pal["phase_trace"], lw=1.3, alpha=0.85, label="Naive E-Series Snap")
+        ax1.plot(x, _db(s21_ft), color=pal["s21_trace"], lw=1.9, label="Discrete Fit (Optimized)")
+        ax1.set_xscale("log")
+        ax1.set_ylim(-65.0, 2.0)
+        ax1.set_ylabel("|S21| (dB)")
+        ax1.set_title("Transmission |S21| & Return Loss |S11| — Naive Snap vs Discrete Fit", fontsize=9.5, fontweight="bold")
+        _style_mpl_ax(ax1, pal)
+        leg1 = ax1.legend(loc="lower left", fontsize=7.6, facecolor=pal["card_bg"], edgecolor=pal["border"])
+        for tx in leg1.get_texts():
+            tx.set_color(pal["text"])
+
+        ax2.plot(x, _db(s11_id), color=pal["base_trace"], lw=1.1, ls="--", label="Target S11")
+        ax2.plot(x, _db(s11_nv), color=pal["phase_trace"], lw=1.2, alpha=0.8, label="Naive Snap S11")
+        ax2.plot(x, _db(s11_ft), color=pal["s11_trace"], lw=1.7, label="Discrete Fit S11")
+        ax2.set_xscale("log")
+        ax2.xaxis.set_major_locator(LogLocator(base=10.0, subs=(1.0, 2.0, 3.0, 5.0)))
+        ax2.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:g}"))
+        ax2.xaxis.set_minor_formatter(NullFormatter())
+        ax2.set_ylim(-45.0, 1.0)
+        ax2.set_xlabel(f"Frequency ({f_unit})")
+        ax2.set_ylabel("|S11| (dB)")
+        _style_mpl_ax(ax2, pal)
         self.canvas.draw_idle()

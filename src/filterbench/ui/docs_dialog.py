@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..presets import BUILTIN_PRESETS, grouped_presets
 from .branding import render_logo_pixmap
+from .controls import disable_wheel_scroll
 from .theme import DARK_PALETTE, build_qss
 
 # Backwards-compatible aliases
@@ -399,6 +400,7 @@ class DocsDialog(QDialog):
         self._example_buttons: dict[str, QPushButton] = {}
         self._delete_buttons: dict[str, QPushButton] = {}
         self._build_ui()
+        disable_wheel_scroll(self)
         self.apply_palette(self._pal)
 
     def _build_ui(self) -> None:

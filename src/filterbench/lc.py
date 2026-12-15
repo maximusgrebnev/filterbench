@@ -50,6 +50,7 @@ __all__ = [
     "ladder_image_impedances",
     "with_coil_q",
     "with_component_q",
+    "with_parasitics",
     "verify_butterworth",
 ]
 
@@ -100,6 +101,9 @@ class LCElement:
     q_coil: float | None = None
     q_cap: float | None = None
     q_freq_dependent: bool = False
+    dcr_ohm: float = 0.0
+    srf_hz: float | None = None
+    esl_h: float = 0.0
 
     def __post_init__(self):
         if self.kind not in _VALID_ELEMENT_KINDS:
@@ -132,6 +136,19 @@ class LCElement:
                 raise ValueError("q_cap must be positive and finite")
             if not has_cap:
                 raise ValueError("q_cap is only defined for capacitor-bearing elements")
+        if not (math.isfinite(self.dcr_ohm) and self.dcr_ohm >= 0.0):
+            raise ValueError("dcr_ohm must be finite and non-negative (passivity)")
+        if self.dcr_ohm != 0.0 and not self.kind.startswith("L"):
+            raise ValueError("dcr_ohm is only defined for inductors")
+        if self.srf_hz is not None:
+            if not (math.isfinite(self.srf_hz) and self.srf_hz > 0.0):
+                raise ValueError("srf_hz must be positive and finite")
+            if not self.kind.startswith("L"):
+                raise ValueError("srf_hz is only defined for inductors")
+        if not (math.isfinite(self.esl_h) and self.esl_h >= 0.0):
+            raise ValueError("esl_h must be finite and non-negative (passivity)")
+        if self.esl_h != 0.0 and not has_cap:
+            raise ValueError("esl_h is only defined for capacitor-bearing elements")
         if self.kind in ("LpCp_series", "LsCs_shunt"):
             if not (math.isfinite(self.value2) and self.value2 > 0.0):
                 raise ValueError(
@@ -170,6 +187,12 @@ class LCElement:
             base += f", Q_L = {self.q_coil:g}"
         if self.q_cap is not None and self.q_freq_dependent:
             base += f", Q_C = {self.q_cap:g}"
+        if self.dcr_ohm != 0.0:
+            base += f", DCR = {self.dcr_ohm:,.4g} ohm"
+        if self.srf_hz is not None:
+            base += f", SRF = {_si(self.srf_hz, 'Hz')}"
+        if self.esl_h != 0.0:
+            base += f", ESL = {_si(self.esl_h, 'H')}"
         return base
 
 
@@ -296,23 +319,31 @@ def lc_highpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadde
 # ---------------------------------------------------------------------------
 
 def _inductor_z(L: float, el: LCElement, s: np.ndarray) -> np.ndarray:
-    """Impedance of an inductor branch including optional R_s and/or constant-Q loss."""
-    r = el.r_series
+    """Impedance of an inductor branch including optional R_s, DCR, constant-Q, and SRF C_par."""
+    r = el.r_series + el.dcr_ohm
     if el.q_freq_dependent and el.q_coil is not None:
-        return r + (np.abs(s) * L / el.q_coil) + s * L
-    return r + s * L
+        z = r + (np.abs(s) * L / el.q_coil) + s * L
+    else:
+        z = r + s * L
+    if el.srf_hz is not None:
+        w_srf = 2.0 * math.pi * el.srf_hz
+        c_par = 1.0 / (w_srf * w_srf * L)
+        return z / (1.0 + s * c_par * z)
+    return z
 
 
 def _capacitor_y(C: float, el: LCElement, s: np.ndarray) -> np.ndarray:
-    """Admittance of a capacitor branch including optional ESR and/or constant-Q loss."""
+    """Admittance of a capacitor branch including optional ESR, constant-Q, and series ESL."""
     if el.q_freq_dependent and el.q_cap is not None:
         y = s * C + (np.abs(s) * C / el.q_cap)
-        if el.r_esr != 0.0:
-            return y / (1.0 + y * el.r_esr)
-        return y
-    if el.r_esr != 0.0:
-        return (s * C) / (1.0 + s * C * el.r_esr)
-    return s * C
+        y_core = y / (1.0 + y * el.r_esr) if el.r_esr != 0.0 else y
+    elif el.r_esr != 0.0:
+        y_core = (s * C) / (1.0 + s * C * el.r_esr)
+    else:
+        y_core = s * C
+    if el.esl_h != 0.0:
+        return y_core / (1.0 + s * el.esl_h * y_core)
+    return y_core
 
 
 def _element_abcd(el: LCElement, s) -> np.ndarray:
@@ -486,10 +517,63 @@ def with_component_q(ladder: LCLadder, *,
             q_coil=ql,
             q_cap=qc,
             q_freq_dependent=freq_dependent if (q_coil is not None or q_cap is not None) else el.q_freq_dependent,
+            dcr_ohm=el.dcr_ohm,
+            srf_hz=el.srf_hz,
+            esl_h=el.esl_h,
         ))
     return LCLadder(els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
                     band=ladder.band, balanced=ladder.balanced)
+
+
+def with_parasitics(
+    ladder: LCLadder,
+    *,
+    dcr_ohm: float = 0.0,
+    srf_hz: float | None = None,
+    esl_h: float = 0.0,
+) -> LCLadder:
+    """Return a copy of *ladder* with real-world parasitic SRF, DCR, and ESL.
+
+    * ``dcr_ohm``: inductor DC winding resistance (Ω) in series with every coil.
+    * ``srf_hz``: inductor self-resonant frequency (Hz), modelled as passive
+      parallel winding capacitance ``C_par = 1 / ((2π·SRF)²·L)`` across every coil.
+    * ``esl_h``: capacitor equivalent series inductance (H) in series with every
+      capacitor (produces realistic UHF stopband flyback above cap SRF).
+    """
+    if not (math.isfinite(dcr_ohm) and dcr_ohm >= 0.0):
+        raise ValueError("dcr_ohm must be finite and non-negative")
+    if srf_hz is not None and not (math.isfinite(srf_hz) and srf_hz > 0.0):
+        raise ValueError("srf_hz must be positive and finite")
+    if not (math.isfinite(esl_h) and esl_h >= 0.0):
+        raise ValueError("esl_h must be finite and non-negative")
+    els: list[LCElement] = []
+    for el in ladder.elements:
+        has_l = el.kind.startswith("L")
+        has_c = el.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+        els.append(LCElement(
+            el.kind,
+            el.value,
+            r_series=el.r_series,
+            value2=el.value2,
+            r_esr=el.r_esr,
+            q_coil=el.q_coil,
+            q_cap=el.q_cap,
+            q_freq_dependent=el.q_freq_dependent,
+            dcr_ohm=float(dcr_ohm) if has_l else 0.0,
+            srf_hz=float(srf_hz) if (has_l and srf_hz is not None) else None,
+            esl_h=float(esl_h) if has_c else 0.0,
+        ))
+    return LCLadder(
+        els,
+        ladder.r_source,
+        ladder.r_load,
+        ladder.cutoff_hz,
+        ladder.order,
+        ladder.response,
+        band=ladder.band,
+        balanced=ladder.balanced,
+    )
 
 
 def with_coil_q(ladder: LCLadder, q: float, at_hz: float | None = None) -> LCLadder:

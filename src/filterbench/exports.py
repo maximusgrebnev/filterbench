@@ -219,6 +219,41 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
         head = (f"* FilterBench: {ladder.response} LC ladder{bal_tag}, "
                 f"N={ladder.order}, fc={ladder.cutoff_hz:g} Hz, {term}")
 
+    def _c_par(l_val: float, srf: float | None) -> float:
+        if srf is None:
+            return 0.0
+        w_srf = 2.0 * math.pi * srf
+        return 1.0 / (w_srf * w_srf * l_val)
+
+    def _emit_ind(tag: str, a: str, b: str, l_val: float, r_tot: float, c_par: float, out_lines: list[str]) -> None:
+        if r_tot > 0.0:
+            lm = f"il{tag}_r"
+            out_lines.append(f"L{tag} {a} {lm} {_spice_value(l_val, sig)}")
+            out_lines.append(f"RLs{tag} {lm} {b} {_spice_value(r_tot, sig)}")
+        else:
+            out_lines.append(f"L{tag} {a} {b} {_spice_value(l_val, sig)}")
+        if c_par > 0.0:
+            out_lines.append(f"Cpar{tag} {a} {b} {_spice_value(c_par, sig)}")
+
+    def _emit_cap(tag: str, a: str, b: str, c_val: float, r_esr: float, esl: float, out_lines: list[str]) -> None:
+        cur_n = a
+        if r_esr > 0.0 and esl > 0.0:
+            n_r = f"ic{tag}_r"
+            n_l = f"ic{tag}_l"
+            out_lines.append(f"C{tag} {cur_n} {n_r} {_spice_value(c_val, sig)}")
+            out_lines.append(f"RCs{tag} {n_r} {n_l} {_spice_value(r_esr, sig)}")
+            out_lines.append(f"Lesl{tag} {n_l} {b} {_spice_value(esl, sig)}")
+        elif r_esr > 0.0:
+            n_r = f"ic{tag}_r"
+            out_lines.append(f"C{tag} {cur_n} {n_r} {_spice_value(c_val, sig)}")
+            out_lines.append(f"RCs{tag} {n_r} {b} {_spice_value(r_esr, sig)}")
+        elif esl > 0.0:
+            n_l = f"ic{tag}_l"
+            out_lines.append(f"C{tag} {cur_n} {n_l} {_spice_value(c_val, sig)}")
+            out_lines.append(f"Lesl{tag} {n_l} {b} {_spice_value(esl, sig)}")
+        else:
+            out_lines.append(f"C{tag} {cur_n} {b} {_spice_value(c_val, sig)}")
+
     if is_bal:
         # Differential excitation: V(inp) - V(inn) = 1.0 AC with clean ground center-tap.
         lines = [head, "VSp inp 0 AC 0.5", "VSn inn 0 AC -0.5"]
@@ -232,64 +267,38 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
             prev_p, prev_m = "inp", "inn"
             node = 0
         for k, el in enumerate(els, start=1):
-            rs_l = el.r_series
+            r_l_tot = el.r_series + el.dcr_ohm
             rs_c = el.r_esr
+            cpar_el = _c_par(el.value, el.srf_hz) if el.kind.startswith("L") else 0.0
+            esl_el = el.esl_h
             if el.kind == "LpCp_series":
                 node += 1
                 nxt_p, nxt_m = f"p{node}", f"m{node}"
                 l_rail, c_rail = 0.5 * el.value, 2.0 * el.value2
-                rsl_rail, rsc_rail = 0.5 * rs_l, 0.5 * rs_c
                 for side_tag, p0, p1 in (("a", prev_p, nxt_p), ("b", prev_m, nxt_m)):
-                    if rsl_rail > 0.0:
-                        lm = f"{p1}l"
-                        lines.append(f"L{k}{side_tag} {p0} {lm} {_spice_value(l_rail, sig)}")
-                        lines.append(f"RLs{k}{side_tag} {lm} {p1} {_spice_value(rsl_rail, sig)}")
-                    else:
-                        lines.append(f"L{k}{side_tag} {p0} {p1} {_spice_value(l_rail, sig)}")
-                    if rsc_rail > 0.0:
-                        cm = f"{p1}c"
-                        lines.append(f"C{k}{side_tag} {p0} {cm} {_spice_value(c_rail, sig)}")
-                        lines.append(f"RCs{k}{side_tag} {cm} {p1} {_spice_value(rsc_rail, sig)}")
-                    else:
-                        lines.append(f"C{k}{side_tag} {p0} {p1} {_spice_value(c_rail, sig)}")
+                    _emit_ind(f"{k}{side_tag}", p0, p1, l_rail, 0.5 * r_l_tot, 2.0 * cpar_el, lines)
+                    _emit_cap(f"{k}{side_tag}", p0, p1, c_rail, 0.5 * rs_c, 0.5 * esl_el, lines)
                 prev_p, prev_m = nxt_p, nxt_m
             elif el.kind == "LsCs_shunt":
                 node += 1
                 mx = f"d{node}"
-                if rs_l > 0.0:
-                    lm = f"d{node}l"
-                    lines.append(f"L{k} {prev_p} {lm} {_spice_value(el.value, sig)}")
-                    lines.append(f"RLs{k} {lm} {mx} {_spice_value(rs_l, sig)}")
-                else:
-                    lines.append(f"L{k} {prev_p} {mx} {_spice_value(el.value, sig)}")
-                if rs_c > 0.0:
-                    cm = f"d{node}c"
-                    lines.append(f"C{k} {mx} {cm} {_spice_value(el.value2, sig)}")
-                    lines.append(f"RCs{k} {cm} {prev_m} {_spice_value(rs_c, sig)}")
-                else:
-                    lines.append(f"C{k} {mx} {prev_m} {_spice_value(el.value2, sig)}")
+                _emit_ind(f"{k}", prev_p, mx, el.value, r_l_tot, cpar_el, lines)
+                _emit_cap(f"{k}", mx, prev_m, el.value2, rs_c, esl_el, lines)
             elif el.kind.endswith("series"):
                 node += 1
                 nxt_p, nxt_m = f"p{node}", f"m{node}"
-                is_l = el.kind == "L_series"
-                rail_val = 0.5 * el.value if is_l else 2.0 * el.value
-                r_loss = 0.5 * (rs_l if is_l else rs_c)
-                for side_tag, p0, p1 in (("a", prev_p, nxt_p), ("b", prev_m, nxt_m)):
-                    if r_loss > 0.0:
-                        mid = f"{p1}r"
-                        lines.append(f"{el.kind[0]}{k}{side_tag} {p0} {mid} {_spice_value(rail_val, sig)}")
-                        lines.append(f"R{el.kind[0]}s{k}{side_tag} {mid} {p1} {_spice_value(r_loss, sig)}")
-                    else:
-                        lines.append(f"{el.kind[0]}{k}{side_tag} {p0} {p1} {_spice_value(rail_val, sig)}")
+                if el.kind == "L_series":
+                    for side_tag, p0, p1 in (("a", prev_p, nxt_p), ("b", prev_m, nxt_m)):
+                        _emit_ind(f"{k}{side_tag}", p0, p1, 0.5 * el.value, 0.5 * r_l_tot, 2.0 * cpar_el, lines)
+                else:
+                    for side_tag, p0, p1 in (("a", prev_p, nxt_p), ("b", prev_m, nxt_m)):
+                        _emit_cap(f"{k}{side_tag}", p0, p1, 2.0 * el.value, 0.5 * rs_c, 0.5 * esl_el, lines)
                 prev_p, prev_m = nxt_p, nxt_m
             else:  # differential shunt between prev_p and prev_m
-                r_loss = rs_l if el.kind == "L_shunt" else rs_c
-                if r_loss > 0.0:
-                    mid = f"d{node}s{k}"
-                    lines.append(f"{el.kind[0]}{k} {prev_p} {mid} {_spice_value(el.value, sig)}")
-                    lines.append(f"R{el.kind[0]}s{k} {mid} {prev_m} {_spice_value(r_loss, sig)}")
+                if el.kind == "L_shunt":
+                    _emit_ind(f"{k}", prev_p, prev_m, el.value, r_l_tot, cpar_el, lines)
                 else:
-                    lines.append(f"{el.kind[0]}{k} {prev_p} {prev_m} {_spice_value(el.value, sig)}")
+                    _emit_cap(f"{k}", prev_p, prev_m, el.value, rs_c, esl_el, lines)
         if math.isfinite(ladder.r_load) and ladder.r_load > 0.0:
             lines.append(f"RL {prev_p} {prev_m} {ladder.r_load:.{sig}g}")
         f_lo = ladder.cutoff_hz * f_lo_ratio
@@ -309,64 +318,34 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
         prev = "in"
         node = 0
     for k, el in enumerate(els, start=1):
-        rs_l = el.r_series
+        r_l_tot = el.r_series + el.dcr_ohm
         rs_c = el.r_esr
+        cpar_el = _c_par(el.value, el.srf_hz) if el.kind.startswith("L") else 0.0
+        esl_el = el.esl_h
         if el.kind == "LpCp_series":
             node += 1
             nxt = f"n{node}"
-            if rs_l > 0.0:
-                lm = f"n{node}l"
-                lines.append(f"L{k} {prev} {lm} {_spice_value(el.value, sig)}")
-                lines.append(f"RLs{k} {lm} {nxt} {_spice_value(rs_l, sig)}")
-            else:
-                lines.append(f"L{k} {prev} {nxt} {_spice_value(el.value, sig)}")
-            if rs_c > 0.0:
-                cm = f"n{node}c"
-                lines.append(f"C{k} {prev} {cm} {_spice_value(el.value2, sig)}")
-                lines.append(f"RCs{k} {cm} {nxt} {_spice_value(rs_c, sig)}")
-            else:
-                lines.append(f"C{k} {prev} {nxt} {_spice_value(el.value2, sig)}")
+            _emit_ind(f"{k}", prev, nxt, el.value, r_l_tot, cpar_el, lines)
+            _emit_cap(f"{k}", prev, nxt, el.value2, rs_c, esl_el, lines)
             prev = nxt
         elif el.kind == "LsCs_shunt":
             node += 1
             mx = f"n{node}"
-            if rs_l > 0.0:
-                lm = f"n{node}l"
-                lines.append(f"L{k} {prev} {lm} {_spice_value(el.value, sig)}")
-                lines.append(f"RLs{k} {lm} {mx} {_spice_value(rs_l, sig)}")
-            else:
-                lines.append(f"L{k} {prev} {mx} {_spice_value(el.value, sig)}")
-            if rs_c > 0.0:
-                cm = f"n{node}c"
-                lines.append(f"C{k} {mx} {cm} {_spice_value(el.value2, sig)}")
-                lines.append(f"RCs{k} {cm} 0 {_spice_value(rs_c, sig)}")
-            else:
-                lines.append(f"C{k} {mx} 0 {_spice_value(el.value2, sig)}")
+            _emit_ind(f"{k}", prev, mx, el.value, r_l_tot, cpar_el, lines)
+            _emit_cap(f"{k}", mx, "0", el.value2, rs_c, esl_el, lines)
         elif el.kind.endswith("series"):
             node += 1
             nxt = f"n{node}"
-            r_loss = rs_l if el.kind == "L_series" else rs_c
-            if r_loss > 0.0:
-                mid = f"n{node}r"
-                lines.append(f"{el.kind[0]}{k} {prev} {mid} "
-                             f"{_spice_value(el.value, sig)}")
-                lines.append(f"R{el.kind[0]}s{k} {mid} {nxt} "
-                             f"{_spice_value(r_loss, sig)}")
+            if el.kind == "L_series":
+                _emit_ind(f"{k}", prev, nxt, el.value, r_l_tot, cpar_el, lines)
             else:
-                lines.append(f"{el.kind[0]}{k} {prev} {nxt} "
-                             f"{_spice_value(el.value, sig)}")
+                _emit_cap(f"{k}", prev, nxt, el.value, rs_c, esl_el, lines)
             prev = nxt
         else:                                    # shunt
-            r_loss = rs_l if el.kind == "L_shunt" else rs_c
-            if r_loss > 0.0:
-                mid = f"n{node}s{k}"
-                lines.append(f"{el.kind[0]}{k} {prev} {mid} "
-                             f"{_spice_value(el.value, sig)}")
-                lines.append(f"R{el.kind[0]}s{k} {mid} 0 "
-                             f"{_spice_value(r_loss, sig)}")
+            if el.kind == "L_shunt":
+                _emit_ind(f"{k}", prev, "0", el.value, r_l_tot, cpar_el, lines)
             else:
-                lines.append(f"{el.kind[0]}{k} {prev} 0 "
-                             f"{_spice_value(el.value, sig)}")
+                _emit_cap(f"{k}", prev, "0", el.value, rs_c, esl_el, lines)
     if math.isfinite(ladder.r_load) and ladder.r_load > 0.0:
         lines.append(f"RL {prev} 0 {ladder.r_load:.{sig}g}")
     f_lo = ladder.cutoff_hz * f_lo_ratio

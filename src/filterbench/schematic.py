@@ -140,19 +140,27 @@ def format_si(val: float, unit: str, sig: int = 4) -> str:
 
 
 def _q_text_ind(el) -> str:
+    parts: list[str] = []
     if getattr(el, "q_coil", None) is not None:
-        return f"Q={el.q_coil:g}"
-    if getattr(el, "r_series", 0.0) > 0.0:
-        return f"Rs={format_si(el.r_series, 'Ω', 3)}"
-    return ""
+        parts.append(f"Q={el.q_coil:g}")
+    elif getattr(el, "r_series", 0.0) > 0.0:
+        parts.append(f"Rs={format_si(el.r_series, 'Ω', 3)}")
+    if getattr(el, "dcr_ohm", 0.0) > 0.0:
+        parts.append(f"DCR={format_si(el.dcr_ohm, 'Ω', 3)}")
+    if getattr(el, "srf_hz", None) is not None:
+        parts.append(f"SRF={format_si(el.srf_hz, 'Hz', 3)}")
+    return " · ".join(parts)
 
 
 def _q_text_cap(el) -> str:
+    parts: list[str] = []
     if getattr(el, "q_cap", None) is not None:
-        return f"Q={el.q_cap:g}"
-    if getattr(el, "r_esr", 0.0) > 0.0:
-        return f"ESR={format_si(el.r_esr, 'Ω', 3)}"
-    return ""
+        parts.append(f"Q={el.q_cap:g}")
+    elif getattr(el, "r_esr", 0.0) > 0.0:
+        parts.append(f"ESR={format_si(el.r_esr, 'Ω', 3)}")
+    if getattr(el, "esl_h", 0.0) > 0.0:
+        parts.append(f"ESL={format_si(el.esl_h, 'H', 3)}")
+    return " · ".join(parts)
 
 
 def _build_lc_doc(

@@ -1744,6 +1744,264 @@ def test_phase2_coupled_resonators_equal_l_and_balanced_gui(win, tmp_path):
     assert loaded.params["balanced"] is True
 
 
+def test_phase3_parasitics_sequence_zeros_and_discrete_fit_gui(win, tmp_path):
+    from filterbench.project import load_project, save_project
+    from filterbench.ui.tools_dialogs import DiscreteFitDialog, SequenceZerosDialog
+
+    # 1. Load 7th-order 58 MHz Elliptic LP & enable Parasitics (DCR + SRF + ESL)
+    win._load_example("ellip7_58m")
+    assert win.btn_seq_zeros.isEnabled()
+    win.ck_parasitics.setChecked(True)
+    win.sp_dcr.setValue(0.25)
+    win.ck_srf.setChecked(True)
+    win.sp_srf.setValue(350e6)
+    win.ck_esl.setChecked(True)
+    win.sp_esl.setValue(0.7e-9)
+    win.on_design()
+    assert any(el.dcr_ohm == pytest.approx(0.25) for el in win._last_lc_real.elements if el.kind.startswith("L"))
+    assert any(el.srf_hz == pytest.approx(350e6) for el in win._last_lc_real.elements if el.kind.startswith("L"))
+    assert any(el.esl_h == pytest.approx(0.7e-9) for el in win._last_lc_real.elements if el.kind != "L_series" and el.kind != "L_shunt")
+    cli_str = win.build_cli_command()
+    assert "--lc-dcr" in cli_str and "--lc-srf" in cli_str and "--lc-esl" in cli_str
+
+    # 2. Sequence Zeros dialog enumerates all 6 permutations and applies selection
+    sz = SequenceZerosDialog(
+        order=7, approx="elliptic", ftype="lowpass", r0=50.0, fc_hz=58e6,
+        rp_db=0.08, rs_db=50.0, topology="pi", **win._current_parasitic_kwargs(),
+        palette=win._pal, parent=win,
+    )
+    try:
+        assert sz.last_report is not None and len(sz.last_report.candidates) == 6
+        assert sz.tbl.rowCount() == 6
+        sz.tbl.selectRow(2)
+        sz._on_apply()
+        chosen_seq = sz.selected_zero_order
+        assert chosen_seq == sz.last_report.candidates[2].zero_order
+    finally:
+        sz.close()
+        sz.deleteLater()
+
+    win._zero_order = chosen_seq
+    win.on_design()
+    assert "--lc-zero-order" in win.build_cli_command()
+
+    # 3. Discrete Fit dialog locks E12 coils, optimizes caps, and verifies improvement
+    df = DiscreteFitDialog(
+        ideal_ladder=win._last_lc_ideal,
+        default_series_l="E12",
+        default_series_c="E24",
+        **win._current_parasitic_kwargs(),
+        palette=win._pal,
+        parent=win,
+    )
+    try:
+        assert df.last_report is not None
+        assert df.last_report.after_cost <= df.last_report.before_cost
+        assert df.tbl.rowCount() >= 7
+        df._on_apply()
+        assert df.applied_ladder is not None
+    finally:
+        df.close()
+        df.deleteLater()
+
+    # 4. Project save/load preserves Phase 3 parasitics & zero_order cleanly
+    proj_path = tmp_path / "phase3_par.fbench.json"
+    save_project(win.export_project(), proj_path)
+    loaded = load_project(proj_path)
+    assert loaded.params["use_parasitics"] is True
+    assert loaded.params["dcr_ohm"] == pytest.approx(0.25)
+    assert loaded.params["use_srf"] is True and loaded.params["srf_hz"] == pytest.approx(350e6)
+    assert loaded.params["use_esl"] is True and loaded.params["esl_h"] == pytest.approx(0.7e-9)
+    assert loaded.params["zero_order"] == ",".join(str(i) for i in chosen_seq)
+
+
+def test_invalid_param_highlight_and_one_click_recommendation(win):
+    """Invalid parameters highlight the offending control + row label, display
+    SI-formatted guidance with a recommended value, never shift the GUI, and
+    auto-fix + synthesize cleanly via the 1-click banner button."""
+    import math
+    from PySide6.QtWidgets import QLabel
+
+    y0 = win.main_splitter.y()
+
+    # 1. User's exact Bandstop Auto-Order scenario: 58 MHz .. 100 MHz, f_stop = 2.5 kHz
+    win._load_example("ellip7_58m")
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.BANDSTOP))
+    win.sp_cutoff2.setValue(100e6)
+    win.ck_auto_order.setChecked(True)
+    win.sp_fstop.setValue(2500.0)
+
+    assert win.main_splitter.y() == y0
+    assert win.pending_banner.property("state") == "error"
+    assert win.sp_fstop.spin.property("invalid") == "true"
+    assert win.sp_fstop.unit_combo.property("invalid") == "true"
+    fstop_form, fstop_w = win._row_forms["fstop"]
+    fstop_lbl = fstop_form.labelForField(fstop_w)
+    assert isinstance(fstop_lbl, QLabel) and fstop_lbl.property("invalid") == "true"
+    assert "Stop f_stop" in win.lbl_pending.text()
+    assert "58 MHz" in win.lbl_pending.text() and "100 MHz" in win.lbl_pending.text()
+    assert "Recommended:" in win.lbl_pending.text()
+    assert not win.btn_apply_fix.isHidden()
+    assert "MHz" in win.btn_apply_fix.text()
+
+    # Pressing Synthesize while invalid keeps error + appends Check Stop f_stop recommendation
+    win.on_design()
+    assert "red" in win.lbl_info.text()
+    assert "bandstop auto-order needs fstop_hz" in win.lbl_info.text()
+    assert "Check Stop f_stop" in win.lbl_info.text()
+    assert "Recommended:" in win.lbl_info.text()
+    assert win.sp_fstop.spin.property("invalid") == "true"
+    assert not win.btn_apply_fix.isHidden()
+
+    # 1-click fix applies the recommended frequency, clears red highlights, and synthesizes cleanly
+    win.btn_apply_fix.click()
+    assert 58e6 < win.sp_fstop.value() < 100e6
+    assert abs(win.sp_fstop.value() - math.sqrt(58e6 * 100e6)) > 1e6
+    assert win.sp_fstop.spin.property("invalid") == "false"
+    assert fstop_lbl.property("invalid") == "false"
+    assert win.btn_apply_fix.isHidden()
+    assert win.pending_banner.property("state") == "synced"
+    assert "Synced" in win.lbl_pending.text()
+    assert "red" not in win.lbl_info.text()
+    assert win.main_splitter.y() == y0
+
+    # 2. Bandstop 1:9 ratio (1 kHz .. 9 kHz): must avoid geometric center notch pole at 3 kHz
+    win.sp_cutoff.setValue(1000.0)
+    win.sp_cutoff2.setValue(9000.0)
+    win.sp_fstop.setValue(500.0)
+    assert win.pending_banner.property("state") == "error"
+    win.btn_apply_fix.click()
+    assert 1000.0 < win.sp_fstop.value() < 9000.0
+    assert abs(win.sp_fstop.value() - 3000.0) > 100.0
+    assert "red" not in win.lbl_info.text()
+
+    # 3. Lowpass auto-order f_stop <= f_c -> highlights f_stop and fixes cleanly
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.sp_cutoff.setValue(10e3)
+    win.sp_fstop.setValue(5e3)
+    assert win.sp_fstop.spin.property("invalid") == "true"
+    win.btn_apply_fix.click()
+    assert win.sp_fstop.value() > 10e3
+    assert "red" not in win.lbl_info.text()
+
+    # 4. Inverted band edges f_2 <= f_1 -> highlights Upper f_2 and fixes cleanly
+    win.ck_auto_order.setChecked(False)
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.BANDPASS))
+    win.sp_cutoff.setValue(5e3)
+    win.sp_cutoff2.setValue(2e3)
+    assert win.sp_cutoff2.spin.property("invalid") == "true"
+    assert "Upper f_2" in win.lbl_pending.text()
+    win.btn_apply_fix.click()
+    assert win.sp_cutoff2.value() > 5e3
+    assert "red" not in win.lbl_info.text()
+
+    # 5. Elliptic Rs <= Rp -> highlights Stop Rs and recommends >= 40 dB
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    win.sp_rp.setValue(2.0)
+    win.sp_rs.setValue(1.5)
+    assert win.sp_rs.property("invalid") == "true"
+    assert "Stop Rs" in win.lbl_pending.text()
+    win.btn_apply_fix.click()
+    assert win.sp_rs.value() > win.sp_rp.value()
+    assert "red" not in win.lbl_info.text()
+
+    # 6. Bessel Auto-Order -> flags Auto Order and offers Use Manual Order
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
+    win.ck_auto_order.setChecked(True)
+    assert win.pending_banner.property("state") == "error"
+    assert "Manual Order" in win.btn_apply_fix.text()
+    win.btn_apply_fix.click()
+    assert not win.ck_auto_order.isChecked()
+    assert "red" not in win.lbl_info.text()
+
+    # 7. FIR Highpass even taps -> highlights FIR Taps and recommends odd tap count
+    _set_domain(win, "fir")
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.HIGHPASS))
+    win.sp_fs.setValue(48000.0)
+    win.sp_cutoff.setValue(4000.0)
+    win.sp_taps.setValue(64)
+    assert win.sp_taps.property("invalid") == "true"
+    assert "65" in win.btn_apply_fix.text()
+    win.btn_apply_fix.click()
+    assert win.sp_taps.value() == 65
+    assert "red" not in win.lbl_info.text()
+
+    # 8. Digital IIR Nyquist violation -> highlights Sample f_s and raises it above 2*f_c
+    _set_domain(win, "iir")
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.sp_fs.setValue(48000.0)
+    win.sp_cutoff.setValue(30000.0)
+    assert win.sp_fs.spin.property("invalid") == "true"
+    assert "Sample f_s" in win.lbl_pending.text()
+    win.btn_apply_fix.click()
+    assert win.sp_fs.value() > 60000.0
+    assert "red" not in win.lbl_info.text()
+    assert win.main_splitter.y() == y0
+
+
+def test_wheel_scroll_blocked_on_input_fields_and_bubbles_to_panel(win, qapp):
+    """Touchpad/wheel scrolling over spinboxes or comboboxes must never mutate
+    field values (even when focused) and must leave the QWheelEvent ignored so
+    the enclosing QScrollArea scrolls the panel instead."""
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    def _wheel(dy: int = -120) -> QWheelEvent:
+        return QWheelEvent(
+            QPointF(10.0, 10.0),
+            QPointF(10.0, 10.0),
+            QPoint(0, 0),
+            QPoint(0, dy),
+            Qt.NoButton,
+            Qt.NoModifier,
+            Qt.NoScrollPhase,
+            False,
+        )
+
+    prev_size = win.size()
+    win.resize(1440, 680)  # ensure left inspector scroll area has vertical overflow
+    win.show()
+    qapp.processEvents()
+    try:
+        # Check spinboxes (unfocused AND focused)
+        ord_before = win.sp_order.value()
+        ev_ord = _wheel(-120)
+        QApplication.sendEvent(win.sp_order, ev_ord)
+        assert win.sp_order.value() == ord_before
+        assert not ev_ord.isAccepted()
+
+        fc_before = win.sp_cutoff.value()
+        win.sp_cutoff.spin.setFocus()
+        qapp.processEvents()
+        ev_fc = _wheel(120)
+        QApplication.sendEvent(win.sp_cutoff.spin, ev_fc)
+        assert win.sp_cutoff.value() == pytest.approx(fc_before)
+        assert not ev_fc.isAccepted()
+
+        # Check comboboxes & SI unit selectors
+        for cb in (win.cb_domain, win.cb_approx, win.cb_type, win.sp_cutoff.unit_combo, win.cb_analog_mode):
+            idx_before = cb.currentIndex()
+            ev_cb = _wheel(-120)
+            QApplication.sendEvent(cb, ev_cb)
+            assert cb.currentIndex() == idx_before
+            assert not ev_cb.isAccepted()
+
+        # Enclosing QScrollArea accepts the bubbled wheel event and scrolls its content
+        sb = win.inspector_scroll.verticalScrollBar()
+        sb.setValue(0)
+        assert sb.maximum() > 0
+        ev_scroll = _wheel(-240)
+        QApplication.sendEvent(win.inspector_scroll.viewport(), ev_scroll)
+        assert sb.value() > 0
+    finally:
+        win.resize(prev_size)
+        qapp.processEvents()
+
+
+
+
+
 
 
 

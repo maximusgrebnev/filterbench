@@ -16,9 +16,9 @@ import math
 import os
 import re
 import sys
-from dataclasses import replace as _dc_replace
+from dataclasses import dataclass, replace as _dc_replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from PySide6.QtCore import QEvent, QLocale, QSize, QStandardPaths, Qt, QTimer, Signal
@@ -133,6 +133,7 @@ from .controls import (
     CleanComboBox,
     ToastNotification,
     ToggleSwitch,
+    disable_wheel_scroll,
     make_gear_icon,
     make_sidebar_icon,
     make_undo_icon,
@@ -141,7 +142,13 @@ from .docs_dialog import DocsDialog
 from .plot_canvas import PlotCanvas
 from .schematic_widget import SchematicWidget
 from .settings_dialog import SettingsDialog
-from .tools_dialogs import DelayEqualizerDialog, MonteCarloSensitivityDialog, ZmatchDialog
+from .tools_dialogs import (
+    DelayEqualizerDialog,
+    DiscreteFitDialog,
+    MonteCarloSensitivityDialog,
+    SequenceZerosDialog,
+    ZmatchDialog,
+)
 from .theme import (
     DARK_PALETTE,
     LIGHT_PALETTE,
@@ -250,6 +257,23 @@ HELP: dict[str, str] = {
         "• <b>Coupled Series-C</b>: identical-inductor parallel shunt LC tanks coupled by series-C J-inverters.<br>"
         "• <b>End Coupled</b>: adds capacitive input/output impedance inverters so you can pick a custom "
         "standard inductor value <b>Inductor L</b> (uncheck <b>Auto</b> to specify L in nH/µH/mH)."
+    ),
+    "parasitics": (
+        "<b>Real-World Parasitics (SRF / DCR / ESL)</b><br>"
+        "• <b>Coil DCR</b>: DC copper winding resistance in series with every inductor.<br>"
+        "• <b>Coil SRF</b>: inductor self-resonant frequency, modeled as passive parallel winding "
+        "capacitance <code>C_par = 1 / ((2π·SRF)²·L)</code>.<br>"
+        "• <b>Cap ESL</b>: capacitor equivalent series inductance producing realistic UHF stopband flyback."
+    ),
+    "discrete_fit": (
+        "<b>Discrete Fit Optimizer</b><br>"
+        "Locks standard IEC 60063 E-series inductors (E6–E96) and re-tunes capacitors "
+        "(continuous or discrete E-series) to recover passband flatness, return loss, and stopband notch frequencies."
+    ),
+    "seq_zeros": (
+        "<b>Sequence Zeros (Elliptic / Chebyshev-II)</b><br>"
+        "Evaluates all realizable permutations of finite transmission-zero tanks (<code>k!</code> orderings) "
+        "to minimize inductor/capacitor value spread or finite-Q passband insertion loss."
     ),
     "r0": (
         "<b>Reference Impedance R0</b>: source and load termination impedance for passive LC ladders "
@@ -363,6 +387,9 @@ HELP_TITLES: dict[str, str] = {
     "analog_mode": "Analog Circuit Topology",
     "balanced": "Balanced Differential Mode",
     "coupled_l": "Coupled-Resonator Inductance",
+    "parasitics": "Parasitic SRF / DCR / ESL",
+    "discrete_fit": "Discrete Fit Optimizer",
+    "seq_zeros": "Sequence Zeros Optimizer",
     "r0": "Impedance (R0)",
     "ql": "Inductor Q_L",
     "qc": "Capacitor Q_C",
@@ -402,6 +429,9 @@ HELP_DOCS_TAB: dict[str, str] = {
     "analog_mode": "math",
     "balanced": "realworld",
     "coupled_l": "math",
+    "parasitics": "realworld",
+    "discrete_fit": "realworld",
+    "seq_zeros": "math",
     "r0": "realworld",
     "ql": "realworld",
     "qc": "realworld",
@@ -650,13 +680,17 @@ class _AutoPopupComboBox(CleanComboBox):
 
 
 class _CleanDoubleSpinBox(QDoubleSpinBox):
-    """QDoubleSpinBox with C-locale decimals and trimmed trailing zeros."""
+    """QDoubleSpinBox with C-locale decimals, trimmed trailing zeros, and scroll-wheel guard."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setLocale(QLocale.c())
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setMinimumWidth(78)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
     def textFromValue(self, value: float) -> str:
         text = f"{value:.{self.decimals()}f}"
@@ -858,6 +892,48 @@ class _UnitSpinBox(QWidget):
             self.valueChanged.emit(cur)
 
 
+@dataclass(frozen=True)
+class _ParamIssue:
+    """Actionable parameter validation issue with a recommended fix."""
+
+    field_key: str
+    field_label: str
+    message: str
+    recommendation: str
+    fix_label: str
+    apply_fix: Callable[[], None]
+    extra_keys: tuple[str, ...] = ()
+
+
+def _nice_freq_in_range(
+    val: float,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+    avoid: float | None = None,
+) -> float:
+    """Round *val* to clean significant digits while staying strictly inside ``(lo, hi)``."""
+    if not (math.isfinite(val) and val > 0.0):
+        return 1000.0
+
+    def _valid(cand: float) -> bool:
+        if not (math.isfinite(cand) and cand > 0.0):
+            return False
+        if lo is not None and not (cand > lo):
+            return False
+        if hi is not None and not (cand < hi):
+            return False
+        if avoid is not None and abs(cand - avoid) <= 1e-3 * max(abs(avoid), 1.0):
+            return False
+        return True
+
+    for sig in (3, 4, 5):
+        cand = float(f"{val:.{sig}g}")
+        if _valid(cand):
+            return cand
+    return val
+
+
 # ---------------------------------------------------------------------------
 # Main Workbench Window
 # ---------------------------------------------------------------------------
@@ -908,6 +984,7 @@ class FilterBenchWindow(QMainWindow):
         self._last_approx_label: str = "Butterworth"
         self._last_plot_data: dict[str, Any] = {}
         self._touchstone_overlay: dict[str, Any] | None = None
+        self._zero_order: tuple[int, ...] | None = None
 
         self._layout_mode: str = "side_by_side"
         self._prev_split_layout: str = "side_by_side"
@@ -929,6 +1006,10 @@ class FilterBenchWindow(QMainWindow):
         self.rows: dict[str, QWidget] = {}
         self._row_forms: dict[str, tuple[QFormLayout, QWidget]] = {}
         self._help_widgets: dict[QWidget, str] = {}
+        self._active_param_issue: _ParamIssue | None = None
+        self._last_net_issue: _ParamIssue | None = None
+        self._invalid_widgets: list[QWidget] = []
+        self._saved_invalid_tooltips: dict[QWidget, str] = {}
         self._docs_dialog: DocsDialog | None = None
         self._settings_dialog: SettingsDialog | None = None
 
@@ -1128,6 +1209,15 @@ class FilterBenchWindow(QMainWindow):
         act_deq = QAction("Delay Equalizer (All-Pass)…", self)
         act_deq.triggered.connect(self._on_open_delay_equalizer)
         self.menu_tools.addAction(act_deq)
+
+        self.menu_tools.addSeparator()
+        act_fit = QAction("Discrete Fit Optimizer (Lock Coils, Tune Caps)…", self)
+        act_fit.triggered.connect(self._on_open_discrete_fit)
+        self.menu_tools.addAction(act_fit)
+
+        act_sz = QAction("Sequence Zeros (Elliptic / Cheb-II)…", self)
+        act_sz.triggered.connect(self._on_open_sequence_zeros)
+        self.menu_tools.addAction(act_sz)
 
         self.menu_tools.addSeparator()
         act_tools_s2p = QAction("Import / Overlay Touchstone (.s2p / .s1p)…", self)
@@ -1399,19 +1489,25 @@ class FilterBenchWindow(QMainWindow):
 
         outer.addWidget(header)
 
-        # --- Always-Visible Sync / Pending Status Strip (zero GUI shift) ----
+        # --- Always-Visible Sync / Pending / Validation Strip (zero GUI shift) ----
         self.pending_banner = QFrame(self)
         self.pending_banner.setObjectName("PendingBanner")
         self.pending_banner.setFixedHeight(26)
         pblay = QHBoxLayout(self.pending_banner)
-        pblay.setContentsMargins(12, 0, 12, 0)
-        pblay.setSpacing(6)
+        pblay.setContentsMargins(12, 0, 10, 0)
+        pblay.setSpacing(8)
         self.lbl_pending = QLabel(
             "✓ Synced — schematic, BOM & charts match current parameters.",
             self.pending_banner,
         )
         self.lbl_pending.setObjectName("PendingLabel")
         pblay.addWidget(self.lbl_pending, 1)
+        self.btn_apply_fix = QPushButton("", self.pending_banner)
+        self.btn_apply_fix.setObjectName("BannerFixButton")
+        self.btn_apply_fix.setFixedHeight(20)
+        self.btn_apply_fix.setVisible(False)
+        self.btn_apply_fix.clicked.connect(self._on_apply_param_fix)
+        pblay.addWidget(self.btn_apply_fix, 0)
         outer.addWidget(self.pending_banner)
 
         # --- Main 3-Pane IDE Horizontal Splitter ----------------------------
@@ -1664,6 +1760,89 @@ class FilterBenchWindow(QMainWindow):
         self.ck_swap_end_lc.setChecked(False)
         form_an.addRow("", self.ck_swap_end_lc)
         self._register_help(self.ck_swap_end_lc, "coupled_l")
+
+        # Real-World Parasitics (SRF / DCR / ESL) — compact collapsible toggle
+        self.ck_parasitics = ToggleSwitch("Parasitics (SRF/DCR/ESL)", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_parasitics)
+        self.ck_parasitics.setChecked(False)
+        self.ck_parasitics.setToolTip("Model coil DC resistance (DCR), inductor SRF, and capacitor ESL")
+        form_an.addRow("", self.ck_parasitics)
+        self._register_help(self.ck_parasitics, "parasitics")
+
+        self.sp_dcr = _UnitSpinBox(
+            OHM_UNITS, min_base=0.0, max_base=1e6, default_base=0.0, decimals=3
+        )
+        self.sp_dcr.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_dcr.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_dcr.unit_combo.setFixedWidth(64)
+        form_an.addRow("Coil DCR", self.sp_dcr)
+        self._register_help(self.sp_dcr, "parasitics")
+
+        srf_box = QWidget()
+        srf_box.setObjectName("RowWrap")
+        srf_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        srfl = QHBoxLayout(srf_box)
+        srfl.setContentsMargins(0, 0, 0, 0)
+        srfl.setSpacing(6)
+        self.ck_srf = ToggleSwitch("", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_srf)
+        self.sp_srf = _UnitSpinBox(
+            FREQ_UNITS, min_base=1.0, max_base=1e12, default_base=500e6, decimals=3
+        )
+        self.sp_srf.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_srf.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_srf.unit_combo.setFixedWidth(66)
+        self.sp_srf.setEnabled(False)
+        srfl.addWidget(self.ck_srf)
+        srfl.addWidget(self.sp_srf, 1)
+        self._srf_row = srf_box
+        form_an.addRow("Coil SRF", srf_box)
+        self._register_help(self.ck_srf, "parasitics")
+        self._register_help(self.sp_srf, "parasitics")
+
+        esl_box = QWidget()
+        esl_box.setObjectName("RowWrap")
+        esl_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        esll = QHBoxLayout(esl_box)
+        esll.setContentsMargins(0, 0, 0, 0)
+        esll.setSpacing(6)
+        self.ck_esl = ToggleSwitch("", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_esl)
+        self.sp_esl = _UnitSpinBox(
+            IND_UNITS, min_base=0.0, max_base=1.0, default_base=0.5e-9, decimals=3
+        )
+        self.sp_esl.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_esl.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_esl.unit_combo.setFixedWidth(64)
+        self.sp_esl.setEnabled(False)
+        esll.addWidget(self.ck_esl)
+        esll.addWidget(self.sp_esl, 1)
+        self._esl_row = esl_box
+        form_an.addRow("Cap ESL", esl_box)
+        self._register_help(self.ck_esl, "parasitics")
+        self._register_help(self.sp_esl, "parasitics")
+
+        # Quick Phase-3 RF Tuning buttons (Discrete Fit + Sequence Zeros)
+        tune_box = QWidget()
+        tune_box.setObjectName("RowWrap")
+        tulay = QHBoxLayout(tune_box)
+        tulay.setContentsMargins(0, 2, 0, 0)
+        tulay.setSpacing(6)
+        self.btn_discrete_fit = QPushButton("Discrete Fit…", tune_box)
+        self.btn_discrete_fit.setObjectName("ToolButton")
+        self.btn_discrete_fit.setToolTip("Lock E-series inductors and re-tune capacitors to recover passband, S11 & notches")
+        self.btn_discrete_fit.clicked.connect(self._on_open_discrete_fit)
+        self._register_help(self.btn_discrete_fit, "discrete_fit")
+        tulay.addWidget(self.btn_discrete_fit, 1)
+
+        self.btn_seq_zeros = QPushButton("Seq Zeros…", tune_box)
+        self.btn_seq_zeros.setObjectName("ToolButton")
+        self.btn_seq_zeros.setToolTip("Rank & choose optimal tank zero ordering for odd-N Elliptic / Chebyshev-II LC ladders")
+        self.btn_seq_zeros.clicked.connect(self._on_open_sequence_zeros)
+        self._register_help(self.btn_seq_zeros, "seq_zeros")
+        tulay.addWidget(self.btn_seq_zeros, 1)
+        self._tune_row = tune_box
+        form_an.addRow("", tune_box)
 
         self.sp_cap_nf = _UnitSpinBox(
             CAP_NF_UNITS, min_base=1e-3, max_base=1e7, default_base=10.0, decimals=6
@@ -2307,11 +2486,15 @@ class FilterBenchWindow(QMainWindow):
         self.cb_window.currentIndexChanged.connect(self._sync_visibility)
         self.cb_analog_mode.currentIndexChanged.connect(self._sync_visibility)
         self.ck_auto_order.toggled.connect(self._sync_visibility)
+        self.sp_order.valueChanged.connect(self._sync_visibility)
         self.ck_asym.toggled.connect(self._sync_visibility)
         self.ck_ql.toggled.connect(lambda on: self.sp_ql.setEnabled(on))
         self.ck_qc.toggled.connect(lambda on: self.sp_qc.setEnabled(on))
         self.ck_end_coupled.toggled.connect(self._sync_visibility)
         self.ck_coupled_auto_l.toggled.connect(self._sync_visibility)
+        self.ck_parasitics.toggled.connect(self._sync_visibility)
+        self.ck_srf.toggled.connect(lambda on: self.sp_srf.setEnabled(on))
+        self.ck_esl.toggled.connect(lambda on: self.sp_esl.setEnabled(on))
 
         # Parameter-change tracking (marks project dirty AND flags Pending Synthesis!)
         for cb in (
@@ -2322,16 +2505,20 @@ class FilterBenchWindow(QMainWindow):
         for sp in (
             self.sp_order, self.sp_order_hi, self.sp_cutoff, self.sp_cutoff2,
             self.sp_rp, self.sp_rs, self.sp_fstop, self.sp_r0, self.sp_ql,
-            self.sp_qc, self.sp_coupled_l, self.sp_cap_nf, self.sp_notch_q,
-            self.sp_fs, self.sp_taps, self.sp_beta,
+            self.sp_qc, self.sp_coupled_l, self.sp_dcr, self.sp_srf, self.sp_esl,
+            self.sp_cap_nf, self.sp_notch_q, self.sp_fs, self.sp_taps, self.sp_beta,
         ):
             sp.valueChanged.connect(self._on_param_edited)
         self.ed_notches.textChanged.connect(self._on_param_edited)
         for ck in (
             self.ck_auto_order, self.ck_asym, self.ck_ql, self.ck_qc, self.ck_q_const,
             self.ck_balanced, self.ck_end_coupled, self.ck_coupled_auto_l, self.ck_swap_end_lc,
+            self.ck_parasitics, self.ck_srf, self.ck_esl,
         ):
             ck.toggled.connect(self._on_param_edited)
+
+        # Block mouse-wheel / trackpad scroll from changing field values so panels scroll cleanly
+        disable_wheel_scroll(self)
 
     def _freq_spin(self, default: float) -> _UnitSpinBox:
         return _UnitSpinBox(
@@ -2527,6 +2714,446 @@ class FilterBenchWindow(QMainWindow):
             self._set_pending_synthesis(True)
         self._record_undo_step("Parameter Change")
 
+    def _repolish_widget(self, w: QWidget) -> None:
+        w.style().unpolish(w)
+        w.style().polish(w)
+        w.update()
+
+    def _field_highlight_targets(self, field_key: str) -> list[QWidget]:
+        """Return concrete input widget(s) and form row QLabel to highlight for *field_key*."""
+        targets: list[QWidget] = []
+        form: QFormLayout | None = None
+        row_widget: QWidget | None = None
+
+        if field_key in self._row_forms:
+            form, row_widget = self._row_forms[field_key]
+        elif field_key == "notches":
+            form, row_widget = self._form_an, self.ed_notches
+        elif field_key == "coupled_l":
+            form, row_widget = self._form_an, self._coupled_l_row
+        elif field_key == "r0":
+            form, row_widget = self._form_an, self._r0_row
+
+        if form is not None and row_widget is not None:
+            lbl = form.labelForField(row_widget)
+            if isinstance(lbl, QWidget):
+                targets.append(lbl)
+
+        if field_key == "order":
+            if self.sp_order.isEnabled():
+                targets.append(self.sp_order)
+        elif field_key == "coupled_l":
+            targets.extend([self.sp_coupled_l.spin, self.sp_coupled_l.unit_combo])
+        elif isinstance(row_widget, _UnitSpinBox):
+            targets.extend([row_widget.spin, row_widget.unit_combo])
+        elif row_widget is not None:
+            targets.append(row_widget)
+
+        return targets
+
+    def _clear_param_highlights(self) -> None:
+        for w in self._invalid_widgets:
+            w.setProperty("invalid", "false")
+            if w in self._saved_invalid_tooltips:
+                w.setToolTip(self._saved_invalid_tooltips[w])
+            self._repolish_widget(w)
+        self._invalid_widgets.clear()
+        self._saved_invalid_tooltips.clear()
+        self._active_param_issue = None
+        self.btn_apply_fix.setVisible(False)
+        for w in (self.pending_banner, self.lbl_pending, self.lbl_verify, self.activity_pill):
+            if w.property("state") == "error":
+                w.setProperty("state", "pending" if self._pending_synthesis else "synced")
+                self._repolish_widget(w)
+
+    def _apply_param_issue(
+        self, issue: _ParamIssue | None, *, from_design_error: bool = False
+    ) -> None:
+        self._clear_param_highlights()
+        if issue is None:
+            return
+        self._active_param_issue = issue
+        tip = (
+            f"Invalid {issue.field_label}: {issue.message}. "
+            f"Recommended: {issue.recommendation}."
+        )
+        seen: set[int] = set()
+        for key in (issue.field_key, *issue.extra_keys):
+            for w in self._field_highlight_targets(key):
+                if id(w) in seen:
+                    continue
+                seen.add(id(w))
+                self._saved_invalid_tooltips[w] = w.toolTip()
+                w.setProperty("invalid", "true")
+                w.setToolTip(tip)
+                self._repolish_widget(w)
+                self._invalid_widgets.append(w)
+
+        banner_txt = (
+            f"✗ {issue.field_label}: {issue.message}  ·  "
+            f"Recommended: {issue.recommendation}"
+        )
+        self.lbl_pending.setText(banner_txt)
+        self.lbl_pending.setToolTip(banner_txt)
+        self.btn_apply_fix.setText(issue.fix_label)
+        self.btn_apply_fix.setToolTip(
+            f"Set {issue.field_label} to {issue.recommendation} and synthesize"
+        )
+        self.btn_apply_fix.setVisible(True)
+        for w in (self.pending_banner, self.lbl_pending, self.lbl_verify, self.activity_pill):
+            w.setProperty("state", "error")
+            self._repolish_widget(w)
+        if not from_design_error:
+            self.lbl_verify.setText(f"✗ Check {issue.field_label}")
+        self.lbl_activity.setText(
+            f"✗ Check {issue.field_label} · Rec: {issue.recommendation}"
+        )
+
+    def _on_apply_param_fix(self) -> None:
+        issue = self._active_param_issue
+        if issue is None:
+            return
+        self._loading_state = True
+        try:
+            issue.apply_fix()
+            self._sync_visibility()
+        finally:
+            self._loading_state = False
+
+        self._mark_dirty()
+        next_issue = self._validate_current_params()
+        if next_issue is not None:
+            self._set_pending_synthesis(True)
+            self._append_log(
+                "FIX",
+                f"Applied recommended {issue.field_label} = {issue.recommendation}; "
+                f"next check: {next_issue.field_label}",
+            )
+            return
+
+        self.on_design()
+        self._record_undo_step(f"Fix {issue.field_label}")
+        self._append_log(
+            "FIX",
+            f"Applied recommended {issue.field_label} -> {issue.recommendation}",
+        )
+        self.show_toast(f"Applied {issue.field_label} · {issue.recommendation}")
+
+    def _validate_current_params(self) -> _ParamIssue | None:
+        """Check current GUI controls and return the first actionable issue + recommendation."""
+        domain = self.cb_domain.currentData()
+        ftype = self._current_ftype()
+        approx = self._current_approx()
+        is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+        is_digital = domain in ("iir", "fir")
+        f1 = float(self.sp_cutoff.value())
+        f2 = float(self.sp_cutoff2.value())
+        fs = float(self.sp_fs.value())
+        nyq = 0.5 * fs
+
+        # 1. Digital FIR: Highpass / Bandstop require an odd tap count
+        if domain == "fir" and ftype in (FilterType.HIGHPASS, FilterType.BANDSTOP):
+            taps = int(self.sp_taps.value())
+            if taps % 2 == 0:
+                rec_taps = taps + 1 if taps < self.sp_taps.maximum() else taps - 1
+                return _ParamIssue(
+                    field_key="taps",
+                    field_label="FIR Taps",
+                    message=f"{ftype.value.title()} FIR requires an odd tap count (got {taps})",
+                    recommendation=f"{rec_taps} taps",
+                    fix_label=f"Use {rec_taps} taps",
+                    apply_fix=lambda v=rec_taps: self.sp_taps.setValue(v),
+                )
+
+        # 2. Digital Nyquist bound on Cutoff / Upper f_2
+        if is_digital:
+            f_hi = max(f1, f2) if is_band else f1
+            if f_hi >= nyq:
+                mult = 10.0 if (domain == "iir" and self.cb_method.currentData() == "impulse-invariant") else 4.0
+                rec_fs = _nice_freq_in_range(min(1e12, f_hi * mult), lo=2.0 * f_hi)
+                if rec_fs > 2.0 * f_hi:
+                    rec_str = format_si(rec_fs, "Hz", 4)
+                    return _ParamIssue(
+                        field_key="fs",
+                        field_label="Sample f_s",
+                        message=(
+                            f"must exceed 2×{format_si(f_hi, 'Hz', 4)} "
+                            f"(current Nyquist = {format_si(nyq, 'Hz', 4)})"
+                        ),
+                        recommendation=rec_str,
+                        fix_label=f"Use {rec_str}",
+                        apply_fix=lambda v=rec_fs: self.sp_fs.setValue(v),
+                    )
+                rec_fc = _nice_freq_in_range(0.25 * fs, lo=1e-3, hi=nyq)
+                rec_str = format_si(rec_fc, "Hz", 4)
+                return _ParamIssue(
+                    field_key="cutoff",
+                    field_label="Cutoff f_c",
+                    message=f"must be below Nyquist ({format_si(nyq, 'Hz', 4)})",
+                    recommendation=rec_str,
+                    fix_label=f"Use {rec_str}",
+                    apply_fix=lambda v=rec_fc: self.sp_cutoff.setValue(v),
+                )
+
+        # 3. Bandpass / Bandstop inverted band edges (Upper f_2 <= Cutoff f_c)
+        if is_band and f2 <= f1:
+            if is_digital and f1 < nyq:
+                raw_f2 = min(f1 * 2.0, 0.5 * (f1 + nyq))
+                rec_f2 = _nice_freq_in_range(raw_f2, lo=f1, hi=nyq)
+            else:
+                rec_f2 = _nice_freq_in_range(min(1e12, max(f1 * 2.0, f1 + 1.0)), lo=f1)
+            rec_str = format_si(rec_f2, "Hz", 4)
+            return _ParamIssue(
+                field_key="cutoff2",
+                field_label="Upper f_2",
+                message=f"must be greater than Cutoff f_c ({format_si(f1, 'Hz', 4)})",
+                recommendation=rec_str,
+                fix_label=f"Use {rec_str}",
+                apply_fix=lambda v=rec_f2: self.sp_cutoff2.setValue(v),
+            )
+
+        # 4. Non-FIR checks: Auto-order family, Rs > Rp, Stop f_stop region
+        if domain != "fir":
+            asym = (ftype is FilterType.BANDPASS) and self.ck_asym.isChecked()
+            auto = (not asym) and self.ck_auto_order.isChecked()
+            rp = float(self.sp_rp.value())
+            rs = float(self.sp_rs.value())
+
+            if auto and approx in (Approximation.BESSEL, Approximation.CHEBYSHEV2):
+                ap_name = "Bessel" if approx is Approximation.BESSEL else "Chebyshev II"
+                cur_n = int(self.sp_order.value())
+                return _ParamIssue(
+                    field_key="order",
+                    field_label="Order (N) · Auto",
+                    message=f"auto-order is not supported for {ap_name}",
+                    recommendation=f"disable Auto (manual N={cur_n})",
+                    fix_label="Use Manual Order",
+                    apply_fix=lambda: self.ck_auto_order.setChecked(False),
+                    extra_keys=("approx",),
+                )
+
+            need_rs_gt_rp = (
+                approx is Approximation.ELLIPTIC
+                or (auto and approx is Approximation.CHEBYSHEV1)
+            )
+            if need_rs_gt_rp and rs <= rp:
+                rec_rs = min(200.0, max(40.0, float(math.ceil(rp + 20.0))))
+                return _ParamIssue(
+                    field_key="rs",
+                    field_label="Stop Rs",
+                    message=f"must exceed Ripple Rp ({rp:g} dB)",
+                    recommendation=f"{rec_rs:g} dB",
+                    fix_label=f"Use {rec_rs:g} dB",
+                    apply_fix=lambda v=rec_rs: self.sp_rs.setValue(v),
+                )
+
+            if auto:
+                fstop = float(self.sp_fstop.value())
+                f1_s = format_si(f1, "Hz", 4)
+                f2_s = format_si(f2, "Hz", 4)
+
+                if ftype is FilterType.LOWPASS and fstop <= f1:
+                    raw = min(f1 * 1.5, 0.5 * (f1 + nyq)) if is_digital else min(1e12, f1 * 1.5)
+                    rec = _nice_freq_in_range(raw, lo=f1, hi=nyq if is_digital else None)
+                    rec_s = format_si(rec, "Hz", 4)
+                    return _ParamIssue(
+                        field_key="fstop",
+                        field_label="Stop f_stop",
+                        message=f"lowpass auto-order needs Stop f_stop > {f1_s}",
+                        recommendation=rec_s,
+                        fix_label=f"Use {rec_s}",
+                        apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+                    )
+
+                if ftype is FilterType.HIGHPASS and fstop >= f1:
+                    rec = _nice_freq_in_range(max(1e-3, f1 * 0.6), lo=1e-3, hi=f1)
+                    rec_s = format_si(rec, "Hz", 4)
+                    return _ParamIssue(
+                        field_key="fstop",
+                        field_label="Stop f_stop",
+                        message=f"highpass auto-order needs Stop f_stop < {f1_s}",
+                        recommendation=rec_s,
+                        fix_label=f"Use {rec_s}",
+                        apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+                    )
+
+                if ftype is FilterType.BANDPASS and (f1 <= fstop <= f2):
+                    if is_digital:
+                        if f2 < nyq * 0.92:
+                            raw = min(f2 * 1.5, 0.5 * (f2 + nyq))
+                            rec = _nice_freq_in_range(raw, lo=f2, hi=nyq)
+                        else:
+                            rec = _nice_freq_in_range(max(1e-3, f1 * 0.6), lo=1e-3, hi=f1)
+                    else:
+                        rec = _nice_freq_in_range(min(1e12, f2 * 1.5), lo=f2)
+                    rec_s = format_si(rec, "Hz", 4)
+                    return _ParamIssue(
+                        field_key="fstop",
+                        field_label="Stop f_stop",
+                        message=f"bandpass auto-order needs Stop f_stop outside [{f1_s}, {f2_s}]",
+                        recommendation=rec_s,
+                        fix_label=f"Use {rec_s}",
+                        apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+                    )
+
+                if ftype is FilterType.BANDSTOP:
+                    f0 = math.sqrt(f1 * f2)
+                    raw_bs = f1 * ((f2 / f1) ** 0.30)
+                    rec = _nice_freq_in_range(raw_bs, lo=f1, hi=f2, avoid=f0)
+                    rec_s = format_si(rec, "Hz", 4)
+                    if not (f1 < fstop < f2):
+                        return _ParamIssue(
+                            field_key="fstop",
+                            field_label="Stop f_stop",
+                            message=f"must be inside rejection band ({f1_s}, {f2_s})",
+                            recommendation=rec_s,
+                            fix_label=f"Use {rec_s}",
+                            apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+                        )
+                    if abs(fstop - f0) <= 1e-6 * max(f0, 1.0):
+                        return _ParamIssue(
+                            field_key="fstop",
+                            field_label="Stop f_stop",
+                            message="sits on the center notch pole (∞ dB); offset inside rejection band",
+                            recommendation=rec_s,
+                            fix_label=f"Use {rec_s}",
+                            apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+                        )
+
+                if is_digital and fstop >= nyq:
+                    if ftype is FilterType.LOWPASS:
+                        rec = _nice_freq_in_range(0.5 * (f1 + nyq), lo=f1, hi=nyq)
+                    elif ftype is FilterType.BANDPASS:
+                        rec = _nice_freq_in_range(0.5 * (f2 + nyq), lo=f2, hi=nyq)
+                    else:
+                        rec = _nice_freq_in_range(0.4 * fs, lo=1e-3, hi=nyq)
+                    rec_s = format_si(rec, "Hz", 4)
+                    return _ParamIssue(
+                        field_key="fstop",
+                        field_label="Stop f_stop",
+                        message=f"must be below Nyquist ({format_si(nyq, 'Hz', 4)})",
+                        recommendation=rec_s,
+                        fix_label=f"Use {rec_s}",
+                        apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+                    )
+
+        # 5. Active op-amp optional Tx Zeros syntax
+        if domain == "analog" and self.cb_analog_mode.currentData() == "active":
+            raw_notches = self.ed_notches.text().strip()
+            if raw_notches:
+                try:
+                    _parse_notch_freqs(raw_notches)
+                except ValueError:
+                    ex_f = format_si(f1 * 2.0, "Hz", 3)
+                    return _ParamIssue(
+                        field_key="notches",
+                        field_label="Tx Zeros",
+                        message="invalid frequency syntax (use comma-separated values like 60 Hz, 180 Hz)",
+                        recommendation=f"e.g. {ex_f} (or clear)",
+                        fix_label="Clear Tx Zeros",
+                        apply_fix=lambda: self.ed_notches.setText(""),
+                    )
+
+        return None
+
+    def _diagnose_exception(self, exc: Exception) -> _ParamIssue | None:
+        """Fallback parameter diagnosis when synthesis fails at runtime."""
+        msg = str(exc)
+        low = msg.lower()
+        domain = self.cb_domain.currentData()
+        ftype = self._current_ftype()
+        f1 = float(self.sp_cutoff.value())
+        f2 = float(self.sp_cutoff2.value())
+        is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+
+        if isinstance(exc, MaxOrderError):
+            if "gain" in low or "representable" in low:
+                rec_rs = max(20.0, round(float(self.sp_rs.value()) - 15.0, 1))
+                return _ParamIssue(
+                    field_key="rs",
+                    field_label="Stop Rs",
+                    message="spec requires an order whose gain overflows float64; relax Stop Rs or use manual order",
+                    recommendation=f"{rec_rs:g} dB",
+                    fix_label=f"Use {rec_rs:g} dB",
+                    apply_fix=lambda v=rec_rs: self.sp_rs.setValue(v),
+                )
+            if ftype is FilterType.LOWPASS:
+                rec = _nice_freq_in_range(max(self.sp_fstop.value() * 1.5, f1 * 2.0), lo=f1)
+            elif ftype is FilterType.HIGHPASS:
+                rec = _nice_freq_in_range(min(self.sp_fstop.value() * 0.6, f1 * 0.5), lo=1e-3, hi=f1)
+            elif ftype is FilterType.BANDPASS:
+                rec = _nice_freq_in_range(max(self.sp_fstop.value() * 1.5, f2 * 2.0), lo=f2)
+            else:
+                f0 = math.sqrt(f1 * f2)
+                rec = _nice_freq_in_range(f1 * ((f2 / f1) ** 0.42), lo=f1, hi=f2, avoid=f0)
+            rec_s = format_si(rec, "Hz", 4)
+            return _ParamIssue(
+                field_key="fstop",
+                field_label="Stop f_stop",
+                message="transition band is too sharp for order ≤ 64; widen Stop f_stop",
+                recommendation=rec_s,
+                fix_label=f"Use {rec_s}",
+                apply_fix=lambda v=rec: self.sp_fstop.setValue(v),
+            )
+
+        if domain == "iir" and ("aliases" in low or "nyquist" in low):
+            f_hi = max(f1, f2) if is_band else f1
+            rec_fs = _nice_freq_in_range(min(1e12, max(self.sp_fs.value() * 2.0, f_hi * 10.0)), lo=2.0 * f_hi)
+            rec_s = format_si(rec_fs, "Hz", 4)
+            return _ParamIssue(
+                field_key="fs",
+                field_label="Sample f_s",
+                message="too low for this digital transform (aliasing near Nyquist)",
+                recommendation=rec_s,
+                fix_label=f"Use {rec_s}",
+                apply_fix=lambda v=rec_fs: self.sp_fs.setValue(v),
+            )
+
+        if domain == "iir" and ("strictly proper" in low or "highpass" in low or "bandstop" in low or "impulse" in low):
+            return _ParamIssue(
+                field_key="method",
+                field_label="Transform",
+                message="sampled transform does not support this response shape",
+                recommendation="bilinear",
+                fix_label="Use bilinear",
+                apply_fix=lambda: self.cb_method.setCurrentIndex(max(0, self.cb_method.findData("bilinear"))),
+            )
+
+        if "rs_db > rp_db" in low:
+            rec_rs = min(200.0, max(40.0, float(math.ceil(self.sp_rp.value() + 20.0))))
+            return _ParamIssue(
+                field_key="rs",
+                field_label="Stop Rs",
+                message=f"must exceed Ripple Rp ({self.sp_rp.value():g} dB)",
+                recommendation=f"{rec_rs:g} dB",
+                fix_label=f"Use {rec_rs:g} dB",
+                apply_fix=lambda v=rec_rs: self.sp_rs.setValue(v),
+            )
+
+        if "odd number of taps" in low:
+            rec_t = int(self.sp_taps.value()) + 1
+            return _ParamIssue(
+                field_key="taps",
+                field_label="FIR Taps",
+                message="must be an odd integer for this response",
+                recommendation=f"{rec_t} taps",
+                fix_label=f"Use {rec_t} taps",
+                apply_fix=lambda v=rec_t: self.sp_taps.setValue(v),
+            )
+
+        if "order" in low and domain != "fir":
+            rec_n = max(2, min(12, int(self.sp_order.value()) // 2 or 4))
+            return _ParamIssue(
+                field_key="order",
+                field_label="Order (N)",
+                message="exceeds numerical stability limit for this configuration",
+                recommendation=f"N={rec_n}",
+                fix_label=f"Use N={rec_n}",
+                apply_fix=lambda v=rec_n: self.sp_order.setValue(v),
+            )
+
+        return None
+
     def _set_pending_synthesis(self, pending: bool) -> None:
         self._pending_synthesis = pending
         self.btn_design.setText("Synthesize && Analyze ●" if pending else "Synthesize && Analyze")
@@ -2535,6 +3162,7 @@ class FilterBenchWindow(QMainWindow):
             if pending
             else "✓ Synced — schematic, BOM & charts match current parameters."
         )
+        self.lbl_pending.setToolTip("")
         for w in (
             self.pending_banner,
             self.lbl_pending,
@@ -2544,15 +3172,22 @@ class FilterBenchWindow(QMainWindow):
             self.activity_pill,
         ):
             w.setProperty("pending", "true" if pending else "false")
-            w.style().unpolish(w)
-            w.style().polish(w)
+            w.setProperty("state", "pending" if pending else "synced")
+            self._repolish_widget(w)
         if pending:
             self.lbl_verify.setText("● Pending")
             self.lbl_activity.setText("● Parameters modified · Press ▶ to synthesize")
+            issue = self._validate_current_params()
+            self._apply_param_issue(issue, from_design_error=False)
         else:
+            self._clear_param_highlights()
             self._update_activity_pill()
 
     def _update_activity_pill(self) -> None:
+        if self._active_param_issue is not None:
+            iss = self._active_param_issue
+            self.lbl_activity.setText(f"✗ Check {iss.field_label} · Rec: {iss.recommendation}")
+            return
         badge = self.lbl_verify.text()
         if self._last_spec is not None:
             _short_ap = {
@@ -3255,6 +3890,15 @@ class FilterBenchWindow(QMainWindow):
                 parts += ["--lc-q-cap", f"{self.sp_qc.value():g}"]
             if (self.ck_ql.isChecked() or self.ck_qc.isChecked()) and self.ck_q_const.isChecked():
                 parts += ["--lc-q-const"]
+            if self.ck_parasitics.isChecked():
+                if self.sp_dcr.value() > 0.0:
+                    parts += ["--lc-dcr", f"{self.sp_dcr.value():g}"]
+                if self.ck_srf.isChecked():
+                    parts += ["--lc-srf", f"{self.sp_srf.value():g}"]
+                if self.ck_esl.isChecked() and self.sp_esl.value() > 0.0:
+                    parts += ["--lc-esl", f"{self.sp_esl.value():g}"]
+            if self._zero_order is not None and approx in ("elliptic", "chebyshev2"):
+                parts += ["--lc-zero-order", ",".join(str(i) for i in self._zero_order)]
             ser_l = self.cb_eseries_l.currentData()
             ser_c = self.cb_eseries_c.currentData()
             if ser_l is not None and ser_l == ser_c:
@@ -3434,6 +4078,17 @@ class FilterBenchWindow(QMainWindow):
                 "coupled_l_h": float(self.sp_coupled_l.value()),
                 "end_coupled": bool(self.ck_end_coupled.isChecked()),
                 "swap_end_lc": bool(self.ck_swap_end_lc.isChecked()),
+                "use_parasitics": bool(self.ck_parasitics.isChecked()),
+                "dcr_ohm": float(self.sp_dcr.value()),
+                "use_srf": bool(self.ck_srf.isChecked()),
+                "srf_hz": float(self.sp_srf.value()),
+                "use_esl": bool(self.ck_esl.isChecked()),
+                "esl_h": float(self.sp_esl.value()),
+                "zero_order": (
+                    ",".join(str(i) for i in self._zero_order)
+                    if self._zero_order is not None
+                    else ""
+                ),
                 "cap_nf": float(self.sp_cap_nf.value()),
                 "notch_hz": self.ed_notches.text().strip(),
                 "notch_q": float(self.sp_notch_q.value()),
@@ -3523,6 +4178,28 @@ class FilterBenchWindow(QMainWindow):
             self.ck_end_coupled.setChecked(bool(p["end_coupled"]))
         if "swap_end_lc" in p:
             self.ck_swap_end_lc.setChecked(bool(p["swap_end_lc"]))
+        if "use_parasitics" in p:
+            self.ck_parasitics.setChecked(bool(p["use_parasitics"]))
+        if "dcr_ohm" in p:
+            self.sp_dcr.setValue(float(p["dcr_ohm"]))
+        if "use_srf" in p:
+            self.ck_srf.setChecked(bool(p["use_srf"]))
+            self.sp_srf.setEnabled(bool(p["use_srf"]))
+        if "srf_hz" in p:
+            self.sp_srf.setValue(float(p["srf_hz"]))
+        if "use_esl" in p:
+            self.ck_esl.setChecked(bool(p["use_esl"]))
+            self.sp_esl.setEnabled(bool(p["use_esl"]))
+        if "esl_h" in p:
+            self.sp_esl.setValue(float(p["esl_h"]))
+        if "zero_order" in p:
+            raw_z = str(p["zero_order"] or "").strip()
+            self._zero_order = (
+                tuple(int(t.strip()) for t in raw_z.split(",") if t.strip())
+                if raw_z else None
+            )
+        else:
+            self._zero_order = None
         if "cap_nf" in p:
             self.sp_cap_nf.setValue(float(p["cap_nf"]))
         if "notch_hz" in p:
@@ -3974,6 +4651,20 @@ class FilterBenchWindow(QMainWindow):
             self._form_an.setRowVisible(self.ck_end_coupled, is_coupled)
             self._form_an.setRowVisible(self._coupled_l_row, is_coupled)
             self._form_an.setRowVisible(self.ck_swap_end_lc, is_coupled)
+            self._form_an.setRowVisible(self.ck_parasitics, is_dt_lc)
+            show_par = is_dt_lc and self.ck_parasitics.isChecked()
+            self._form_an.setRowVisible(self.sp_dcr, show_par)
+            self._form_an.setRowVisible(self._srf_row, show_par)
+            self._form_an.setRowVisible(self._esl_row, show_par)
+            self._form_an.setRowVisible(self._tune_row, is_dt_lc)
+            can_seq = (
+                is_dt_lc
+                and approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2)
+                and (not self.ck_auto_order.isChecked())
+                and self.sp_order.value() >= 5
+                and (self.sp_order.value() % 2 == 1)
+            )
+            self.btn_seq_zeros.setEnabled(can_seq)
             if is_coupled:
                 end_on = self.ck_end_coupled.isChecked()
                 self.ck_coupled_auto_l.setEnabled(end_on)
@@ -4011,9 +4702,17 @@ class FilterBenchWindow(QMainWindow):
             order_hi=self.sp_order_hi.value() if asym else None,
         )
 
-    def _set_error(self, msg: str) -> None:
+    def _set_error(self, msg: str, issue: _ParamIssue | None = None) -> None:
         safe = html.escape(str(msg))
-        self.lbl_info.setText(f"<span style='color:red'><b>Error:</b> {safe}</span>")
+        text = f"<span style='color:red'><b>Error:</b> {safe}</span>"
+        if issue is not None:
+            text += (
+                f"<br><span style='color:{html.escape(self._pal['accent'])}'>"
+                f"<b>Check {html.escape(issue.field_label)}:</b> "
+                f"{html.escape(issue.message)} · "
+                f"<b>Recommended: {html.escape(issue.recommendation)}</b></span>"
+            )
+        self.lbl_info.setText(text)
         self.lbl_verify.setText("✗ Error")
 
     def _populate_bom(self, doc: SchematicDocument | None) -> None:
@@ -4047,6 +4746,13 @@ class FilterBenchWindow(QMainWindow):
                 q_tags.append(f"Q_L={self.sp_ql.value():g}")
             if self.ck_qc.isChecked():
                 q_tags.append(f"Q_C={self.sp_qc.value():g}")
+            if self.ck_parasitics.isChecked():
+                if self.sp_dcr.value() > 0.0:
+                    q_tags.append(f"DCR={format_si(self.sp_dcr.value(), 'Ω', 3)}")
+                if self.ck_srf.isChecked():
+                    q_tags.append(f"SRF={format_si(self.sp_srf.value(), 'Hz', 3)}")
+                if self.ck_esl.isChecked() and self.sp_esl.value() > 0.0:
+                    q_tags.append(f"ESL={format_si(self.sp_esl.value(), 'H', 3)}")
             if self.cb_eseries_l.currentData():
                 q_tags.append(f"L:{self.cb_eseries_l.currentData()}")
             if self.cb_eseries_c.currentData():
@@ -4058,8 +4764,9 @@ class FilterBenchWindow(QMainWindow):
     def _synthesize_analog_network(self, spec: FilterSpec, proto) -> str:
         from ..active_cascade import ActiveSynthesisError, active_cascade
         from ..eseries import round_ladder
-        from ..lc import lc_highpass, lc_lowpass, verify_butterworth, with_component_q
+        from ..lc import lc_highpass, lc_lowpass, verify_butterworth, with_component_q, with_parasitics
         from ..lc_band import (
+            band_transform,
             butterworth_bandpass,
             butterworth_bandstop,
             chebyshev_bandpass,
@@ -4258,19 +4965,42 @@ class FilterBenchWindow(QMainWindow):
                     ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db):.1e} dB)"
             elif spec.approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
                 lib = "elliptic" if spec.approx is Approximation.ELLIPTIC else "chebyshev2"
-                if spec.is_band:
-                    lad = stopband_band_ladder(
-                        spec.order, lib, r0, spec.cutoff_hz, spec.cutoff2_hz,
-                        spec.ftype.value, spec.rp_db, spec.rs_db, topology=topo,
+                k_tanks = (spec.order - 1) // 2
+                z_ord = (
+                    self._zero_order
+                    if (
+                        self._zero_order is not None
+                        and spec.order % 2 == 1
+                        and len(self._zero_order) == k_tanks
+                        and set(self._zero_order) == set(range(k_tanks))
                     )
+                    else None
+                )
+                if spec.is_band:
+                    if z_ord is not None:
+                        p_lad = stopband_lc_ladder(
+                            spec.order, approx_label, "lowpass", r0, 1.0 / (2.0 * math.pi),
+                            spec.rp_db, spec.rs_db, topology=topo, zero_order=z_ord,
+                        )
+                        lad = band_transform(p_lad, spec.cutoff_hz, spec.cutoff2_hz, spec.ftype.value)
+                    else:
+                        lad = stopband_band_ladder(
+                            spec.order, lib, r0, spec.cutoff_hz, spec.cutoff2_hz,
+                            spec.ftype.value, spec.rp_db, spec.rs_db, topology=topo,
+                        )
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 500)
                     ver_str = f"✓ ABCD Verified ({verify_stopband_band(lad, f_v, lib, spec.rp_db, spec.rs_db):.1e} dB)"
                 else:
                     lad = stopband_lc_ladder(
                         spec.order, approx_label, spec.ftype.value, r0,
                         spec.cutoff_hz, spec.rp_db, spec.rs_db, topology=topo,
+                        zero_order=z_ord,
                     )
-                    ver_str = "✓ ABCD Verified"
+                    ver_str = (
+                        f"✓ ABCD Verified · seq{z_ord}"
+                        if z_ord is not None
+                        else "✓ ABCD Verified"
+                    )
             elif spec.approx in (Approximation.BESSEL, Approximation.GAUSSIAN, Approximation.LEGENDRE):
                 lad = allpole_lc_ladder(
                     spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
@@ -4318,6 +5048,18 @@ class FilterBenchWindow(QMainWindow):
                 )
                 extra_notes.append(f"Loss model: {model_lbl} (Q_L={q_l or 'inf'}, Q_C={q_c or 'inf'})")
 
+            if self.ck_parasitics.isChecked():
+                dcr_v = float(self.sp_dcr.value())
+                srf_v = float(self.sp_srf.value()) if self.ck_srf.isChecked() else None
+                esl_v = float(self.sp_esl.value()) if self.ck_esl.isChecked() else 0.0
+                if dcr_v > 0.0 or srf_v is not None or esl_v > 0.0:
+                    real_lad = with_parasitics(real_lad, dcr_ohm=dcr_v, srf_hz=srf_v, esl_h=esl_v)
+                    extra_notes.append(
+                        f"Parasitics: DCR={format_si(dcr_v, 'Ω', 3)}, "
+                        f"SRF={format_si(srf_v, 'Hz', 3) if srf_v else '∞'}, "
+                        f"ESL={format_si(esl_v, 'H', 3)}"
+                    )
+
             self._last_lc_real = real_lad
             doc = schematic_from_lc_ladder(
                 real_lad, approx_label=approx_label,
@@ -4331,6 +5073,20 @@ class FilterBenchWindow(QMainWindow):
             report = [f"Verification: {ver_str}"] + extra_notes + [real_lad.describe(approx=approx_label)]
             return "\n".join(report)
         except (StopbandLCError, ValueError, RuntimeError, NotImplementedError) as exc:
+            if (
+                mode in ("lc_coupled_shunt_c", "lc_coupled_series_c")
+                and self.ck_end_coupled.isChecked()
+                and (not self.ck_coupled_auto_l.isChecked())
+                and ("realizable" in str(exc).lower() or "target_l" in str(exc).lower())
+            ):
+                self._last_net_issue = _ParamIssue(
+                    field_key="coupled_l",
+                    field_label="Coil L",
+                    message=str(exc),
+                    recommendation="Auto L (within realizable bounds)",
+                    fix_label="Use Auto L",
+                    apply_fix=lambda: self.ck_coupled_auto_l.setChecked(True),
+                )
             self.schematic_view.set_document(None, empty_message=f"LC synthesis unavailable: {exc}")
             self._populate_bom(None)
             self.lbl_verify.setText("Prototype Only")
@@ -4342,6 +5098,7 @@ class FilterBenchWindow(QMainWindow):
         cli_cmd = self.build_cli_command()
         self.cli_cmd_edit.setText(cli_cmd)
         self.cli_cmd_edit.setCursorPosition(0)
+        self._last_net_issue = None
         self._set_pending_synthesis(False)
         try:
             if domain == "analog":
@@ -4457,12 +5214,21 @@ class FilterBenchWindow(QMainWindow):
             self._redraw_plots()
             if self._last_ringing is not None:
                 self._append_log("RINGING", self._last_ringing.short_summary(), details=self._last_ringing.describe())
+            if self._last_net_issue is not None:
+                self._apply_param_issue(self._last_net_issue, from_design_error=False)
             self._update_activity_pill()
 
         except (ValueError, NotImplementedError, MaxOrderError, OverflowError, RuntimeError) as exc:
-            self._set_error(str(exc))
+            issue = self._validate_current_params() or self._diagnose_exception(exc)
+            self._set_error(str(exc), issue=issue)
+            self._apply_param_issue(issue, from_design_error=True)
             self._update_activity_pill()
-            self._append_log("ERROR", f"Synthesis failed: {exc}", details=f"$ {cli_cmd}")
+            rec_log = (
+                f" | Check {issue.field_label} -> recommended: {issue.recommendation}"
+                if issue is not None
+                else ""
+            )
+            self._append_log("ERROR", f"Synthesis failed: {exc}{rec_log}", details=f"$ {cli_cmd}")
 
     def _on_span_changed(self) -> None:
         if self._loading_state:
@@ -4934,6 +5700,106 @@ class FilterBenchWindow(QMainWindow):
         dlg.exec()
         if dlg.last_report is not None:
             self._append_log("DELAY EQ", f"RMS {dlg.last_report.rms_pct:.3f}%", details=dlg.last_report.describe())
+
+    def _current_parasitic_kwargs(self) -> dict[str, Any]:
+        q_l = self.sp_ql.value() if self.ck_ql.isChecked() else None
+        q_c = self.sp_qc.value() if self.ck_qc.isChecked() else None
+        par_on = self.ck_parasitics.isChecked()
+        return dict(
+            q_coil=q_l,
+            q_cap=q_c,
+            q_const=self.ck_q_const.isChecked(),
+            dcr_ohm=float(self.sp_dcr.value()) if par_on else 0.0,
+            srf_hz=float(self.sp_srf.value()) if (par_on and self.ck_srf.isChecked()) else None,
+            esl_h=float(self.sp_esl.value()) if (par_on and self.ck_esl.isChecked()) else 0.0,
+        )
+
+    def _on_open_discrete_fit(self) -> None:
+        if self._last_lc_ideal is None:
+            QMessageBox.information(
+                self,
+                "Discrete Fit Optimizer",
+                "Synthesize a doubly-terminated Passive LC filter first to run Discrete Fit optimization.",
+            )
+            return
+        ser_l = self.cb_eseries_l.currentData() or "E12"
+        ser_c = self.cb_eseries_c.currentData()
+        dlg = DiscreteFitDialog(
+            ideal_ladder=self._last_lc_ideal,
+            default_series_l=str(ser_l),
+            default_series_c=ser_c,
+            **self._current_parasitic_kwargs(),
+            palette=self._pal,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.Accepted and dlg.applied_ladder is not None:
+            self._last_lc_real = dlg.applied_ladder
+            spec = self._last_spec
+            rep = dlg.last_report
+            badge = (
+                f"✓ Discrete Fit (L={rep.series_l}, C={rep.series_c or 'Opt'})"
+                if rep is not None
+                else "✓ Discrete Fit"
+            )
+            doc = schematic_from_lc_ladder(
+                self._last_lc_real,
+                approx_label=self._last_approx_label,
+                rp_db=spec.rp_db if spec else None,
+                rs_db=spec.rs_db if spec else None,
+                badge=badge,
+            )
+            self._last_doc = doc
+            self.schematic_view.set_document(doc)
+            self._populate_bom(doc)
+            self.lbl_verify.setText("✓ Discrete Fit")
+            self.lbl_verify.setToolTip(badge)
+            self._set_pending_synthesis(False)
+            self._update_info_label_analog()
+            self._redraw_plots()
+            self._mark_dirty()
+            self._record_undo_step("Discrete Fit")
+            if rep is not None:
+                self._append_log("FIT", badge, details=rep.describe())
+            self.show_toast(f"Applied {badge}")
+
+    def _on_open_sequence_zeros(self) -> None:
+        spec = self._last_spec
+        if (
+            spec is None
+            or spec.approx not in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2)
+            or spec.order is None
+            or spec.order < 3
+            or spec.order % 2 == 0
+        ):
+            QMessageBox.information(
+                self,
+                "Sequence Zeros",
+                "Sequence Zeros applies to odd-order (N = 3, 5, 7, 9, 11) Elliptic and Chebyshev-II LC ladders.",
+            )
+            return
+        mode = self.cb_analog_mode.currentData()
+        topo = "t" if mode == "lc_t" else "pi"
+        dlg = SequenceZerosDialog(
+            order=spec.order,
+            approx=spec.approx.value,
+            ftype=spec.ftype.value,
+            r0=self.sp_r0.value(),
+            fc_hz=spec.cutoff_hz,
+            cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
+            rp_db=spec.rp_db,
+            rs_db=spec.rs_db,
+            topology=topo,
+            balanced=bool(self.ck_balanced.isChecked()),
+            **self._current_parasitic_kwargs(),
+            palette=self._pal,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.Accepted and dlg.selected_zero_order is not None:
+            self._zero_order = dlg.selected_zero_order
+            self.on_design()
+            self._mark_dirty()
+            self._record_undo_step(f"Zero Seq {self._zero_order}")
+            self.show_toast(f"Applied zero sequence {self._zero_order}")
 
     def import_touchstone_overlay(self, path: str | Path | None = None) -> bool:
         """Import a Touchstone v1 .s2p/.s1p file and overlay measured S21/S11 onto Bode & Smith."""

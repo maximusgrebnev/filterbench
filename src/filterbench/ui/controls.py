@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListView,
     QSizePolicy,
+    QSlider,
     QStyledItemDelegate,
     QWidget,
 )
@@ -269,18 +271,63 @@ def polish_combo_popup(combo: QComboBox, min_width: int | None = None) -> None:
         popup.setStyleSheet("QFrame#ComboPopupContainer { background: transparent; border: none; }")
 
 
+class NoWheelEventFilter(QObject):
+    """Ignore wheel / trackpad scroll on input fields so the containing panel scrolls instead."""
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Wheel:
+            event.ignore()
+            return True
+        return False
+
+
+def disable_wheel_scroll(root: QWidget) -> None:
+    """Prevent mouse-wheel / touchpad scrolling from mutating spinboxes, combos, or sliders under *root*.
+
+    Ignored wheel events bubble naturally to any enclosing ``QScrollArea`` so
+    two-finger trackpad scrolling over inspector fields smoothly scrolls the
+    panel content without accidentally changing parameter values.
+    """
+    flt = getattr(root, "_no_wheel_filter", None)
+    if flt is None:
+        flt = NoWheelEventFilter(root)
+        setattr(root, "_no_wheel_filter", flt)
+
+    targets: list[QWidget] = []
+    if isinstance(root, (QAbstractSpinBox, QComboBox, QSlider)):
+        targets.append(root)
+    for cls in (QAbstractSpinBox, QComboBox, QSlider):
+        targets.extend(root.findChildren(cls))
+
+    seen: set[int] = set()
+    for w in targets:
+        wid = id(w)
+        if wid in seen:
+            continue
+        seen.add(wid)
+        if getattr(w, "_no_wheel_installed", False):
+            continue
+        w.setFocusPolicy(Qt.StrongFocus)
+        w.installEventFilter(flt)
+        setattr(w, "_no_wheel_installed", True)
+
+
 class CleanComboBox(QComboBox):
     """QComboBox with clean macOS rounded popup (zero black frame or gray item box)."""
 
     def __init__(self, parent: QWidget | None = None, *, min_popup_width: int | None = None):
         super().__init__(parent)
         self._min_popup_width = min_popup_width
+        self.setFocusPolicy(Qt.StrongFocus)
         lv = QListView(self)
         lv.setObjectName("ComboPopupList")
         lv.setItemDelegate(QStyledItemDelegate(lv))
         lv.setFrameShape(QListView.NoFrame)
         lv.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.setView(lv)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
     def required_popup_width(self) -> int:
         fm = QFontMetrics(self.view().font())

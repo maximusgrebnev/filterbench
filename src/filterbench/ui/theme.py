@@ -240,6 +240,13 @@ def build_qss(pal: dict) -> str:
     scroll_h = pal.get("scroll_handle", pal["border"])
     scroll_hov = pal.get("scroll_hover", pal["muted"])
     is_dark = bool(pal.get("is_dark", True))
+    err_color = pal.get("err_color", "#FF453A" if is_dark else "#D70015")
+    err_bg = "rgba(255, 69, 58, 0.14)" if is_dark else "rgba(215, 0, 21, 0.09)"
+    err_border = "rgba(255, 69, 58, 0.38)" if is_dark else "rgba(215, 0, 21, 0.28)"
+    err_fg = "#FF7A72" if is_dark else "#B80012"
+    err_field_bg = "rgba(255, 69, 58, 0.11)" if is_dark else "rgba(215, 0, 21, 0.06)"
+    err_btn_bg = "rgba(255, 69, 58, 0.22)" if is_dark else "rgba(215, 0, 21, 0.11)"
+    err_btn_hov = "rgba(255, 69, 58, 0.35)" if is_dark else "rgba(215, 0, 21, 0.20)"
     suf = "dark" if is_dark else "light"
     up_svg = _asset_url(f"arrow_up_{suf}.svg")
     dn_svg = _asset_url(f"arrow_down_{suf}.svg")
@@ -306,6 +313,10 @@ def build_qss(pal: dict) -> str:
         background-color: {pill_bg};
         border: 1px solid {pal['border']};
     }}
+    QFrame#ActivityPill[state="error"] {{
+        background-color: {err_bg};
+        border: 1px solid {err_border};
+    }}
     QFrame#SegTrack {{
         background-color: {track_bg};
         border: 1px solid {hairline};
@@ -329,6 +340,10 @@ def build_qss(pal: dict) -> str:
         background-color: {warn_bg};
         border-bottom: 1px solid {warn_border};
     }}
+    QFrame#PendingBanner[state="error"] {{
+        background-color: {err_bg};
+        border-bottom: 1px solid {err_border};
+    }}
     QLabel#PendingLabel {{
         background-color: transparent;
         color: {sync_fg};
@@ -337,6 +352,24 @@ def build_qss(pal: dict) -> str:
     }}
     QLabel#PendingLabel[pending="true"] {{
         color: {warn_fg};
+    }}
+    QLabel#PendingLabel[state="error"] {{
+        color: {err_fg};
+        font-weight: 600;
+    }}
+    QPushButton#BannerFixButton {{
+        background-color: {err_btn_bg};
+        color: {err_fg};
+        border: 1px solid {err_border};
+        border-radius: 5px;
+        padding: 0px 9px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QPushButton#BannerFixButton:hover {{
+        background-color: {err_btn_hov};
+        border-color: {err_color};
+        color: {pal['text'] if is_dark else err_fg};
     }}
     QFrame#ContextHelpCard {{
         background-color: {pal['card_bg']};
@@ -459,6 +492,15 @@ def build_qss(pal: dict) -> str:
         color: {warn_fg};
         border: 1px solid {warn_border};
     }}
+    QLabel#VerifyBadge[state="error"] {{
+        background-color: {err_bg};
+        color: {err_fg};
+        border: 1px solid {err_border};
+    }}
+    QLabel[invalid="true"] {{
+        color: {err_fg};
+        font-weight: 600;
+    }}
 
     /* Inputs & Controls — crisp Xcode rounded fields with zero overlapping Fusion borders */
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{
@@ -480,6 +522,11 @@ def build_qss(pal: dict) -> str:
     }}
     QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {{
         border: 1.5px solid {pal['accent']};
+    }}
+    QComboBox[invalid="true"], QSpinBox[invalid="true"],
+    QDoubleSpinBox[invalid="true"], QLineEdit[invalid="true"] {{
+        border: 1.5px solid {err_color};
+        background-color: {err_field_bg};
     }}
     QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
         color: {pal['muted']};
@@ -582,6 +629,11 @@ def build_qss(pal: dict) -> str:
     }}
     QComboBox#UnitCombo:focus {{
         border: 1.5px solid {pal['accent']};
+    }}
+    QComboBox#UnitCombo[invalid="true"] {{
+        border: 1.5px solid {err_color};
+        background-color: {err_field_bg};
+        color: {err_fg};
     }}
 
     /* Xcode Settings Dialog (grouped cards + right-aligned up/down pickers) */
