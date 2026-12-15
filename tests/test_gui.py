@@ -201,6 +201,20 @@ def test_bessel_auto_order_shows_error(win):
     assert "red" in win.lbl_info.text()          # graceful error, no crash
     assert "Bessel" in win.lbl_info.text()
 
+def test_bessel_high_order_root_wall_shows_red(win):
+    """The np.roots silent-root-loss guard (order >= 27) is reachable
+    from the GUI — the order spinbox goes to 64 — and surfaces through
+    the existing ValueError channel as the red caption, never as a
+    silently shorter filter (the guard's whole reason to exist)."""
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
+    win.ck_auto_order.setChecked(False)
+    win.sp_order.setValue(30)
+    win.on_design()
+    info = win.lbl_info.text()
+    assert "red" in info                         # graceful error, no crash
+    assert "numerically reliable root" in info   # the guard's named refusal
+
 # -- asymmetrical bandpass (LP·HP cascade) controls ------------------------
 
 def _set_bandpass(win):
