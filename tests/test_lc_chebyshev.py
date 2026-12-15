@@ -1,22 +1,33 @@
 """Verification suite for the Chebyshev Type-I LC ladder synthesis.
 
-The synthesis is pinned from four independent directions:
+The synthesis is pinned from six independent directions:
 
 1. **Reference anchors** — published order-4 / 0.5 dB values
    [1.67031, 1.19256, 2.36611, 0.84186] with R_L = 1.98406 (the numbers a
    continued-fraction expansion of the reflection coefficient produces).
-2. **The published recursion** (Bowick / Engineering LibreTexts):
+2. **The published recursion** (Bowick / Engineering LibreTexts) — the
+   module's *primary* route, re-transcribed here independently:
    beta = ln coth(ln(1+eps^2)/4), gamma = sinh(beta/(2N)),
    a_k = sin((2k-1)pi/(2N)), b_k = gamma^2 + sin^2(kpi/N),
    g_1 = 2a_1/gamma, g_k = 4 a_{k-1} a_k / (b_{k-1} g_{k-1}),
    g_{N+1} = coth^2(beta/4) for even N — a formula route that shares no
-   arithmetic with the Cauer extraction in the module.
-3. **The closed-form load resistance** (sqrt(1+eps^2)+eps)^2 for even N,
+   arithmetic with the Cauer extraction.
+3. **The Cauer extraction** — the module's *structural cross-check*,
+   transcribed here independently as well: wherever it runs (moderate
+   order) it must agree with the recursion to 1e-9; its high-order noise
+   breakdown must downgrade the cross-check, never refuse the design
+   (the artifact gate vouches instead).
+4. **The closed-form load resistance** (sqrt(1+eps^2)+eps)^2 for even N,
    1 for odd N — the theorem that even-order equiripple response has its
    passband minimum at DC, which a lossless DC-through ladder can only
    deliver with unequal terminations (G_T(0) = 4R_S R_L/(R_S+R_L)^2).
-4. **ABCD re-analysis** of the built ladder against the defining
-   G_T = 1/(1+eps^2 C_N^2(w/wc)) — the spec itself, both parities, LP+HP.
+5. **ABCD re-analysis** of the built ladder against the defining
+   G_T = 1/(1+eps^2 C_N^2(w/wc)) — the spec itself, both parities, LP+HP,
+   through N=64: the orders that used to hit the extraction's noise wall
+   (LCSynthesisError at N >= ~15) must now synthesize *and* verify.
+6. **The guards have teeth** — a monkeypatched wrong recursion must be
+   caught by the cross-check where the extraction runs, and by the
+   artifact gate where it does not.
 
 Plus the meta-pattern: a tampered ladder must fail verification loudly.
 """
@@ -107,6 +118,74 @@ def test_recursion_even_load_identity():
         coth_sq = (1.0 / math.tanh(beta / 4.0)) ** 2
         assert coth_sq == pytest.approx(
             (math.sqrt(1.0 + eps2) + math.sqrt(eps2)) ** 2, rel=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# 3. the Cauer cross-check — route agreement + breakdown semantics
+# ---------------------------------------------------------------------------
+
+def _extraction_g(n: int, rp_db: float):
+    """The structural route transcribed independently of the module's
+    chebyshev_g: poles -> pairwise polynomial -> S11 -> Z_in -> Cauer."""
+    from filterlab.lc_chebyshev import (_cauer_extract, _cn_in_s, _I_CYCLE,
+                                        _poles, _poly_from_poles)
+    eps = _eps(rp_db)
+    poles = _poles(n, eps)
+    p_poly = _poly_from_poles(poles)
+    cn = _cn_in_s(n)
+    num = _I_CYCLE[n % 4] * cn
+    den = (2.0 ** (n - 1)) * p_poly.astype(complex)
+    return _cauer_extract(den + num, den - num, n, tol=1e-9)
+
+
+@pytest.mark.parametrize("n", [4, 7, 10, 13])
+@pytest.mark.parametrize("rp", RIPPLES)
+def test_extraction_crosscheck_agrees_with_recursion(n, rp):
+    """Wherever the extraction runs (moderate order — the noise floor is
+    ~1e-13 there, three orders under the 1e-9 strip tolerance), it must
+    agree with the primary recursion route.  Measured agreement is
+    <= 1.5e-11; pinned at 1e-9, seven orders under any structural error."""
+    g_ex_list, rl_ex = _extraction_g(n, rp)
+    g_ex = np.array([x.real for x in g_ex_list])
+    g_ref, rl_ref = _recursion_g(n, rp)
+    np.testing.assert_allclose(g_ex, g_ref, rtol=1e-9)
+    assert rl_ex.real == pytest.approx(rl_ref, rel=1e-9)
+
+
+def test_extraction_breakdown_downgrades_not_refuses(monkeypatch):
+    """A noise-floor breakdown of the extraction (degree mismatch at high
+    order) is a tool limitation, not a disagreement: the cross-check
+    downgrades to "unavailable" and the artifact gate vouches for the
+    recursion on its own.  Pinned deterministically by making the
+    extraction raise — the same contract the real N=25 breakdown follows."""
+    import filterlab.lc_chebyshev as mod
+
+    def _breakdown(*args, **kwargs):
+        raise LCSynthesisError("element 9: expected a pole at infinity "
+                               "(degenerate ladder structure)")
+
+    monkeypatch.setattr(mod, "_cauer_extract", _breakdown)
+    g, rl = mod.chebyshev_g(25, 0.5)          # must NOT raise
+    assert np.all(g > 0)
+    lad = mod.chebyshev_lowpass(25, R0, 0.5, FC)
+    f = np.geomspace(FC / 1e4, FC * 1e3, 2000)   # N=25: no overflow
+    assert mod.verify_chebyshev(lad, f, 0.5) < 1e-8
+
+
+def test_order25_ships_where_extraction_used_to_wall():
+    """The historical failure — chebyshev_g(25, 0.5) raised
+    LCSynthesisError ("expected a pole at infinity") — is a regression
+    pin: the public route must ship and verify.  Whether the *raw*
+    extraction breaks down at N=25 on a given platform is BLAS-dependent
+    noise, not a contract (a future platform where it completes is an
+    improvement), so only the public half is asserted; the downgrade
+    mechanism itself is pinned deterministically by the monkeypatched
+    test above."""
+    g, rl = chebyshev_g(25, 0.5)
+    assert np.all(g > 0) and math.isfinite(rl)
+    lad = chebyshev_lowpass(25, R0, 0.5, FC)
+    f = np.geomspace(FC / 1e4, FC * 1e3, 2000)
+    assert verify_chebyshev(lad, f, 0.5) < 1e-8
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +321,59 @@ def test_highpass_is_lowpass_dunder_1_over_omega():
 
 
 # ---------------------------------------------------------------------------
+# high-order synthesis — past the old extraction wall
+# ---------------------------------------------------------------------------
+
+def _capped_grid(fc: float, n: int, low_omega: float = 1e-4):
+    """Sweep grid respecting the artifact gate's overflow cap: past
+    N·arccosh(omega) ~ 300 the defining spec itself overflows float64,
+    so the comparison there would be meaningless, not the ladder."""
+    om_top = min(1e3, math.cosh(300.0 / n))
+    return np.geomspace(fc * low_omega, fc * om_top, 3000)
+
+
+@pytest.mark.parametrize("n", [15, 16, 17, 21, 25, 30, 40, 64])
+@pytest.mark.parametrize("rp", RIPPLES)
+def test_large_order_synthesizes_and_verifies(n, rp):
+    """The orders that used to raise LCSynthesisError (the extraction's
+    noise wall at N >= ~15) now synthesize: the published recursion is
+    the primary route and the ladder it denotes verifies against the
+    defining spec at every order — the wall was numerical, never a
+    realizability limit."""
+    g, rl = chebyshev_g(n, rp)
+    assert np.all(np.isfinite(g)) and np.all(g > 0)
+    eps = _eps(rp)
+    expect = 1.0 if n % 2 else (math.sqrt(1 + eps * eps) + eps) ** 2
+    assert rl == pytest.approx(expect, rel=1e-10)
+    lad = chebyshev_lowpass(n, R0, rp, FC)
+    assert verify_chebyshev(lad, _capped_grid(FC, n), rp) < 1e-8
+
+
+@pytest.mark.parametrize("n", [15, 25])
+def test_highpass_large_order_verifies(n):
+    """The frequency-inversion dual inherits the fixed g-values; the HP
+    sweep's overflow risk sits at the *low* end (omega = fc/f -> inf),
+    so the cap applies there."""
+    rp = 0.5
+    lad = chebyshev_highpass(n, R0, rp, FC)
+    om_top = min(1e3, math.cosh(300.0 / n))
+    f = np.geomspace(FC / om_top, FC * 1e3, 3000)
+    assert verify_chebyshev(lad, f, rp) < 1e-8
+
+
+def test_band_prototypes_inherit_high_orders():
+    """lc_band's Chebyshev prototype goes through chebyshev_lowpass —
+    the wall used to cap band designs at prototype N ~ 14; a 15th-order
+    prototype (30 realized elements) must now build and verify."""
+    from filterlab.lc_band import chebyshev_bandpass, verify_band
+    f1, f2 = 900.0, 1100.0
+    lad = chebyshev_bandpass(15, R0, 0.5, f1, f2)
+    assert lad.order == 30
+    f = np.logspace(np.log10(f1 / 100), np.log10(f2 * 100), 3000)
+    assert verify_band(lad, f, "chebyshev1", 0.5) < 1e-8
+
+
+# ---------------------------------------------------------------------------
 # internal structure: poles, kappa identity, C_N
 # ---------------------------------------------------------------------------
 
@@ -305,6 +437,38 @@ def test_tampered_g1_fails_verification():
                         lad.response)
     with pytest.raises(LCSynthesisError):
         verify_chebyshev(tampered, np.geomspace(1.0, 1e5, 800), rp)
+
+
+def test_crosscheck_catches_wrong_g(monkeypatch):
+    """The cross-check is not decorative: a recursion route returning a
+    wrong g must be caught by the Cauer extraction wherever the
+    extraction runs — here N=4, where it completes."""
+    import filterlab.lc_chebyshev as mod
+    g_ok, rl_ok = mod._recursion_g(4, 0.5)
+    g_bad = g_ok.copy()
+    g_bad[0] *= 1.01                        # +1% first coil
+    monkeypatch.setattr(mod, "_recursion_g", lambda n, rp: (g_bad, rl_ok))
+    with pytest.raises(LCSynthesisError, match="disagree"):
+        mod.chebyshev_g(4, 0.5)
+
+
+def test_artifact_gate_catches_wrong_g(monkeypatch):
+    """Where the extraction cannot run (noise-floor breakdown), the
+    artifact gate is the only guard — and it has teeth: a wrong g must
+    be caught by the ABCD re-analysis against the defining spec, at an
+    order where the cross-check is unavailable."""
+    import filterlab.lc_chebyshev as mod
+    g_ok, rl_ok = mod._recursion_g(25, 0.5)
+    g_bad = g_ok.copy()
+    g_bad[0] *= 1.01
+    monkeypatch.setattr(mod, "_recursion_g", lambda n, rp: (g_bad, rl_ok))
+
+    def _breakdown(*args, **kwargs):
+        raise LCSynthesisError("element 9: expected a pole at infinity")
+
+    monkeypatch.setattr(mod, "_cauer_extract", _breakdown)
+    with pytest.raises(LCSynthesisError, match="artifact gate"):
+        mod.chebyshev_g(25, 0.5)
 
 
 def test_input_validation():
@@ -381,3 +545,36 @@ def test_describe_shows_unequal_terminations():
     # default label unchanged for Butterworth ladders
     from filterlab.lc import lc_lowpass
     assert lc_lowpass(3, R0, FC).describe().startswith("Butterworth")
+
+
+# ---------------------------------------------------------------------------
+# CLI end-to-end: the orders that used to be refused now ship
+# ---------------------------------------------------------------------------
+
+def test_cli_lc_chebyshev_large_order(capsys):
+    """N=25 used to die in synthesis with LCSynthesisError; the CLI must
+    now print the ladder, the odd-order equal terminations, and the
+    ABCD verification line."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "25", "--rp", "0.5", "--cutoff", "1000",
+               "--lc", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Chebyshev lowpass LC ladder, N=25" in out
+    assert "R_S=R_L=50" in out               # odd order: equal terminations
+    assert "verified:" in out
+
+
+def test_cli_lc_chebyshev_even_order_note(capsys):
+    """Even order past the old wall: the closed-form load denormalizes
+    (1.98406 · 50 = 99.2028) and the CLI must explain why R_L != R_S."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
+               "--order", "30", "--rp", "0.5", "--cutoff", "1000",
+               "--lc", "--r0", "50"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "R_S=50, R_L=99.2028" in out
+    assert "even order" in out
+    assert "verified:" in out

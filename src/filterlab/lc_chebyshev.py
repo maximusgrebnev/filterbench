@@ -1,4 +1,5 @@
-"""Chebyshev Type-I LC ladder synthesis by Cauer spectral-factor extraction.
+"""Chebyshev Type-I LC ladder synthesis — published recursion primary,
+Cauer extraction cross-checked, ABCD artifact gate as the ship guarantee.
 
 Spec
 ----
@@ -47,17 +48,59 @@ Derivation
    module checks the remainder against that closed form at synthesis time
    and raises rather than ship a mismatched ladder.
 
+Routes and the gate
+-------------------
+Two independent routes compute the g-values; one gate vouches for the
+answer.  (Historical note: this module began as extraction-only, and the
+extraction carried an order wall — at N >= ~15 the root round-trip feeding
+it (np.poly) loses the exact structural cancellations the continued
+fraction needs, and synthesis raised LCSynthesisError.  The wall was a
+numerical artifact, not a realizability limit: the published recursion
+below is the same expansion in closed scalar form and is well-conditioned
+at any order, so it became the primary route.)
+
+* **Primary — the published recursion** (Bowick / Engineering LibreTexts,
+  ``_recursion_g``): O(N) scalar arithmetic, no polynomial roots,
+  machine-accurate at any order.  beta = ln coth(ln(1+eps^2)/4),
+  gamma = sinh(beta/(2N)), a_k = sin((2k-1)pi/(2N)),
+  b_k = gamma^2 + sin^2(kpi/N), g_1 = 2a_1/gamma,
+  g_k = 4·a_{k-1}·a_k/(b_{k-1}·g_{k-1}), g_{N+1} = coth^2(beta/4) for
+  even N (identically (sqrt(1+eps^2)+eps)^2), 1 for odd N.
+* **Cross-check — the Cauer extraction** (steps 1-3 above, now fed by the
+  pairwise-conjugate polynomial construction ``_poly_from_poles`` and a
+  1e-9 strip tolerance): shares no arithmetic with the recursion and must
+  agree with it to 1e-8 relative wherever it runs.  Measured agreement
+  where both run: <= 1.5e-11.  Its noise floor grows with order (~1e-13
+  at N=15 to ~1e-7 at N=30 even pairwise), so above roughly N~16-18
+  (ripple-dependent, and sporadic — N=17 may complete where N=16 breaks)
+  the exact cancellations degrade past the strip tolerance and the
+  extraction breaks down on a degree mismatch.  A breakdown is a tool
+  limitation, not a disagreement: it downgrades the cross-check to
+  "unavailable" instead of refusing.
+* **The gate — ABCD artifact re-analysis** (``_artifact_gate``, runs at
+  *every* order): the normalized ladder (R_S = 1, wc = 1) that the g-values
+  denote is re-analyzed against the defining G_T over the passband and
+  five decades (grid top capped where eps^2·C_N^2 would overflow float64)
+  and must reproduce it to 1e-8 dB.  A positive-real doubly-terminated LC
+  ladder's g-values are *uniquely* determined by its characteristic
+  function, so a ladder reproducing the spec is the Chebyshev ladder —
+  the gate verifies the answer, not the arithmetic that produced it.
+  Measured: < 1e-8 dB (typically ~2e-13) for every N = 1..64 x Rp in
+  {0.1, 0.5, 1, 3} dB.  The gate is what lets synthesis run past the old
+  wall with the same honesty contract: nothing ships without reproducing
+  the spec it claims.
+
 Cross-checks (tests/test_lc_chebyshev.py)
 -----------------------------------------
-* the published recursion (Bowick / Engineering LibreTexts):
-  beta = ln coth(R_dB·ln10/40), gamma = sinh(beta/(2N)),
-  a_k = sin((2k-1)pi/(2N)), b_k = gamma^2 + sin^2(kpi/N),
-  g_1 = 2a_1/gamma, g_k = 4·a_{k-1}·a_k/(b_{k-1}·g_{k-1}),
-  g_{N+1} = coth^2(beta/4) for even N (identically (sqrt(1+eps^2)+eps)^2);
+* the recursion re-transcribed independently in the test-suite, and the
+  two routes pinned against each other wherever the extraction runs;
 * reference anchors: N=4, 0.5 dB ripple ->
   [1.67031, 1.19256, 2.36611, 0.84186], R_L = 1.98406;
-* ABCD re-analysis of the built ladder against the defining G_T;
-* the closed-form load resistance to ~1e-10 relative.
+* ABCD re-analysis of the built ladder against the defining G_T, both
+  parities, LP+HP, through N=64;
+* the closed-form load resistance to ~1e-10 relative;
+* the gate and the cross-check each demonstrated to *catch* a wrong g
+  (monkeypatched recursion) — the guards are not decorative.
 """
 from __future__ import annotations
 
@@ -173,7 +216,7 @@ def _poles(n: int, eps: float) -> np.ndarray:
 
 
 def _cauer_extract(num: np.ndarray, den: np.ndarray,
-                   n: int) -> tuple[list[complex], complex]:
+                   n: int, tol: float = 1e-11) -> tuple[list[complex], complex]:
     """Continued-fraction expansion of num/den about s = inf.
 
     Peels n reactances (series L, shunt C, alternating) and returns the
@@ -185,9 +228,17 @@ def _cauer_extract(num: np.ndarray, den: np.ndarray,
     controlled by *balancing* — dividing numerator and denominator by the
     same scalar, which leaves the rational function (and every ratio)
     untouched.
+
+    *tol* is the strip tolerance for structural zeros (leading coefficients
+    that cancel exactly in exact arithmetic): the synthesis passes 1e-9 so
+    the exact cancellations survive the noise floor of the polynomial
+    construction at moderate order — see the module docstring, "Routes and
+    the gate".  A degree mismatch beyond that tolerance is raised, not
+    silently trimmed: the expansion is either clean or the response is not
+    ladder-realizable.
     """
-    z_num = _strip(np.asarray(num, dtype=complex))
-    z_den = _strip(np.asarray(den, dtype=complex))
+    z_num = _strip(np.asarray(num, dtype=complex), tol)
+    z_den = _strip(np.asarray(den, dtype=complex), tol)
     gs: list[complex] = []
     for k in range(1, n + 1):
         if k % 2:                                    # series element
@@ -198,7 +249,7 @@ def _cauer_extract(num: np.ndarray, den: np.ndarray,
             gk = z_num[0] / z_den[0]
             gs.append(gk)
             # Z <- Z - gk·s
-            z_num = _strip(z_num - gk * _xmul(z_den))
+            z_num = _strip(z_num - gk * _xmul(z_den), tol)
         else:                                        # shunt element
             y_num, y_den = z_den, z_num              # Y = 1/Z
             if len(y_num) != len(y_den) + 1:
@@ -209,12 +260,12 @@ def _cauer_extract(num: np.ndarray, den: np.ndarray,
             gs.append(gk)
             # Z <- 1 / (Y - gk·s)
             z_num = y_den
-            z_den = _strip(y_num - gk * _xmul(y_den))
+            z_den = _strip(y_num - gk * _xmul(y_den), tol)
         scale = max(float(np.max(np.abs(z_num))), float(np.max(np.abs(z_den))))
         if scale == 0.0:
             raise LCSynthesisError("zero polynomial in extraction")
         z_num, z_den = z_num / scale, z_den / scale  # ratio-preserving
-    z_num, z_den = _strip(z_num), _strip(z_den)
+    z_num, z_den = _strip(z_num, tol), _strip(z_den, tol)
     if len(z_num) != 1 or len(z_den) != 1:
         raise LCSynthesisError(
             "expansion did not terminate in a resistance — response is not "
@@ -232,6 +283,90 @@ def _real_positive(name: str, z: complex, tol: float = 1e-7) -> float:
 
 
 # ---------------------------------------------------------------------------
+# route 1 (primary): the published recursion
+# ---------------------------------------------------------------------------
+
+def _recursion_g(n: int, rp_db: float) -> tuple[np.ndarray, float]:
+    """Published Chebyshev prototype recursion (Bowick / Engineering
+    LibreTexts), normalized to R_S = 1 ohm.
+
+        beta  = ln coth(ln(1+eps^2)/4)          (the ripple parameter in
+        gamma = sinh(beta/(2N))                  closed scalar form — the
+        a_k   = sin((2k-1)·pi/(2N))              same continued-fraction
+        b_k   = gamma^2 + sin^2(k·pi/N)          expansion the Cauer route
+        g_1   = 2·a_1/gamma                      expands term by term)
+        g_k   = 4·a_{k-1}·a_k/(b_{k-1}·g_{k-1})
+        g_{N+1} = coth^2(beta/4)  for even N  == (sqrt(1+eps^2)+eps)^2
+                = 1                for odd N
+
+    O(N) scalar arithmetic with no polynomial roots — the reason it is the
+    primary route at high order, where a root round-trip (np.poly or
+    equivalent) loses the exact structural cancellations the continued
+    fraction consumes.  It shares no arithmetic with the Cauer extraction;
+    the test-suite pins the two routes against each other wherever both
+    run (measured agreement <= 1.5e-11 relative), pins this transcription
+    against the published N=4 reference values, and the artifact gate in
+    :func:`chebyshev_g` re-analyzes the ladder it denotes against the
+    defining spec at every order.
+    """
+    eps2 = 10.0 ** (rp_db / 10.0) - 1.0
+    beta = math.log(1.0 / math.tanh(math.log(1.0 + eps2) / 4.0))
+    gamma = math.sinh(beta / (2 * n))
+    a = [math.sin((2 * k - 1) * math.pi / (2 * n)) for k in range(1, n + 1)]
+    b = [gamma ** 2 + math.sin(k * math.pi / n) ** 2 for k in range(1, n + 1)]
+    g = [2.0 * a[0] / gamma]
+    for k in range(2, n + 1):
+        g.append(4.0 * a[k - 2] * a[k - 1] / (b[k - 2] * g[k - 2]))
+    if n % 2:
+        g_next = 1.0
+    else:
+        g_next = (1.0 / math.tanh(beta / 4.0)) ** 2   # coth^2(beta/4)
+    return np.array(g), g_next
+
+
+# ---------------------------------------------------------------------------
+# route 2 (cross-check): the spectral factor, well-conditioned
+# ---------------------------------------------------------------------------
+
+def _poly_from_poles(poles: np.ndarray) -> np.ndarray:
+    """Monic real polynomial from the LHP poles, by pairwise conjugate-pair
+    quadratics — the well-conditioned replacement for ``np.poly``.
+
+    np.poly expands the polynomial through a companion-matrix eigen-solve
+    and loses accuracy fast at high order (measured root round-trip: 6e-13
+    at N=14, 1.9e-7 at N=25, 4.3e-5 at N=30 for rp=0.5); multiplying the
+    conjugate pairs out directly — (s-p)(s-conj p) = s^2 - 2Re(p)s + |p|^2,
+    each factor real by construction — is ~2 orders of magnitude better
+    (1.1e-9 at N=25, 9.8e-8 at N=30).  The continued fraction consumes the
+    polynomial's *exact* structural cancellations, so the better-conditioned
+    construction is the one that feeds the extraction cross-check.
+    """
+    used = np.zeros(len(poles), dtype=bool)
+    out = np.array([1.0 + 0.0j])
+    for i, p in enumerate(poles):
+        if used[i]:
+            continue
+        used[i] = True
+        if abs(p.imag) < 1e-14 * max(1.0, abs(p)):
+            # odd N has exactly one real pole (cos(phi_k) = 0 at
+            # k = (N+1)/2); it arrives with ~1e-17 imaginary residue
+            out = np.convolve(out, np.array([1.0, -p.real], dtype=complex))
+            continue
+        j = -1
+        for k in range(i + 1, len(poles)):
+            if not used[k] and abs(poles[k] - np.conj(p)) < 1e-12 * (1 + abs(p)):
+                j = k
+                break
+        if j < 0:
+            raise LCSynthesisError(
+                f"pole {p} has no conjugate partner — pole pattern invalid")
+        used[j] = True
+        out = np.convolve(out, np.array(
+            [1.0, -2.0 * p.real, float(abs(p) ** 2)], dtype=complex))
+    return out.real
+
+
+# ---------------------------------------------------------------------------
 # public API
 # ---------------------------------------------------------------------------
 
@@ -244,41 +379,114 @@ def chebyshev_g(n: int, rp_db: float) -> tuple[np.ndarray, float]:
     has its passband minimum at DC, which a lossless DC-through ladder can
     only deliver with unequal terminations (G_T(0) = 4R_S·R_L/(R_S+R_L)^2).
 
+    Two routes, one gate (module docstring, "Routes and the gate"): the
+    published recursion is the **primary** computation; the Cauer
+    extraction of the reflection coefficient is a **cross-check** that must
+    agree to 1e-8 relative wherever its polynomial arithmetic stays clean
+    (roughly N <= 16-18, ripple-dependent and sporadic — a noise-floor
+    breakdown downgrades it to "unavailable", it does not refuse); the
+    **artifact gate** re-analyzes the normalized ladder the g-values denote
+    against the defining G_T at *every* order and must reproduce it to
+    1e-8 dB.  Nothing ships unless it reproduces the spec it claims.
+
     Raises
     ------
     LCSynthesisError
-        if any intermediate is non-real/non-positive or the terminated
-        remainder disagrees with the closed-form load resistance.
+        if the two routes disagree, an intermediate is non-real/non-positive,
+        the recursion's load resistance disagrees with the closed form, or
+        the artifact gate deviates from the defining spec.
     """
     if not isinstance(n, (int, np.integer)) or n < 1:
         raise ValueError("order must be a positive integer")
     if not math.isfinite(rp_db) or rp_db <= 0.0:
         raise ValueError("rp_db must be positive and finite")
+    n = int(n)
     eps = math.sqrt(10.0 ** (rp_db / 10.0) - 1.0)
 
-    poles = _poles(int(n), eps)
-    if np.any(poles.real >= 0.0):
-        raise LCSynthesisError("pole pattern is not Hurwitz")
-    p_poly = np.poly(poles).real                     # monic, real, descending
+    # --- primary route: the published recursion --------------------------
+    g, rl = _recursion_g(n, rp_db)
+    if not np.all(np.isfinite(g)) or np.any(g <= 0.0):
+        raise LCSynthesisError(
+            f"recursion produced non-positive or non-finite g-values "
+            f"(N={n}, Rp={rp_db} dB) — refusing to ship")
 
-    # S11 = j^N C_N(s/j) / (2^(N-1) P(s));  Z_in = (1+S11)/(1-S11)
-    cn = _cn_in_s(int(n))
-    num_s11 = _I_CYCLE[int(n) % 4] * cn
-    den_s11 = (2.0 ** (int(n) - 1)) * p_poly.astype(complex)
-    z_num = den_s11 + num_s11
-    z_den = den_s11 - num_s11
-
-    gs, r_load = _cauer_extract(z_num, z_den, int(n))
-    g = np.array([_real_positive(f"g_{k}", gk) for k, gk in enumerate(gs, 1)])
-    rl = _real_positive("g_{N+1} (load)", r_load)
-
-    # Independent closed-form self-check (derivation step 3).
+    # --- closed-form load resistance (derivation step 3) -----------------
     expect = 1.0 if n % 2 else (math.sqrt(1.0 + eps * eps) + eps) ** 2
-    if abs(rl - expect) > 1e-8 * expect:
+    if abs(rl - expect) > 1e-10 * expect:
         raise LCSynthesisError(
             f"load resistance {rl!r} disagrees with the closed form "
             f"{expect!r} — synthesis inconsistency, refusing to ship")
+
+    # --- cross-check: the Cauer extraction --------------------------------
+    # Only the continued fraction itself is noise-sensitive; the pole
+    # pattern and the spectral-factor construction are pinned by the
+    # test-suite and stay loud.
+    poles = _poles(n, eps)
+    if np.any(poles.real >= 0.0):
+        raise LCSynthesisError("pole pattern is not Hurwitz")
+    p_poly = _poly_from_poles(poles)                  # monic, real, descending
+
+    # S11 = j^N C_N(s/j) / (2^(N-1) P(s));  Z_in = (1+S11)/(1-S11)
+    cn = _cn_in_s(n)
+    num_s11 = _I_CYCLE[n % 4] * cn
+    den_s11 = (2.0 ** (n - 1)) * p_poly.astype(complex)
+    try:
+        gs, r_load = _cauer_extract(den_s11 + num_s11, den_s11 - num_s11,
+                                    n, tol=1e-9)
+    except LCSynthesisError:
+        # Noise floor at this order: the extraction's exact structural
+        # cancellations degraded past the strip tolerance.  That is a tool
+        # limitation, not a disagreement — the artifact gate below vouches
+        # for the recursion on its own.
+        pass
+    else:
+        g_ext = np.array([_real_positive(f"g_{k}", gk)
+                          for k, gk in enumerate(gs, 1)])
+        rl_ext = _real_positive("g_{N+1} (load)", r_load)
+        rel_g = float(np.max(np.abs(g_ext - g) / g))
+        rel_rl = abs(rl_ext - rl) / rl
+        if rel_g > 1e-8 or rel_rl > 1e-8:
+            raise LCSynthesisError(
+                f"recursion and Cauer extraction disagree at N={n} "
+                f"(max relative deviation {max(rel_g, rel_rl):.3e}) — "
+                f"refusing to ship")
+
+    # --- the ship guarantee: the artifact gate -----------------------------
+    _artifact_gate(n, rp_db, g, rl)
     return g, rl
+
+
+def _artifact_gate(n: int, rp_db: float, g: np.ndarray, rl: float) -> float:
+    """The ship guarantee: re-analyze the ladder *g* denotes against the
+    defining characteristic function, at every order.
+
+    Builds the normalized ladder (R_S = 1 ohm, wc = 1 rad/s) — L_series =
+    g_k for odd k, C_shunt = g_k for even k at these normalizations — sweeps
+    it with the ABCD engine over the passband and five decades beyond, and
+    requires max |G_T_dB − spec| <= 1e-8 dB (verify_chebyshev's tolerance).
+    The grid top is capped where eps^2·C_N^2 would overflow float64
+    (N·arccosh(omega) <= 300 keeps the squared term below ~1e260), so the
+    gate is total at any order rather than nan-silent.
+
+    The g-values of a positive-real doubly-terminated LC ladder are
+    *uniquely* determined by its characteristic function — that is what the
+    Cauer extraction proves constructively at moderate order — so a ladder
+    reproducing the spec to 1e-8 dB over five decades is the Chebyshev
+    ladder.  The gate therefore verifies the *answer*, not the arithmetic
+    that produced it, which is what lets synthesis run past the extraction's
+    noise wall without weakening the honesty contract.
+    """
+    fc = 1.0 / (2.0 * math.pi)                        # wc = 1 rad/s
+    els = [LCElement("L_series" if k % 2 else "C_shunt", float(gk))
+           for k, gk in enumerate(g, 1)]
+    lad = LCLadder(els, 1.0, float(rl), fc, n, "lowpass")
+    om_top = min(1e3, math.cosh(300.0 / n))
+    f = np.geomspace(fc * 1e-4, fc * om_top, 2000)
+    try:
+        return verify_chebyshev(lad, f, rp_db)
+    except LCSynthesisError as exc:
+        raise LCSynthesisError(
+            f"artifact gate (N={n}, Rp={rp_db} dB): {exc}") from exc
 
 
 def chebyshev_lowpass(n: int, r0: float, rp_db: float,
@@ -348,6 +556,12 @@ def verify_chebyshev(ladder: LCLadder, f_hz, rp_db: float,
         ladder.order, omega) ** 2)
     got = ladder_gt_db(ladder, f_hz)
     err = float(np.max(np.abs(got - spec_db)))
+    if not math.isfinite(err):
+        # nan > tol is False — a nan deviation would pass silently, and a
+        # sweep that overflowed the comparison is not a verification.
+        raise LCSynthesisError(
+            "re-analysis deviation is not finite — the sweep reached a "
+            "numeric limit (overflow); nothing verifies on a nan")
     if err > tol_db:
         raise LCSynthesisError(
             f"re-analysis deviates from the Chebyshev spec by {err:.3e} dB "
