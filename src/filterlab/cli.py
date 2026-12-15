@@ -92,10 +92,11 @@ def _build_parser() -> argparse.ArgumentParser:
     d.add_argument("--lc", action="store_true",
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--st", default=None, choices=["load", "source", "current"],
-                   help="singly-terminated LC ladder (Butterworth LP/HP/"
-                         "BP/BS + Chebyshev-I LP/HP/BP/BS, odd order <= 33 "
-                         "for Chebyshev — even order is impossible: the DC "
-                         "theorem; see the singly_terminated docstring): "
+                   help="singly-terminated LC ladder (Butterworth; Chebyshev-"
+                         "I odd order <= 33 — even order is impossible: the "
+                         "DC theorem; Bessel <= 21, Gaussian <= 19, Legendre "
+                         "<= 25 — ceilings measured; all LP/HP/BP/BS; see "
+                         "the singly_terminated docstring): "
                          "'load' = R_S 0 (shorted — ideal voltage source) "
                          "+ R_L = --r0; "
                          "'source' = R_S = --r0 + open load (R_L = inf); "
@@ -441,26 +442,27 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
 
 
 def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
-    """Print a singly-terminated Butterworth / Chebyshev-I LP/HP/BP/BS
-    ladder, self-verified.
+    """Print a singly-terminated Butterworth / Chebyshev-I / Bessel /
+    Gaussian / Legendre LP/HP/BP/BS ladder, self-verified.
 
     The verified metric is |H| = |V_out/V_src| (voltage-driven sides) or the
     transimpedance |Z_t| = |V_out/I_src| in dB-ohm (side="current") —
     S-parameters and transducer gain are undefined for this termination (the
     CLI already refused the G_T/S-based tools together with --st).  Band
     ladders are the band transform of the ST lowpass prototype (the manual's
-    diplexer construction); the spec is |H|² = 1/(1+|P(Omega)|²) at the
-    mapped frequency — P = B_N (Butterworth) or the Chebyshev-I spectral
-    factor.  Chebyshev-I (all four responses) verifies against
-    1/(1+eps²·T_N(·)²) — LP: T_N(w/wc), HP: T_N(wc/w), bands: T_N(Omega) —
-    odd order ≤ 33; the DC theorem refuses even orders (cmd_design gates it
-    with rc 2).
+    diplexer construction); the spec is |H|² = 1/|P(Omega)|² at the mapped
+    frequency — P = B_N (Butterworth), the Chebyshev-I spectral factor
+    (1+eps²·T_N²), or the Bessel/Gaussian/Legendre spectral factor
+    (root-product evaluation).  Chebyshev-I (all four responses) verifies
+    against 1/(1+eps²·T_N(·)²) — LP: T_N(w/wc), HP: T_N(wc/w), bands:
+    T_N(Omega) — odd order ≤ 33; the DC theorem refuses even orders
+    (cmd_design gates every family's ceiling with rc 2 beforehand).
     """
     from .lc_band import BandTransformError
-    from .singly_terminated import (STSynthesisError, st_bandpass,
-                                    st_bandstop, st_highpass, st_lowpass)
-    approx = ("chebyshev1" if spec.approx is Approximation.CHEBYSHEV1
-              else "butterworth")
+    from .singly_terminated import (_family_label, STSynthesisError,
+                                    st_bandpass, st_bandstop, st_highpass,
+                                    st_lowpass)
+    approx = spec.approx.value  # str Enum — the family name, gated upstream
     rp = spec.rp_db if approx == "chebyshev1" else None
     try:
         if spec.ftype is FilterType.LOWPASS:
@@ -505,16 +507,31 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
                       f"with {omega} to {err:.1e} dB over f1/100..f2*100 "
                       f"(band edges: {edge[0]:.3f} / {edge[1]:.3f} dB = "
                       f"−{spec.rp_db:g})")
-        elif side == "current":
+        elif approx == "butterworth" and side == "current":
             print(f"  verified: ABCD re-analysis matches the Butterworth "
                   f"band transimpedance |Z_t|^2 = r0^2/(1+|Omega|^2N) with "
                   f"{omega} to {err:.1e} dB-ohm over f1/100..f2*100 (band "
                   f"edges: {edge[0]:.3f} / {edge[1]:.3f} dB-ohm)")
-        else:
+        elif approx == "butterworth":
             print(f"  verified: ABCD re-analysis matches the Butterworth "
                   f"band target |H|^2 = 1/(1+|Omega|^2N) with {omega} to "
                   f"{err:.1e} dB over f1/100..f2*100 (band edges: "
                   f"{edge[0]:.3f} / {edge[1]:.3f} dB)")
+        else:
+            fam = _family_label(approx, rp)
+            if side == "current":
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"{fam} band transimpedance |Z_t|^2 = "
+                      f"r0^2/|P(j·Omega)|^2 (P the {fam} spectral factor, "
+                      f"root-product evaluation) with {omega} to "
+                      f"{err:.1e} dB-ohm over f1/100..f2*100 (band edges: "
+                      f"{edge[0]:.3f} / {edge[1]:.3f} dB-ohm)")
+            else:
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"{fam} band target |H|^2 = 1/|P(j·Omega)|^2 (P the "
+                      f"{fam} spectral factor, root-product evaluation) "
+                      f"with {omega} to {err:.1e} dB over f1/100..f2*100 "
+                      f"(band edges: {edge[0]:.3f} / {edge[1]:.3f} dB)")
     else:
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
@@ -535,15 +552,30 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
                       f"{err:.1e} dB over four decades (|H(fc)| = "
                       f"{at_fc:.3f} dB = −{spec.rp_db:g} at the band "
                       f"edge)")
-        elif side == "current":
+        elif approx == "butterworth" and side == "current":
             print(f"  verified: ABCD re-analysis matches the Butterworth "
                   f"transimpedance |Z_t|^2 = r0^2/(1+(f/fc)^2N) target to "
                   f"{err:.1e} dB-ohm over four decades "
                   f"(|Z_t(fc)| = {at_fc:.3f} dB-ohm = 20·log10(r0) − 3.010)")
-        else:
+        elif approx == "butterworth":
             print(f"  verified: ABCD re-analysis matches the Butterworth "
                   f"|H|^2 = 1/(1+(f/fc)^2N) target to {err:.1e} dB over four "
                   f"decades (|H(fc)| = {at_fc:.3f} dB)")
+        else:
+            fam = _family_label(approx, rp)
+            x = ("f/fc" if spec.ftype is FilterType.LOWPASS else "fc/f")
+            if side == "current":
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"{fam} transimpedance |Z_t|^2 = "
+                      f"r0^2/|P(j·{x})|^2 (P the {fam} spectral factor, "
+                      f"root-product evaluation) to {err:.1e} dB-ohm over "
+                      f"four decades (|Z_t(fc)| = {at_fc:.3f} dB-ohm)")
+            else:
+                print(f"  verified: ABCD re-analysis matches the "
+                      f"{fam} target |H|^2 = 1/|P(j·{x})|^2 (P the {fam} "
+                      f"spectral factor, root-product evaluation) to "
+                      f"{err:.1e} dB over four decades (|H(fc)| = "
+                      f"{at_fc:.3f} dB)")
 
 
 def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
@@ -552,7 +584,9 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               s2p: str | None = None, spice: str | None = None,
               st: str | None = None) -> None:
     """Print a passive LC ladder (Butterworth / Chebyshev I, LP/HP/BP/BS),
-    self-verified by ABCD re-analysis against its defining response."""
+    self-verified by ABCD re-analysis against its defining response.  With
+    ``st`` set, the singly-terminated ladder for any ST-realizable family
+    is printed instead (dispatched at the top of the function)."""
     if spec.asymmetric:
         print("  LC ladder: frequency-asymmetrical bandpass (LP·HP cascade) "
               "has no LC chain synthesis in FilterLab — Commercial Filter CAD "
@@ -560,12 +594,16 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               "scope); the cascade is an active / digital construction.  "
               "--lc applies to frequency-symmetric designs only.")
         return
+    if st is not None:
+        # singly-terminated ladder — family-agnostic dispatch: the cmd_design
+        # gate has already refused chebyshev2/elliptic and every family's
+        # measured ceiling (rc 2), so whatever family reaches here is ST-
+        # realizable.  Band and LP/HP alike; the band ladder is the band
+        # transform of the ST lowpass prototype (the manual's diplexer
+        # construction).
+        _print_st_lc(spec, r0, st)
+        return
     if spec.is_band:
-        if st is not None:
-            # singly-terminated band ladder: the band transform of the ST
-            # lowpass prototype (the manual's diplexer construction)
-            _print_st_lc(spec, r0, st)
-            return
         from .lc_band import (butterworth_bandpass, butterworth_bandstop,
                               chebyshev_bandpass, chebyshev_bandstop,
                               verify_band)
@@ -620,9 +658,6 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                       "digitally.")
                 return
     elif spec.approx is Approximation.CHEBYSHEV1:
-        if st is not None:
-            _print_st_lc(spec, r0, st)
-            return
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
                                    verify_chebyshev)
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
@@ -648,9 +683,6 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                   f"{(math.sqrt(1 + eps * eps) + eps) ** 2 * r0:.6g} ohm "
                   f"(not R_S = {r0:g}); see the synthesis docstring.")
     elif spec.approx is Approximation.BUTTERWORTH:
-        if st is not None:
-            _print_st_lc(spec, r0, st)
-            return
         from .lc import lc_highpass, lc_lowpass, verify_butterworth
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
@@ -817,23 +849,21 @@ def cmd_design(args: argparse.Namespace) -> int:
             return 2
 
     if args.st is not None:
-        if spec.approx is Approximation.CHEBYSHEV1:
-            # the engine refuses even orders (DC theorem — for band specs
-            # spec.order is the PROTOTYPE order, the family argument) and
-            # orders beyond the measured conditioning ceiling; surface
-            # those as clean CLI errors here too, with the full theorem
-            # text (LP/HP/bands alike)
-            from .singly_terminated import _check_st_family
-            try:
-                _check_st_family("chebyshev1", spec.order, spec.rp_db)
-            except ValueError as e:
-                print(f"error: {e}", file=sys.stderr)
-                return 2
-        elif spec.approx is not Approximation.BUTTERWORTH:
-            print("error: --st is Butterworth-only for now (the Cauer "
-                  "continued-fraction synthesis targets B_N(s); other "
-                  "families are roadmap — not stubbed with unverified "
-                  "formulas)", file=sys.stderr)
+        # family validation + every family's measured ceiling (even-order
+        # Chebyshev-I — the DC theorem; the Bessel/Gaussian/Legendre Cauer
+        # walls; the core Legendre branch-cut regime) surfaces as a clean
+        # CLI error here too, with the full theorem text (LP/HP/bands
+        # alike — for band specs spec.order is the PROTOTYPE order, the
+        # family argument).  rp_db is Chebyshev's ripple only: the spec's
+        # default 0.5 is meaningless for the other families, so it is
+        # passed only where it applies.
+        from .singly_terminated import _check_st_family
+        approx = spec.approx.value  # str Enum — gated to the ST families
+        try:
+            _check_st_family(approx, spec.order,
+                             spec.rp_db if approx == "chebyshev1" else None)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
             return 2
 
     try:

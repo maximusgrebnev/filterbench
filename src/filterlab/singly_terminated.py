@@ -1,4 +1,5 @@
-"""Singly-terminated Butterworth / Chebyshev-I LC ladders
+"""Singly-terminated Butterworth / Chebyshev-I / Bessel / Gaussian /
+Legendre LC ladders
 (R_S = 0, R_S = ∞, or R_L = ∞).
 
 Commercial Filter CAD manual, "Singly and Doubly Terminated Filters": doubly
@@ -46,6 +47,15 @@ polynomial) is
 
     |H(jw)|^2  = 1 / (1 + eps^2·T_N(w/wc)^2)          (lowpass)
     |H(jw)|^2  = 1 / (1 + eps^2·T_N(wc/w)^2)          (highpass, dual)
+    |Z_t(jw)|^2 = r0^2 · the same, per side.
+
+and for the all-pole families (Bessel / Gaussian / Legendre) P is the
+family's spectral factor (the Butterworth and Chebyshev-I closed forms
+above are the special cases prod(1 + x²/p_k²) = 1 + x^(2N) and
+1 + eps²·T_N(x)²):
+
+    |H(jw)|^2  = 1 / |P(j·w/wc)|^2                    (lowpass)
+    |H(jw)|^2  = 1 / |P(j·wc/w)|^2                    (highpass, dual)
     |Z_t(jw)|^2 = r0^2 · the same, per side.
 
 Derivation (Cauer method I).  With the element-chain ABCD = [[A, B], [C, D]]
@@ -129,6 +139,44 @@ The parity that makes the split exact is the same — but only for ODD N:
      edges at 0 dB where the spec demands −rp dB (T_N(±1)² = 1 for every
      N).  Odd N is the realizable band family too.
 
+All-pole families (Bessel / Gaussian / Legendre — measured ceilings).
+The Cauer engine is family-agnostic: only P changes.  Each family's poles
+come from the core builders (Bessel and Gaussian rescaled so the −3 dB
+point lands at 1 rad/s — the house cutoff convention, the same rule as
+scipy's besselap(norm='mag'); Legendre exact at 1 rad/s by L_n(1) = 1) —
+and all three have P(0) = 1 for EVERY order, so unlike Chebyshev-I there
+is no parity constraint: the DC theorem is satisfied by construction (each
+family's spec is 0 dB at DC).  The spectral factor P = prod(1 − s/p_k) is
+built by the same balanced factor tree, and verification uses the root
+product target −10·Σ_k log10|1 + x²/p_k²| (exact for real-coefficient P:
+|P(jx)|² = P(jx)P(−jx) = prod(1 + x²/p_k²); the strict generalization of
+the closed forms above, never formed from coefficients, so it is exact at
+every order the poles are).  Measured ceilings — full-chain fidelity over
+every order / side / response; the walls are structural (the poles
+themselves are exact there — cross-checked by exact-Fraction recurrences
+and coefficient identities: Bessel to ~1e-28 residual, Gaussian to ~1e-15
+relative), so they are Cauer expansion failures, not precision artifacts:
+
+  * Bessel ≤ 21 — at n=23 the expansion mis-terminates (22 elements for
+    order 23), at n=25 a quotient goes non-positive.  Fidelity at the
+    ceiling 6.4e-12 dB.  The core Bessel pole finder is separately guarded
+    at order ≤ 26 (np.roots silently loses roots from 27 up — coefficient
+    dynamic range ~(2n−1)!! ~ 1e34 — named refusal there instead of a
+    silently wrong filter).
+  * Gaussian ≤ 19 — at n=21 mis-termination, at n=23 non-positive
+    quotient.  Defining identity P(s)·P(−s) = M_n(s²) (P(0) = 1 form, no
+    n! factor).  Fidelity at the ceiling 4.9e-13 dB.
+  * Legendre ≤ 25 — the Cauer quotients stay positive through n=25; the
+    ceiling is the core Legendre branch-cut regime (sporadic named
+    refusals at n ≥ 26 — a Q(u) root landing on a forbidden branch cut).
+    Fidelity at the ceiling 8.0e-8 dB.
+
+Tolerance law per family: 1e-9·max(1, max|P coef|/1e4) under each
+family's OWN characteristic polynomial (the Legendre coefficients span
+~1e8 at n=25 — the polynomial scale is the limiting precision, the band
+mapping does not touch it).  Measured worst margins over the full ranges:
+Bessel ≥ 135x, Gaussian ≥ 2040x, Legendre ≥ 76x.
+
 Precision ceiling (measured, not assumed): the expansion prod(1 − s/p_k)
 is the limiting step, and the *order of multiplication* matters — the
 ellipse poles spread over |p| ∈ [sinh β, cosh β] (a factor of ~20 at
@@ -209,10 +257,11 @@ grid-free over N = 1..13, both responses; the cross-identity against the
 load-side engine holds to 1.2e-15), verified in dB-ohm with the same
 order-aware tolerance.
 
-Scope: Butterworth (all orders, all sides, all four responses) and
-Chebyshev-I (odd order ≤ 33, all three sides, all four responses — the
-band ladders are the band transform of the ST Chebyshev prototype, same
-g-tables, same verify chain).  Other families are roadmap — not stubbed with
+Scope: Butterworth (all orders, all sides, all four responses),
+Chebyshev-I (odd order ≤ 33), Bessel (≤ 21), Gaussian (≤ 19), Legendre
+(≤ 25) — every family on all three sides and all four responses; the band
+ladders are the band transform of the ST prototype, same g-tables, same
+verify chain.  Chebyshev-II and elliptic remain roadmap — not stubbed with
 unverified formulas.  Finite-Q / E-series / Monte-Carlo analysis rides on
 the transducer gain, which is undefined here, and the CLI refuses those
 tools together with --st rather than printing meaningless numbers.
@@ -243,8 +292,14 @@ __all__ = [
 _SIDES = ("load", "source", "current")
 _SERIES_KINDS = ("L_series", "C_series")
 _SHUNT_KINDS = ("C_shunt", "L_shunt")
-_APPROX = ("butterworth", "chebyshev1")
+_APPROX = ("butterworth", "chebyshev1", "bessel", "gaussian", "legendre")
 _ST_CHEB_MAX_ORDER = 33
+# The all-pole families share the Cauer machinery (P(0) = 1 for every
+# order — no parity constraint) with per-family measured ceilings; the
+# wall anatomy (mis-terminating / non-positive Cauer quotients, and the
+# core Legendre branch-cut regime) is documented in the module docstring.
+_ST_ALLPOLE_FAMILIES = ("bessel", "gaussian", "legendre")
+_ST_FAMILY_MAX_ORDER = {"bessel": 21, "gaussian": 19, "legendre": 25}
 
 
 class STSynthesisError(ValueError):
@@ -332,16 +387,27 @@ def _butterworth_coef_scale(n: int) -> float:
     return float(np.max(np.abs(_butterworth_poly(n))))
 
 
-def _default_tol_db(n: int) -> float:
+def _default_tol_db(n: int, poly: np.ndarray | None = None) -> float:
     """Order-aware verification tolerance.
 
     Strict 1e-9 dB up to N = 20 (measured fidelity ≤ 5.5e-11 dB there);
-    beyond, scaled by max|B_N coef|/1e4 — the coefficient growth is what
+    beyond, scaled by max|coef|/1e4 — the coefficient growth is what
     limits re-analysis fidelity, not the synthesis itself.  A genuine
     synthesis bug (wrong denormalization, wrong structure) errs by
     O(0.1..100) dB and is caught at every order with wide margin.
+
+    ``poly`` is the family's characteristic polynomial — its own
+    coefficient scale is the limiting precision (the same principle
+    :func:`_chebyshev1_tol_db` applies to the Chebyshev spectral factor).
+    None selects B_N: the Butterworth path is digit-for-digit unchanged.
+    Measured margins under this law over the full range (every order up
+    to each family's cap, all three sides, both responses): Bessel
+    ≥ 135x (worst at n=20 current highpass), Gaussian ≥ 2040x, Legendre
+    ≥ 76x (worst at n=24 source lowpass) — the 25x floor is the design
+    rule and every measured value clears it.
     """
-    scale = _butterworth_coef_scale(n)
+    scale = (float(np.max(np.abs(poly))) if poly is not None
+             else _butterworth_coef_scale(n))
     return 1e-9 * max(1.0, scale / 1e4)
 
 
@@ -349,6 +415,35 @@ def _chebyshev1_eps(rp_db: float) -> float:
     """Ripple factor eps = sqrt(10^(rp/10) − 1) (the codebase-wide
     Chebyshev-I convention, same as core.prototype)."""
     return math.sqrt(10.0 ** (rp_db / 10.0) - 1.0)
+
+
+def _factor_tree_poly(roots: np.ndarray) -> np.ndarray:
+    """Ascending P, P(0) = 1, from the linear factors (1 − s/p_k) via a
+    balanced binary tree sorted by descending |1/p| — like scales meet
+    like scales.  Sequential np.poly convolution mixes tiny and huge
+    reciprocal-root scales and loses digits at high order (measured for
+    the Chebyshev ellipse: 13x..1200x worse than this construction across
+    n = 15..35); the tree is the fix, shared by every family whose
+    spectral factor comes from a pole list.
+
+    The roots must be LHP by construction (the callers guarantee it —
+    Chebyshev's ellipse locus, or the core families' verified pole
+    lists); no runtime half-selection to get wrong.  P(0) = prod(1 −
+    0/p_k) = 1 exactly (every factor's constant term is 1.0); the
+    division documents the invariant.  np.real drops the ~1e-16·scale
+    imaginary residue of the conjugate-pair structure (the exact product
+    is real).
+    """
+    fac = [np.array([1.0, -1.0 / r], dtype=complex) for r in roots]
+    fac.sort(key=lambda f: -abs(f[1]))
+    while len(fac) > 1:
+        merged = [np.convolve(fac[i], fac[i + 1])
+                  for i in range(0, len(fac) - 1, 2)]
+        if len(fac) % 2:
+            merged.append(fac[-1])
+        fac = merged
+    P = np.real(fac[0])
+    return P / P[0]
 
 
 def _chebyshev1_poly(n: int, eps: float) -> np.ndarray:
@@ -379,28 +474,11 @@ def _chebyshev1_poly(n: int, eps: float) -> np.ndarray:
     k = np.arange(1, n + 1)
     theta = (2 * k - 1) * np.pi / (2 * n)
     roots = -np.sinh(beta) * np.sin(theta) + 1j * np.cosh(beta) * np.cos(theta)
-    # Linear factors (1 − s/p_k) in ascending s.  Sorted by descending
-    # |1/p| so the tree convolves like-magnitude factors together: the
-    # ellipse poles span |p| ∈ [sinh β, cosh β], and mixing a |1/p| ~ 20
-    # factor with a |1/p| ~ 1 one is exactly what makes np.poly's
-    # accumulation lose digits at high order (measured: 13x..1200x worse
-    # than this construction across n = 15..35).  The roots are LHP by
-    # construction (sin θ > 0 on (0, π)) — no runtime half-selection to
-    # get wrong; the ladder's own verify() re-checks the spec end to end.
-    fac = [np.array([1.0, -1.0 / r], dtype=complex) for r in roots]
-    fac.sort(key=lambda f: -abs(f[1]))
-    while len(fac) > 1:
-        merged = [np.convolve(fac[i], fac[i + 1])
-                  for i in range(0, len(fac) - 1, 2)]
-        if len(fac) % 2:
-            merged.append(fac[-1])
-        fac = merged
-    # P(0) = prod(1 − 0/p_k) = 1 exactly — every factor's constant term is
-    # 1.0, so the product's is too; the division documents the invariant
-    # and is a no-op.  np.real drops the ~1e-16·scale imaginary residue of
-    # the conjugate-pair structure (the exact product is real).
-    P = np.real(fac[0])
-    return P / P[0]
+    # The roots are LHP by construction (sin θ > 0 on (0, π)) — no runtime
+    # half-selection to get wrong; the ladder's own verify() re-checks the
+    # spec end to end.  The factor-tree expansion (balanced, |1/p|-sorted)
+    # is the precision story measured in the module docstring.
+    return _factor_tree_poly(roots)
 
 
 def _chebyshev1_tol_db(n: int, eps: float) -> float:
@@ -420,41 +498,152 @@ def _chebyshev1_tol_db(n: int, eps: float) -> float:
     return 1e-9 * max(1.0, scale / 1e3)
 
 
+def _st_family_poles(approx: str, n: int) -> np.ndarray:
+    """LHP poles of the cutoff-1 rad/s normalized prototype of an
+    all-pole family (the house cutoff convention: Bessel and Gaussian
+    rescaled so the −3 dB point lands at 1 rad/s — the same rule as
+    :func:`scipy.signal.besselap` with ``norm='mag'``; Legendre is exact
+    at 1 rad/s by L_n(1) = 1).  The core builders carry their own
+    verification (Legendre's branch-cut guard, Bessel's measured root
+    wall); this seam only forwards them."""
+    if approx == "bessel":
+        from .core.prototype import _bessel_lp
+        return np.asarray(_bessel_lp(n)[1], dtype=complex)
+    if approx == "gaussian":
+        from .core.prototype import _gaussian_lp
+        return np.asarray(_gaussian_lp(n)[1], dtype=complex)
+    if approx == "legendre":
+        from .core.prototype import _legendre_lp
+        return np.asarray(_legendre_lp(n)[1], dtype=complex)
+    raise ValueError(
+        f"internal: no pole list for approximation {approx!r} — only the "
+        f"all-pole families {_ST_ALLPOLE_FAMILIES} have one")
+
+
+def _allpole_spec_db(poles: np.ndarray, x) -> np.ndarray:
+    """−10·log10|P(j·x)|² in the log domain via the ROOT PRODUCT — never
+    forms coefficients, so it is exact at every order where the poles
+    are:
+
+        |P(j·x)|² = prod_k |1 + x²/p_k²|   ⇒  target = −10·Σ_k log10|1 + x²/p_k²|
+
+    the family-agnostic generalization of the closed-form specs (for
+    Butterworth prod(1 + x²/p_k²) = 1 + x^{2N}; for Chebyshev-I
+    1 + eps²·T_N(x)² — the existing closed-form paths are kept for
+    those two).  ``x`` is the normalized frequency (real array; negative
+    values are fine — x² makes the target even).  No singularity at
+    x = 0 (every factor is 1 there); x → ∞ diverges to −inf exactly as
+    the closed forms do (the band machinery masks those points)."""
+    x2 = np.asarray(x, dtype=float) ** 2
+    acc = np.zeros(np.shape(x2), dtype=float)
+    for p in poles:
+        acc += np.log10(np.abs(1.0 + x2 / (p * p)))
+    return -10.0 * acc
+
+
+def _family_label(approx: str, rp_db: float | None) -> str:
+    """Display name for describe()/CLI output."""
+    if approx == "chebyshev1":
+        return f"Chebyshev-I (rp = {rp_db:g} dB)"
+    if approx == "butterworth":
+        return "Butterworth"
+    return {"bessel": "Bessel", "gaussian": "Gaussian",
+            "legendre": "Legendre"}[approx]
+
+
+def _st_tol_db(approx: str, n: int, rp_db: float | None) -> float:
+    """The family's order-aware default verification tolerance.
+
+    Butterworth: :func:`_default_tol_db` (B_N coefficient scale).
+    Chebyshev-I: :func:`_chebyshev1_tol_db` (1e3 divisor — the ellipse
+    factor's coefficients grow fastest).  Bessel / Gaussian / Legendre:
+    :func:`_default_tol_db` under the family's OWN characteristic
+    polynomial scale — the limiting precision is the polynomial's
+    coefficients, which the band mapping does not touch."""
+    if approx == "chebyshev1":
+        return _chebyshev1_tol_db(n, _chebyshev1_eps(rp_db))
+    if approx == "butterworth":
+        return _default_tol_db(n)
+    return _default_tol_db(n, _st_char_poly(approx, n, None))
+
+
 def _check_st_family(approx: str, n: int,
                      rp_db: float | None = None) -> None:
     """Family validation + the Chebyshev-I DC theorem and the measured
-    conditioning ceiling (raised before any synthesis happens)."""
+    realizability/conditioning ceilings (raised before any synthesis
+    happens)."""
     if approx not in _APPROX:
         raise ValueError(
-            f"singly-terminated approximations: butterworth and chebyshev1 "
-            f"(got {approx!r}) — other families are roadmap; their Cauer "
-            "targets are not derived/verified here")
-    if approx != "chebyshev1":
+            f"singly-terminated approximations: butterworth, chebyshev1, "
+            f"bessel, gaussian, legendre (got {approx!r}) — elliptic and "
+            f"chebyshev2 are roadmap; their Cauer targets are not "
+            f"derived/verified here — not stubbed with unverified formulas")
+    if approx == "chebyshev1":
+        if rp_db is None or not (rp_db > 0.0 and math.isfinite(rp_db)):
+            raise ValueError(
+                f"chebyshev1 needs rp_db > 0 (got {rp_db!r})")
+        if n % 2 == 0:
+            raise ValueError(
+                "singly-terminated Chebyshev-I is realizable for ODD order "
+                "only (the DC theorem): every lossless LC ladder has "
+                "ABCD(0) = I — "
+                "series L → 0 ohm, shunt C → open at DC — so |H(0)| = 1 "
+                "(load/source sides) or |Z_t(0)| = r0 (current side), while "
+                "the exact Chebyshev-I spec has |H(0)| = 1/sqrt(1 + "
+                "eps²·T_n(0)²) = "
+                "1/sqrt(1 + eps²) < 1 for even n (T_n(0) = ±1) and = 1 for "
+                "odd n (T_n(0) = 0).  Use odd order (n−1 / n+1), or the "
+                "doubly-terminated Chebyshev path (no --st) for even-N "
+                "ripple specs.")
+        if n > _ST_CHEB_MAX_ORDER:
+            raise ValueError(
+                f"singly-terminated Chebyshev-I is verified for odd order ≤ "
+                f"{_ST_CHEB_MAX_ORDER} (measured re-analysis fidelity ≤ "
+                f"2.2e-4 dB across rp ∈ [0.1, 3] dB there, ≥ 1100× under the "
+                f"order-aware tolerance); beyond, the coefficient→Cauer chain "
+                f"degrades ~30× per +4 orders (measured: 1.0e-2 dB at n=37 "
+                f"rp=0.1, 6.7e-3 at n=37 rp=0.5, 0.92 dB at n=41 — past the "
+                f"ripple itself) and the g-values inherit it — use odd order ≤ "
+                f"{_ST_CHEB_MAX_ORDER}, or Butterworth ST (verified to N=30).")
         return
-    if rp_db is None or not (rp_db > 0.0 and math.isfinite(rp_db)):
+    if approx == "butterworth":
+        return
+    # ---- all-pole families: bessel / gaussian / legendre ----
+    if rp_db is not None:
         raise ValueError(
-            f"chebyshev1 needs rp_db > 0 (got {rp_db!r})")
-    if n % 2 == 0:
-        raise ValueError(
-            "singly-terminated Chebyshev-I is realizable for ODD order only "
-            "(the DC theorem): every lossless LC ladder has ABCD(0) = I — "
-            "series L → 0 ohm, shunt C → open at DC — so |H(0)| = 1 "
-            "(load/source sides) or |Z_t(0)| = r0 (current side), while the "
-            "exact Chebyshev-I spec has |H(0)| = 1/sqrt(1 + eps²·T_n(0)²) = "
-            "1/sqrt(1 + eps²) < 1 for even n (T_n(0) = ±1) and = 1 for odd "
-            "n (T_n(0) = 0).  Use odd order (n−1 / n+1), or the "
-            "doubly-terminated Chebyshev path (no --st) for even-N ripple "
-            "specs.")
-    if n > _ST_CHEB_MAX_ORDER:
-        raise ValueError(
-            f"singly-terminated Chebyshev-I is verified for odd order ≤ "
-            f"{_ST_CHEB_MAX_ORDER} (measured re-analysis fidelity ≤ "
-            f"2.2e-4 dB across rp ∈ [0.1, 3] dB there, ≥ 1100× under the "
-            f"order-aware tolerance); beyond, the coefficient→Cauer chain "
-            f"degrades ~30× per +4 orders (measured: 1.0e-2 dB at n=37 "
-            f"rp=0.1, 6.7e-3 at n=37 rp=0.5, 0.92 dB at n=41 — past the "
-            f"ripple itself) and the g-values inherit it — use odd order ≤ "
-            f"{_ST_CHEB_MAX_ORDER}, or Butterworth ST (verified to N=30).")
+            f"rp_db is the Chebyshev-I ripple — it does not apply to "
+            f"{approx} (got {rp_db!r}); pass rp_db=None")
+    cap = _ST_FAMILY_MAX_ORDER[approx]
+    if n > cap:
+        raise ValueError(_ST_FAMILY_WALL_NOTE[approx].format(n=n, cap=cap))
+
+
+_ST_FAMILY_WALL_NOTE = {
+    "bessel": (
+        "singly-terminated Bessel is realizable for order ≤ {cap} "
+        "(measured Cauer walls: at n=23 the expansion mis-terminates — 22 "
+        "elements for order 23; at n=25 a quotient goes non-positive; the "
+        "poles themselves are exact to ~1e-28 residual at those orders, so "
+        "the walls are structural, not precision artifacts).  Got n={n}.  "
+        "Measured fidelity at the ceiling: 6.4e-12 dB (157× under "
+        "tolerance).  Note the core Bessel pole finder is itself guarded at "
+        "order ≤ 26 (np.roots silently loses roots beyond — named refusal "
+        "there instead of a silently wrong filter)."),
+    "gaussian": (
+        "singly-terminated Gaussian is realizable for order ≤ {cap} "
+        "(measured Cauer walls: at n=21 the expansion mis-terminates; at "
+        "n=23 a quotient goes non-positive — structural, the core poles are "
+        "exact to ~1e-15 relative residual).  Got n={n}.  Measured fidelity "
+        "at the ceiling: 4.9e-13 dB (2040× under tolerance)."),
+    "legendre": (
+        "singly-terminated Legendre is realizable for order ≤ {cap}: above "
+        "that the core Legendre pole construction enters its branch-cut "
+        "failure regime (sporadic named refusals at n ≥ 26 — a Q(u) root "
+        "landing on the branch cut the derivation forbids).  Got n={n}.  "
+        "Measured ST fidelity at the ceiling: 8.0e-8 dB (117× under "
+        "tolerance); the Cauer quotients themselves stay positive through "
+        "n=25."),
+}
 
 
 def _cauer_g_values(n: int, side: str,
@@ -463,8 +652,9 @@ def _cauer_g_values(n: int, side: str,
 
     Normalized (R = 1 ohm, wc = 1 rad/s).  ``poly`` is the characteristic
     polynomial (ascending coefficients, P(0) = 1) whose spectral split drives
-    the fraction — B_N(s) by default, the Chebyshev-I spectral factor when
-    ``approx="chebyshev1"``.  The load side expands
+    the fraction — B_N(s) by default (poly=None), the family's spectral
+    factor otherwise (Chebyshev-I, Bessel, Gaussian, Legendre — supplied by
+    the caller via ``_st_char_poly``).  The load side expands
     Z_out = odd(poly)/even(poly) — the impedance seen from the load port with
     the source shorted — whose quotients come out load-end first, so the
     result is reversed at the end.  The source side expands
@@ -557,16 +747,18 @@ def _hp_elements(gvals: list[float], kinds: list[str],
 
 @dataclass(frozen=True)
 class STLadder:
-    """Singly-terminated Butterworth / Chebyshev-I LC ladder.
+    """Singly-terminated Butterworth / Chebyshev-I / Bessel / Gaussian /
+    Legendre LC ladder.
 
     ``side`` is "load" (R_S = 0 ideal voltage source, R_L = r0), "current"
     (R_S = ∞ ideal current source, R_L = r0), or "source" (R_S = r0,
     R_L = ∞ open load).  ``order`` is the element count = realized pole
     order (LP/HP — no band doubling exists here).  ``response`` is
-    "lowpass" or "highpass".  ``approx`` is "butterworth" or "chebyshev1"
-    (the latter odd-order-only — the DC theorem — and capped at the
-    measured conditioning ceiling, see the module docstring); ``rp_db`` is
-    the Chebyshev-I passband ripple.
+    "lowpass" or "highpass".  ``approx`` selects the family and its
+    measured realizability ceiling (Chebyshev-I: odd-order-only — the DC
+    theorem — and ≤ 33; Bessel ≤ 21; Gaussian ≤ 19; Legendre ≤ 25 — see
+    the module docstring); ``rp_db`` is the Chebyshev-I passband ripple
+    (None for every other family).
 
     Only the element-chain analysis is meaningful on this class: transducer
     gain and S-parameters are undefined for singly-terminated filters (see
@@ -730,8 +922,7 @@ class STLadder:
         else:
             term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
                     f"singly terminated at the source")
-        family = ("Butterworth" if self.approx == "butterworth"
-                  else f"Chebyshev-I (rp = {self.rp_db:g} dB)")
+        family = _family_label(self.approx, self.rp_db)
         head = (f"{family} {self.response} LC ladder "
                 f"(singly-terminated), N={self.order}, "
                 f"fc={self.cutoff_hz:g} Hz\n  {term}")
@@ -754,20 +945,19 @@ class STLadder:
 
         Butterworth — voltage-driven sides: |H|² vs 1/(1+(w/wc)^2N) (LP) or
         its highpass dual; Chebyshev-I — 1/(1+eps²·T_N(w/wc)²) (LP) or
-        1/(1+eps²·T_N(wc/w)²) (HP).  Current-driven: the same target offset
+        1/(1+eps²·T_N(wc/w)²) (HP); Bessel / Gaussian / Legendre —
+        1/|P(j·w/wc)|² (LP) / 1/|P(j·wc/w)|² (HP) with P the family's
+        spectral factor, evaluated as a root product (log domain, never
+        forms coefficients).  Current-driven: the same target offset
         by 20·log10(r0) dB-ohm.  Default grid: four decades around fc
         (2001 points).  ``tol_db`` None selects the family's order-aware
-        default (:func:`_default_tol_db` / :func:`_chebyshev1_tol_db`); an
-        explicit value is honored exactly.  Returns the max |Δ| in dB; raises
+        default (:func:`_st_tol_db`); an explicit value is honored
+        exactly.  Returns the max |Δ| in dB; raises
         :class:`STSynthesisError` above the tolerance — a wrong g-formula or
         denormalization fails loudly instead of printing bad coils.
         """
         if tol_db is None:
-            if self.approx == "butterworth":
-                tol_db = _default_tol_db(self.order)
-            else:
-                tol_db = _chebyshev1_tol_db(
-                    self.order, _chebyshev1_eps(self.rp_db))
+            tol_db = _st_tol_db(self.approx, self.order, self.rp_db)
         if f_hz is None:
             f_hz = np.logspace(math.log10(self.cutoff_hz / 100.0),
                                math.log10(self.cutoff_hz * 100.0), 2001)
@@ -780,12 +970,18 @@ class STLadder:
                 target_db = -10.0 * np.log10(1.0 + wn ** (2 * self.order))
             else:
                 target_db = -10.0 * np.log10(1.0 + wn ** (-2 * self.order))
-        else:
+        elif self.approx == "chebyshev1":
             eps = _chebyshev1_eps(self.rp_db)
             if self.response == "lowpass":
                 target_db = _chebyshev_spec_db(self.order, eps, wn)
             else:
                 target_db = _chebyshev_spec_db(self.order, eps, 1.0 / wn)
+        else:
+            poles = _st_family_poles(self.approx, self.order)
+            if self.response == "lowpass":
+                target_db = _allpole_spec_db(poles, wn)
+            else:
+                target_db = _allpole_spec_db(poles, 1.0 / wn)
         if self.side == "current":
             target_db = target_db + 20.0 * math.log10(self.r0)  # dB-ohm
         got_db = self.transfer_db(f)
@@ -800,8 +996,8 @@ class STLadder:
 
 @dataclass(frozen=True)
 class STBandLadder:
-    """Singly-terminated Butterworth / Chebyshev-I bandpass / bandstop
-    LC ladder.
+    """Singly-terminated Butterworth / Chebyshev-I / Bessel / Gaussian /
+    Legendre bandpass / bandstop LC ladder.
 
     Synthesized as the band transform (:func:`filterlab.lc_band.band_transform`)
     of the singly-terminated *lowpass* prototype at (r0, wc = 1 rad/s) — the
@@ -1037,8 +1233,7 @@ class STBandLadder:
         else:
             term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
                     f"singly terminated at the source")
-        family = ("Butterworth" if self.approx == "butterworth"
-                  else f"Chebyshev-I (rp = {self.rp_db:g} dB)")
+        family = _family_label(self.approx, self.rp_db)
         head = (f"{family} {self.response} LC ladder "
                 f"(singly-terminated), prototype N={self.order} "
                 f"(realized order {self.realized_order}), "
@@ -1057,16 +1252,18 @@ class STBandLadder:
     def verify(self, f_hz=None, tol_db: float | None = None) -> float:
         """Re-analyze the network; compare |H|² to the band spec.
 
-        The spec is the lowpass defining response at the mapped frequency,
-        −10·log10(1 + |P(Omega)|²) — Butterworth: 1 + |Omega|^{2N};
-        Chebyshev-I: 1 + eps²·T_N(Omega)² — formed in the log domain (never
-        overflows).  Default grid: f1/100 .. f2·100 (4001 points).
+        The spec is the lowpass defining response at the mapped frequency:
+        Butterworth −10·log10(1 + |Omega|^{2N}); Chebyshev-I
+        −10·log10(1 + eps²·T_N(Omega)²); Bessel / Gaussian / Legendre
+        −10·log10|P(j·Omega)|² with P the family's spectral factor, via
+        the root product Σ_k log10|1 + Omega²/p_k²| (never forms
+        coefficients) — all in the log domain (never overflows).  Default
+        grid: f1/100 .. f2·100 (4001 points).
         ``tol_db`` None selects the family's order-aware default
-        (:func:`_default_tol_db` / :func:`_chebyshev1_tol_db` — the
-        limiting precision is the characteristic polynomial's coefficients,
-        which the band mapping does not touch); an explicit value is
-        honored exactly.  Returns the max |Δ| in dB; raises
-        :class:`STSynthesisError` above the tolerance.
+        (:func:`_st_tol_db` — the limiting precision is the characteristic
+        polynomial's coefficients, which the band mapping does not touch);
+        an explicit value is honored exactly.  Returns the max |Δ| in dB;
+        raises :class:`STSynthesisError` above the tolerance.
 
         Masking (verify_band's rule): a bandstop ladder is singular at
         exactly f0 on *both* sides (Omega → ±inf, spec → −inf; the network's
@@ -1075,11 +1272,7 @@ class STBandLadder:
         other non-finite deviation raises: silence is not an option.
         """
         if tol_db is None:
-            if self.approx == "butterworth":
-                tol_db = _default_tol_db(self.order)
-            else:
-                tol_db = _chebyshev1_tol_db(
-                    self.order, _chebyshev1_eps(self.rp_db))
+            tol_db = _st_tol_db(self.approx, self.order, self.rp_db)
         if f_hz is None:
             f_hz = np.geomspace(self.band[0] / 100.0, self.band[1] * 100.0,
                                 4001)
@@ -1089,9 +1282,12 @@ class STBandLadder:
         omega = band_map_omega(f, self.band[0], self.band[1], self.response)
         if self.approx == "butterworth":
             target_db = _butterworth_spec_db(self.order, omega)
-        else:
+        elif self.approx == "chebyshev1":
             target_db = _chebyshev_spec_db(
                 self.order, _chebyshev1_eps(self.rp_db), omega)
+        else:
+            target_db = _allpole_spec_db(
+                _st_family_poles(self.approx, self.order), omega)
         if self.side == "current":
             # the same target offset by 20·log10(r0) — |Z_t|² = r0²·the spec
             target_db = target_db + 20.0 * math.log10(self.r0)
@@ -1119,9 +1315,17 @@ class STBandLadder:
 def _st_char_poly(approx: str, n: int,
                   rp_db: float | None) -> np.ndarray | None:
     """The family's characteristic polynomial (ascending, P(0) = 1);
-    None selects the B_N default inside `_cauer_g_values`."""
+    None selects the B_N default inside `_cauer_g_values`.
+
+    Chebyshev-I: the ellipse-locus spectral factor.  Bessel / Gaussian /
+    Legendre: the same balanced factor tree over the core families' LHP
+    pole lists — all three are all-pole with P(0) = 1 for EVERY order
+    (no parity constraint: the DC theorem is satisfied by construction),
+    and the core builders carry their own verification and guards."""
     if approx == "chebyshev1":
         return _chebyshev1_poly(n, _chebyshev1_eps(rp_db))
+    if approx in _ST_ALLPOLE_FAMILIES:
+        return _factor_tree_poly(_st_family_poles(approx, n))
     return None
 
 
@@ -1139,7 +1343,9 @@ def st_lowpass_g(n: int, side: str, approx: str = "butterworth",
     requirement C + D reads off the same continued fraction); its kinds are
     the load-side kinds dualized in place, so the ladder starts shunt.
     ``approx`` "chebyshev1" (odd order ≤ 33) swaps B_N for the Chebyshev-I
-    spectral factor — same continued fraction, same side rules.
+    spectral factor; "bessel" (≤ 21) / "gaussian" (≤ 19) / "legendre"
+    (≤ 25) swap it for those families' spectral factors — same continued
+    fraction, same side rules, ceilings measured (module docstring).
     """
     _check_order_side(n, side)
     _check_st_family(approx, n, rp_db)
@@ -1153,7 +1359,8 @@ def st_highpass_g(n: int, side: str, approx: str = "butterworth",
 
     Same Cauer solution as the lowpass (the dual map is applied at
     denormalization): series C_k = 1/(g_k·r0·wc), shunt L_k = r0/(g_k·wc).
-    side="current" shares the "load" table as above.
+    side="current" shares the "load" table as above.  ``approx`` selects
+    the family exactly as for :func:`st_lowpass_g`.
     """
     _check_order_side(n, side)
     _check_st_family(approx, n, rp_db)
@@ -1173,7 +1380,9 @@ def st_lowpass(n: int, r0: float, fc: float, side: str,
     ``side`` "source": R_S = r0, R_L = ∞ (open load).
     ``approx`` "butterworth": target 1/(1+(w/wc)^2N); "chebyshev1"
     (odd order ≤ 33, ``rp_db`` ripple): 1/(1+eps²·T_N(w/wc)²) — the DC
-    theorem refuses even orders, see the module docstring.
+    theorem refuses even orders; "bessel" (≤ 21) / "gaussian" (≤ 19) /
+    "legendre" (≤ 25): 1/|P(j·w/wc)|² with P the family's spectral
+    factor — ceilings measured, see the module docstring.
     """
     _check_order_side(n, side)
     _check_scale(r0, fc)
@@ -1213,9 +1422,11 @@ def _st_band(n: int, r0: float, f1: float, f2: float, side: str,
     Verification is doubly chained: ``st_lowpass`` self-verifies the
     normalized LP prototype (family + order-aware tolerance — the Chebyshev-I
     DC theorem refusal fires here for even orders), then the band ladder
-    re-verifies against the composed band spec |H|² = 1/(1+|P(Omega)|²)
-    (P = B_N or the Chebyshev-I spectral factor; |Z_t|² = r0²·the same for
-    the current-driven side).
+    re-verifies against the composed band spec — the prototype's defining
+    response at the mapped frequency Omega (Butterworth 1/(1+|Omega|^{2N}),
+    Chebyshev-I 1/(1+eps²·T_N(Omega)²), all-pole families 1/|P(j·Omega)|²
+    via the root product; |Z_t|² = r0²·the same for the current-driven
+    side).
     """
     _check_order_side(n, side)
     _validate_band(f1, f2)
@@ -1274,7 +1485,7 @@ def st_bandstop(n: int, r0: float, f1: float, f2: float,
     (voltage-driven sides; side="current" verifies |Z_t|² =
     r0²/(1+|P(Omega)|²) in dB-ohm).  The ladder is singular (metric → 0)
     at exactly f0 — the rejection pole.  ``approx``/``rp_db`` select the
-    Butterworth / Chebyshev-I target exactly as for :func:`st_bandpass`.
+    family target exactly as for :func:`st_bandpass`.
     """
     return _st_band(n, r0, f1, f2, side, "bandstop",
                     approx=approx, rp_db=rp_db)

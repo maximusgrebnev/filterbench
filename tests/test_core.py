@@ -56,6 +56,22 @@ def test_bessel_recurrence_known_coeffs():
     assert np.allclose(_reverse_bessel_coeffs(2), [3.0, 3.0, 1.0])
 
 
+def test_bessel_root_wall_named_refusal():
+    """np.roots on the reverse-Bessel coefficients silently loses roots
+    from order 27 up (coefficient dynamic range ~(2n-1)!! ~ 1e34 —
+    measured: 21 of 27 roots at n=27); the guard turns that pathology
+    into a named refusal instead of a silently wrong lower-order filter.
+    Orders <= 26 keep every root (verified to ~1e-28 residual against the
+    exact-Fraction theta recurrence)."""
+    from filterlab.core.prototype import _bessel_lp
+    with pytest.raises(ValueError, match="numerically reliable root"):
+        _bessel_lp(27)
+    poles = _bessel_lp(26)[1]           # just under the wall: clean
+    assert len(poles) == 26
+    assert np.all(np.real(poles) < 0.0)
+    assert np.all(np.abs(poles) > 0.0)
+
+
 # ---------------------------------------------------------------------------
 # Butterworth
 # ---------------------------------------------------------------------------

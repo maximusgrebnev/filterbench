@@ -78,12 +78,15 @@ from filterlab.singly_terminated import (
     STBandLadder,
     STSynthesisError,
     STLadder,
+    _allpole_spec_db,
     _butterworth_poly,
     _cauer_g_values,
     _chebyshev1_eps,
     _chebyshev1_poly,
     _chebyshev1_tol_db,
     _polydiv,
+    _st_char_poly,
+    _st_family_poles,
     _trim,
     st_bandpass,
     st_bandstop,
@@ -470,13 +473,20 @@ def test_cli_st_requires_lc(capsys):
     assert "--st selects" in capsys.readouterr().err
 
 
-def test_cli_st_refuses_non_butterworth(capsys):
+@pytest.mark.parametrize("approx,extra", [
+    ("chebyshev2", ["--rp", "0.5"]),
+    ("elliptic", ["--rp", "0.5", "--rs", "40"])])
+def test_cli_st_refuses_unsupported_families(approx, extra, capsys):
+    """The ST families are butterworth/chebyshev1/bessel/gaussian/legendre;
+    chebyshev2 and elliptic are refused by name (roadmap — their Cauer
+    targets are unverified ground)."""
     from filterlab.cli import main
-    rc = main(["design", "--approx", "bessel", "--type", "lowpass",
-               "--order", "3", "--cutoff", "1000",
-               "--lc", "--st", "load"])
+    rc = main(["design", "--approx", approx, "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000"] + extra +
+              ["--lc", "--st", "load"])
     assert rc == 2
-    assert "Butterworth-only" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "roadmap" in err and approx in err
 
 
 @pytest.mark.parametrize("flag", ["--lc-q", "--lc-eseries", "--lc-mc",
@@ -893,15 +903,19 @@ def test_cli_bandstop_source(capsys):
     assert "-3.010 / -3.010 dB" in out
 
 
-def test_cli_band_st_refuses_non_butterworth(capsys):
-    # Chebyshev-I bands are now WIRED (odd prototype order ≤ 33) — the
+@pytest.mark.parametrize("approx,extra", [
+    ("chebyshev2", ["--rp", "0.5"]),
+    ("elliptic", ["--rp", "0.5", "--rs", "40"])])
+def test_cli_band_st_refuses_unsupported_families(approx, extra, capsys):
+    # Bessel/Gaussian/Legendre bands are WIRED (per-family ceilings); the
     # refusal below is for the truly-unsupported families
     from filterlab.cli import main
-    rc = main(["design", "--approx", "bessel", "--type", "bandpass",
-               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
-               "--lc", "--st", "load"])
+    rc = main(["design", "--approx", approx, "--type", "bandpass",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100"]
+              + extra + ["--lc", "--st", "load"])
     assert rc == 2
-    assert "Butterworth-only" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "roadmap" in err and approx in err
 
 
 def test_cli_band_st_chebyshev_refuses_even(capsys):
@@ -1273,13 +1287,17 @@ def test_cli_current_refuses_undefined_tools(flag, capsys, tmp_path):
     assert "|Z_t| = |V_out/I_src|" in err
 
 
-def test_cli_current_refuses_non_butterworth(capsys):
+@pytest.mark.parametrize("approx,extra", [
+    ("chebyshev2", ["--rp", "0.5"]),
+    ("elliptic", ["--rp", "0.5", "--rs", "40"])])
+def test_cli_current_st_refuses_unsupported_families(approx, extra, capsys):
     from filterlab.cli import main
-    rc = main(["design", "--approx", "bessel", "--type", "lowpass",
-               "--order", "3", "--cutoff", "1000", "--lc", "--st",
-               "current"])
+    rc = main(["design", "--approx", approx, "--type", "lowpass",
+               "--order", "3", "--cutoff", "1000"] + extra +
+              ["--lc", "--st", "current"])
     assert rc == 2
-    assert "Butterworth-only" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "roadmap" in err and approx in err
 
 
 def test_cli_current_auto_order(capsys):
@@ -1778,8 +1796,10 @@ def test_chebyshev1_poly_factor_tree_beats_np_poly():
 
 
 def test_chebyshev1_family_and_rp_gates():
-    for bad in ("chebyshev2", "bessel", "elliptic", "legendre", "gaussian"):
-        with pytest.raises(ValueError, match="butterworth and chebyshev1"):
+    # bessel/gaussian/legendre joined the ST family set (their own section
+    # below); only chebyshev2/elliptic remain refused, by name
+    for bad in ("chebyshev2", "elliptic"):
+        with pytest.raises(ValueError, match="roadmap"):
             st_lowpass(3, 50.0, 1000.0, "load", bad, 0.5)
     with pytest.raises(ValueError, match="rp_db > 0"):
         st_lowpass(3, 50.0, 1000.0, "load", "chebyshev1")
@@ -2342,3 +2362,275 @@ def test_cli_chebyshev_band_refuses_undefined_tools(capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert "not defined" in err
+
+# ---------------------------------------------------------------------------
+# ST all-pole families: Bessel / Gaussian / Legendre
+# ---------------------------------------------------------------------------
+
+_ALLPOLE = (("bessel", 21), ("gaussian", 19), ("legendre", 25))
+# measured worst full-range fidelity (dB) per family, with the pin above it
+_ALLPOLE_PIN = {"bessel": 1e-10, "gaussian": 1e-11, "legendre": 1e-6}
+
+
+@pytest.mark.parametrize("fam,cap", _ALLPOLE)
+def test_allpole_full_range_fidelity(fam, cap):
+    """Every order up to the measured ceiling, all three sides, LP and HP:
+    synthesis + self-verification across the whole verified range.  Worst
+    measured: Bessel 7.4e-12 dB, Gaussian 4.9e-13, Legendre 8.0e-8."""
+    worst = 0.0
+    for n in range(1, cap + 1):
+        for resp, fn in (("lowpass", st_lowpass), ("highpass", st_highpass)):
+            for side in ("load", "source", "current"):
+                lad = fn(n, 50.0, 1e3, side, approx=fam)
+                assert len(lad.elements) == n, (fam, n, side)
+                worst = max(worst, lad.verify())
+    assert worst < _ALLPOLE_PIN[fam], (fam, worst)
+
+
+@pytest.mark.parametrize("fam,cap", _ALLPOLE)
+def test_allpole_mirror_identity(fam, cap):
+    """g_source == reverse(g_load): the Cauer mirror theorem is
+    family-agnostic (Z_in = 1/Z_out for the same characteristic
+    polynomial)."""
+    for n in range(1, cap + 1):
+        gl = st_lowpass_g(n, "load", approx=fam)
+        gs = st_lowpass_g(n, "source", approx=fam)
+        assert gs == pytest.approx(gl[::-1], abs=1e-11), (fam, n)
+
+
+@pytest.mark.parametrize("fam,cap", _ALLPOLE)
+def test_allpole_char_poly(fam, cap):
+    """The family characteristic polynomial: ascending, P(0) = 1, real
+    coefficients.  Low orders: its roots are exactly the core family poles
+    (the coefficient->root round trip is Wilkinson-ill-conditioned at high
+    order — measured 2.4e-5 at gaussian n=19 — so the root check lives
+    where it is well-conditioned).  Every order: the expanded coefficients
+    reproduce the root-product spectral identity |P(jx)|^2 =
+    prod(1 + x^2/p_k^2) on a grid — measured worst deviation Bessel 4.8e-12,
+    Gaussian 4.2e-13, Legendre 6.9e-9 dB (the Legendre coefficients span
+    ~1e8 at n=25, which is the scale the identity inherits)."""
+    for n in (1, 2, 3, 5, 8, 13, cap):
+        P = _st_char_poly(fam, n, None)
+        assert np.isrealobj(P)
+        # P(0) = 1 is the DC theorem's algebraic face: |H(0)| = 1 for the
+        # lossless ladder at DC, every order, no parity constraint
+        assert P[0] == pytest.approx(1.0, abs=1e-12), (fam, n)
+        poles = _st_family_poles(fam, n)
+        if n <= 8:
+            got = np.sort_complex(np.roots(P[::-1]))
+            want = np.sort_complex(poles)
+            scale = max(1.0, float(np.max(np.abs(want))))
+            assert np.max(np.abs(got - want)) < 1e-8 * scale, (fam, n)
+        x = np.logspace(-2.0, 2.0, 40)
+        via_coef = -10.0 * np.log10(np.abs(np.polyval(P[::-1], 1j * x)) ** 2)
+        np.testing.assert_allclose(
+            via_coef, _allpole_spec_db(poles, x), atol=1e-6,
+            err_msg=f"{fam} n={n}: coefficients vs root product")
+
+
+def test_allpole_spec_db_reproduces_butterworth_closed_form():
+    """The root-product target is the strict generalization of the closed
+    forms: fed the Butterworth poles it reproduces −10·log10(1 + x^2N)
+    (independent identity check of the helper itself)."""
+    for n in (1, 2, 3, 5, 8):
+        # Butterworth poles: exp(j·pi·(2k+n−1)/(2n)), k = 1..n (LHP half)
+        poles = np.exp(1j * np.pi * (2 * np.arange(1, n + 1) + n - 1)
+                       / (2 * n))
+        x = np.logspace(-2.0, 2.0, 50)
+        got = _allpole_spec_db(poles, x)
+        want = -10.0 * np.log10(1.0 + x ** (2 * n))
+        np.testing.assert_allclose(got, want, atol=1e-10)
+    # even-function in x (the target depends on x^2 only)
+    x = np.array([0.5, 2.0, 7.0])
+    poles = np.exp(1j * np.pi * (2 * np.arange(1, 4) + 2) / 6.0)
+    np.testing.assert_allclose(_allpole_spec_db(poles, x),
+                               _allpole_spec_db(poles, -x), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("fam,cap", _ALLPOLE)
+def test_allpole_grid_free_identity(fam, cap):
+    """The whole synthesis claim in one line per side, at random complex s:
+    Z_t(current) = r0/P(x) and H(load) = 1/P(x), with x = s/wc (lowpass) or
+    wc/s (highpass) and P the family characteristic polynomial.  Measured
+    worst relative error 6e-15 across the sampled orders."""
+    rng = np.random.default_rng(7)
+    r0, fc = 600.0, 2500.0
+    wc = 2.0 * math.pi * fc
+    for n in (2, 3, 5, 8, 13):
+        if n > cap:
+            continue
+        P = _st_char_poly(fam, n, None)[::-1]  # descending for np.polyval
+        for resp in ("lowpass", "highpass"):
+            fn = st_lowpass if resp == "lowpass" else st_highpass
+            cur = fn(n, r0, fc, "current", approx=fam)
+            volt = fn(n, r0, fc, "load", approx=fam)
+            for _ in range(12):
+                sn = complex(rng.uniform(-4.0, 4.0), rng.uniform(0.5, 20.0))
+                s = sn * wc
+                x = sn if resp == "lowpass" else 1.0 / sn
+                want = 1.0 / np.polyval(P, x)
+                zt = complex(cur.transfer_zt(s).item())
+                h = complex(volt.transfer(s).item())
+                assert abs(zt - r0 * want) / abs(r0 * want) < 1e-10, (fam, n, resp)
+                assert abs(h - want) / abs(want) < 1e-10, (fam, n, resp)
+
+
+@pytest.mark.parametrize("fam,cap", _ALLPOLE)
+def test_allpole_band_legs(fam, cap):
+    """BP/BS band legs: the band transform of the family prototype — same
+    g-tables, realized order 2n, resonators at f0, verify against the
+    composed band spec on all three sides."""
+    n = min(3, cap)
+    w0sq = (2 * math.pi * 900.0) * (2 * math.pi * 1100.0)
+    for response, ctor in (("bandpass", st_bandpass),
+                           ("bandstop", st_bandstop)):
+        for side in ("load", "source", "current"):
+            lad = ctor(n, 50.0, 900.0, 1100.0, side, approx=fam)
+            assert lad.realized_order == 2 * n
+            assert "singly-terminated" in lad.describe()
+            lad.verify()
+            if response == "bandpass":
+                prods = [lad.elements[i].value * lad.elements[i + 1].value
+                         for i in range(0, len(lad.elements), 2)]
+            else:
+                prods = [e.value * e.value2 for e in lad.elements]
+            for p in prods:
+                assert p * w0sq == pytest.approx(1.0, abs=1e-12), (fam, n)
+
+
+@pytest.mark.parametrize("fam,cap", _ALLPOLE)
+def test_allpole_current_table_shared(fam, cap):
+    """The current side shares the load g-table (J-duality): the
+    transimpedance requirement C + D reads off the *same* continued
+    fraction — identical g-values, kinds dualized in place."""
+    for n in (1, 2, 3, 5, 8):
+        if n > cap:
+            continue
+        poly = _st_char_poly(fam, n, None)
+        gl, kl = _cauer_g_values(n, "load", poly)
+        gc, kc = _cauer_g_values(n, "current", poly)
+        assert gc == pytest.approx(gl, abs=1e-12), (fam, n)
+        assert kc == ["shunt" if k == "series" else "series" for k in kl], \
+            (fam, n)
+
+
+@pytest.mark.parametrize("fam,over,phrase", [
+    ("bessel", 23, "mis-terminates"),
+    ("gaussian", 21, "mis-terminates"),
+    ("legendre", 27, "branch-cut")])
+def test_allpole_cap_refusal(fam, over, phrase):
+    """Orders beyond the measured ceiling are refused by name, before any
+    synthesis: the wall anatomy (mis-terminating expansion / non-positive
+    Cauer quotient / core branch-cut regime) is in the message."""
+    with pytest.raises(ValueError) as excinfo:
+        st_lowpass(over, 50.0, 1e3, "load", approx=fam)
+    msg = str(excinfo.value)
+    assert phrase in msg and fam in msg.lower()
+
+
+def test_allpole_rp_db_refused():
+    """rp_db is Chebyshev-I's ripple — passing it to another family is an
+    error, never a silent ignore (the spec default 0.5 would otherwise
+    masquerade as meaningful)."""
+    for fam in ("bessel", "gaussian", "legendre"):
+        with pytest.raises(ValueError, match="Chebyshev-I ripple"):
+            st_lowpass(3, 50.0, 1e3, "load", approx=fam, rp_db=0.5)
+        with pytest.raises(ValueError, match="Chebyshev-I ripple"):
+            st_bandpass(3, 50.0, 900.0, 1100.0, "load",
+                        approx=fam, rp_db=0.1)
+
+
+def test_allpole_describe():
+    for fam, label in (("bessel", "Bessel"), ("gaussian", "Gaussian"),
+                       ("legendre", "Legendre")):
+        lad = st_lowpass(5, 50.0, 1e3, "load", approx=fam)
+        d = lad.describe()
+        assert d.startswith(f"{label} lowpass LC ladder")
+        assert "singly-terminated" in d and "N=5" in d
+
+
+@pytest.mark.parametrize("fam,order", [("bessel", "5"), ("gaussian", "4"),
+                                       ("legendre", "5")])
+def test_cli_allpole_st_lowpass(fam, order, capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", fam, "--type", "lowpass",
+               "--order", order, "--cutoff", "1000", "--r0", "50",
+               "--lc", "--st", "load"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert fam.capitalize() in out
+    assert "verified: ABCD" in out          # not a substring of "unverified"
+    assert "not implemented" not in out
+
+
+@pytest.mark.parametrize("fam,order", [("bessel", "5"), ("gaussian", "4"),
+                                       ("legendre", "5")])
+def test_cli_allpole_st_highpass_current(fam, order, capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", fam, "--type", "highpass",
+               "--order", order, "--cutoff", "1000", "--r0", "50",
+               "--lc", "--st", "current"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert fam.capitalize() in out
+    assert "dB-ohm" in out and "verified: ABCD" in out
+
+
+def test_cli_allpole_st_bandpass_gaussian(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "gaussian", "--type", "bandpass",
+               "--order", "4", "--cutoff", "900", "--cutoff2", "1100",
+               "--r0", "50", "--lc", "--st", "source"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Gaussian" in out and "realized order 8" in out
+    assert "verified: ABCD" in out
+
+
+def test_cli_allpole_st_bandstop_bessel(capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "bessel", "--type", "bandstop",
+               "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
+               "--r0", "50", "--lc", "--st", "current"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Bessel" in out and "realized order 6" in out
+    assert "dB-ohm" in out and "verified: ABCD" in out
+
+
+@pytest.mark.parametrize("fam,order,phrase", [
+    ("bessel", "23", "mis-terminates"),
+    ("gaussian", "21", "mis-terminates"),
+    ("legendre", "27", "branch-cut")])
+def test_cli_allpole_cap_refused(fam, order, phrase, capsys):
+    from filterlab.cli import main
+    rc = main(["design", "--approx", fam, "--type", "lowpass",
+               "--order", order, "--cutoff", "1000", "--r0", "50",
+               "--lc", "--st", "load"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert phrase in err and f"<= {order}" not in err  # refusal, not acceptance
+
+
+def test_cli_allpole_auto_order_legendre(capsys):
+    """auto-order is defined for Legendre (stopband-driven) — it flows
+    through the ST gate and synthesizes."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "legendre", "--type", "lowpass",
+               "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
+               "--rs", "40", "--r0", "50", "--lc", "--st", "load"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Legendre" in out and "verified: ABCD" in out
+
+
+def test_cli_allpole_auto_order_bessel_refused(capsys):
+    """auto-order stays undefined for Bessel (delay-driven order — the
+    named refusal predates and outlives the ST wiring)."""
+    from filterlab.cli import main
+    rc = main(["design", "--approx", "bessel", "--type", "lowpass",
+               "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
+               "--rs", "40", "--r0", "50", "--lc", "--st", "load"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "delay" in err and "auto-order" in err

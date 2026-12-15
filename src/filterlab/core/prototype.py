@@ -170,6 +170,21 @@ def _bessel_lp(n: int) -> tuple[np.ndarray, np.ndarray, float]:
     coeffs = _reverse_bessel_coeffs(n)
     r = np.roots(coeffs)
     r = r[np.real(r) < 0]
+    if len(r) != n:
+        # The reverse-Bessel roots are all LHP by theorem, so a short count
+        # means np.roots' eigensolve lost roots to the coefficient dynamic
+        # range (~(2n-1)!! at this order).  Measured: orders <= 26 keep
+        # every root to ~1e-28 residual; from 27 up, roots vanish silently
+        # (e.g. 21 of 27 at n=27).  A named refusal beats a silently
+        # wrong lower-order filter; a balanced-variable root finder to lift
+        # the wall is roadmap.
+        digits = sum(math.log10(k) for k in range(1, 2 * n, 2))
+        raise ValueError(
+            f"bessel poles: order {n} exceeds the numerically reliable root "
+            f"range — np.roots returned {len(r)} of {n} left-half-plane "
+            f"roots (the reverse-Bessel coefficients span ~1e{digits:.0f} at "
+            f"this order; measured wall: orders <= 26 are exact to ~1e-28 "
+            f"residual, orders >= 27 silently lose roots)")
     poles = 1.0 / r                       # delay-normalized base: tau(0) = 1
     alpha = _bessel_minus3db(poles)       # its -3 dB frequency
     poles = poles / alpha                 # -> -3 dB at 1 rad/s
