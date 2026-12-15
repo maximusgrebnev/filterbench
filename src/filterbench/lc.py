@@ -239,33 +239,53 @@ def butterworth_g(n: int) -> np.ndarray:
     return 2.0 * np.sin((2 * k - 1) * np.pi / (2 * n))
 
 
-def lc_lowpass(n: int, r0: float, fc: float) -> LCLadder:
-    """Butterworth LC lowpass ladder: series L / shunt C, odd k = series L."""
+def lc_lowpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadder:
+    """Butterworth LC lowpass ladder.
+
+    ``topology="t"`` (default, series-first): odd k = ``L_series``, even k = ``C_shunt``
+    (minimum capacitors for odd N).
+    ``topology="pi"`` (exact impedance dual, shunt-first): odd k = ``C_shunt``,
+    even k = ``L_series`` (minimum inductors for odd N).
+    """
     if not (math.isfinite(r0) and r0 > 0.0 and math.isfinite(fc) and fc > 0.0):
         raise ValueError("r0 and fc must be positive and finite")
+    if topology not in ("t", "pi"):
+        raise ValueError(f"topology must be 't' or 'pi' (got {topology!r})")
     g = butterworth_g(n)
     wc = 2.0 * np.pi * fc
     els: list[LCElement] = []
+    shunt_first = (topology == "pi")
     for k, gk in enumerate(g, start=1):
-        if k % 2:  # odd -> series inductor
-            els.append(LCElement("L_series", float(gk) * r0 / wc))
-        else:      # even -> shunt capacitor
+        is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
+        if is_shunt:
             els.append(LCElement("C_shunt", float(gk) / (r0 * wc)))
+        else:
+            els.append(LCElement("L_series", float(gk) * r0 / wc))
     return LCLadder(els, float(r0), float(r0), float(fc), int(n), "lowpass")
 
 
-def lc_highpass(n: int, r0: float, fc: float) -> LCLadder:
-    """Butterworth LC highpass ladder (dual): series C / shunt L."""
+def lc_highpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadder:
+    """Butterworth LC highpass ladder (LP→HP frequency-inversion dual).
+
+    ``topology="t"`` (default, series-first): odd k = ``C_series``, even k = ``L_shunt``
+    (minimum inductors for odd N).
+    ``topology="pi"`` (shunt-first): odd k = ``L_shunt``, even k = ``C_series``
+    (minimum capacitors for odd N).
+    """
     if not (math.isfinite(r0) and r0 > 0.0 and math.isfinite(fc) and fc > 0.0):
         raise ValueError("r0 and fc must be positive and finite")
+    if topology not in ("t", "pi"):
+        raise ValueError(f"topology must be 't' or 'pi' (got {topology!r})")
     g = butterworth_g(n)
     wc = 2.0 * np.pi * fc
     els: list[LCElement] = []
+    shunt_first = (topology == "pi")
     for k, gk in enumerate(g, start=1):
-        if k % 2:  # odd -> series capacitor
-            els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
-        else:      # even -> shunt inductor
+        is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
+        if is_shunt:
             els.append(LCElement("L_shunt", r0 / (float(gk) * wc)))
+        else:
+            els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
     return LCLadder(els, float(r0), float(r0), float(fc), int(n), "highpass")
 
 

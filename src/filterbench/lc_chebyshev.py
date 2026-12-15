@@ -493,46 +493,55 @@ def _artifact_gate(n: int, rp_db: float, g: np.ndarray, rl: float) -> float:
 
 
 def chebyshev_lowpass(n: int, r0: float, rp_db: float,
-                      fc: float) -> LCLadder:
-    """Chebyshev Type-I lowpass LC ladder (series L first).
+                      fc: float, *, topology: str = "t") -> LCLadder:
+    """Chebyshev Type-I lowpass LC ladder (``topology="t"`` series-first or ``"pi"`` shunt-first).
 
-    Denormalization: odd k -> L_series = g_k·R_0/wc; even k ->
-    C_shunt = g_k/(R_0·wc).  For even N the load is
-    R_L = (sqrt(1+eps^2)+eps)^2·R_0 — that is part of the design, not an
-    error; the cutoff fc is the first -rp_db point (the band edge).
+    In the ``"t"`` form odd k -> ``L_series = g_k·R_0/wc``, even k -> ``C_shunt = g_k/(R_0·wc)``,
+    and for even N the load is ``R_L = rl·R_0``.  In the exact impedance-dual ``"pi"`` form
+    odd k -> ``C_shunt``, even k -> ``L_series``, and ``R_L = R_0/rl`` — yielding pointwise
+    identical transducer gain ``G_T(ω)``.
     """
     if not (math.isfinite(r0) and r0 > 0.0 and math.isfinite(fc) and fc > 0.0):
         raise ValueError("r0 and fc must be positive and finite")
+    if topology not in ("t", "pi"):
+        raise ValueError(f"topology must be 't' or 'pi' (got {topology!r})")
     g, rl = chebyshev_g(n, rp_db)
     wc = 2.0 * math.pi * fc
     els: list[LCElement] = []
+    shunt_first = (topology == "pi")
     for k, gk in enumerate(g, start=1):
-        if k % 2:
-            els.append(LCElement("L_series", float(gk) * r0 / wc))
-        else:
+        is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
+        if is_shunt:
             els.append(LCElement("C_shunt", float(gk) / (r0 * wc)))
-    return LCLadder(els, float(r0), float(rl * r0), float(fc), int(n), "lowpass")
+        else:
+            els.append(LCElement("L_series", float(gk) * r0 / wc))
+    r_load = float(r0 / rl) if shunt_first else float(rl * r0)
+    return LCLadder(els, float(r0), r_load, float(fc), int(n), "lowpass")
 
 
 def chebyshev_highpass(n: int, r0: float, rp_db: float,
-                       fc: float) -> LCLadder:
-    """Chebyshev Type-I highpass LC ladder (series C first, lowpass dual).
+                       fc: float, *, topology: str = "t") -> LCLadder:
+    """Chebyshev Type-I highpass LC ladder (``topology="t"`` series-first or ``"pi"`` shunt-first).
 
     Frequency-inversion dual: series L <-> shunt C with reciprocal values;
-    terminations unchanged.  The band edge fc is the first -rp_db point
-    from above.
+    terminations follow the ``"t"`` (``R_L = rl·R_0``) or ``"pi"`` (``R_L = R_0/rl``) dual.
     """
     if not (math.isfinite(r0) and r0 > 0.0 and math.isfinite(fc) and fc > 0.0):
         raise ValueError("r0 and fc must be positive and finite")
+    if topology not in ("t", "pi"):
+        raise ValueError(f"topology must be 't' or 'pi' (got {topology!r})")
     g, rl = chebyshev_g(n, rp_db)
     wc = 2.0 * math.pi * fc
     els: list[LCElement] = []
+    shunt_first = (topology == "pi")
     for k, gk in enumerate(g, start=1):
-        if k % 2:
-            els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
-        else:
+        is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
+        if is_shunt:
             els.append(LCElement("L_shunt", r0 / (float(gk) * wc)))
-    return LCLadder(els, float(r0), float(rl * r0), float(fc), int(n), "highpass")
+        else:
+            els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
+    r_load = float(r0 / rl) if shunt_first else float(rl * r0)
+    return LCLadder(els, float(r0), r_load, float(fc), int(n), "highpass")
 
 
 def verify_chebyshev(ladder: LCLadder, f_hz, rp_db: float,

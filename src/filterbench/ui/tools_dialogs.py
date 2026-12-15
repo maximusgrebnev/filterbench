@@ -1,0 +1,918 @@
+"""Phase-1 Engineering Tool Dialogs for FilterBench.
+
+Surfaces FilterBench's verified core engines directly inside the desktop workbench:
+  • :class:`MonteCarloSensitivityDialog` — Passive LC & Active Op-Amp Monte Carlo
+    yield simulation + per-element sensitivity ranking (``montecarlo.py``).
+  • :class:`ZmatchDialog` — L / Pi / T lumped impedance matching with live
+    Smith Chart trajectory & Return Loss verification (``matching.py``).
+  • :class:`DelayEqualizerDialog` — Automated all-pass group-delay equalizer
+    synthesis with before/after flatness visualization (``allpass.py``).
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
+from PySide6.QtCore import QLocale, Qt
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..active_cascade import ActiveCascade
+from ..allpass import DelayEqualizerError, EqualizerReport, design_delay_equalizer, verify_allpass
+from ..core.prototype import Prototype
+from ..core.response import _group_delay_from_zpk
+from ..lc import LCLadder
+from ..matching import MatchL, MatchPi, MatchT, l_match, match_q_min, pi_match, t_match
+from ..montecarlo import (
+    monte_carlo_gt,
+    monte_carlo_stage,
+    sensitivity,
+    stage_elements,
+    stage_sensitivity,
+)
+from ..schematic import format_si
+from ..smith import constant_r_circle, constant_x_circle, z_to_gamma
+from .controls import CleanComboBox
+from .plot_canvas import delay_scale_unit, freq_scale_unit
+from .theme import DARK_PALETTE, build_qss
+
+__all__ = ["MonteCarloSensitivityDialog", "ZmatchDialog", "DelayEqualizerDialog"]
+
+
+_FREQ_SCALES: list[tuple[str, float]] = [
+    ("Hz", 1.0), ("kHz", 1e3), ("MHz", 1e6), ("GHz", 1e9),
+]
+
+
+class _ScaledFreqInput(QWidget):
+    """Compact SI-scaled frequency input (value + unit combo) returning Hz."""
+
+    def __init__(
+        self,
+        default_hz: float = 1e6,
+        parent: QWidget | None = None,
+        *,
+        compact: bool = False,
+    ):
+        super().__init__(parent)
+        self.setObjectName("RowWrap")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        self.spin = QDoubleSpinBox(self)
+        self.spin.setLocale(QLocale.c())
+        self.spin.setDecimals(3 if compact else 4)
+        self.spin.setRange(1e-6, 1e9)
+        if compact:
+            self.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+            self.spin.setMinimumWidth(64)
+        else:
+            self.spin.setMinimumWidth(86)
+        lay.addWidget(self.spin, 1)
+
+        self.cb_unit = CleanComboBox(self, min_popup_width=72)
+        self.cb_unit.setObjectName("UnitCombo")
+        self.cb_unit.setFixedWidth(68)
+        for u, sc in _FREQ_SCALES:
+            self.cb_unit.addItem(u, sc)
+        lay.addWidget(self.cb_unit, 0)
+        self.set_hz(default_hz)
+
+    def set_hz(self, hz: float) -> None:
+        val = max(1e-6, float(hz))
+        best = 0
+        for i, (_u, sc) in enumerate(_FREQ_SCALES):
+            if val >= sc * 0.999:
+                best = i
+        self.cb_unit.blockSignals(True)
+        self.cb_unit.setCurrentIndex(best)
+        self.cb_unit.blockSignals(False)
+        self.spin.blockSignals(True)
+        self.spin.setValue(val / _FREQ_SCALES[best][1])
+        self.spin.blockSignals(False)
+
+    def hz(self) -> float:
+        sc = float(self.cb_unit.currentData() or 1.0)
+        return float(self.spin.value()) * sc
+
+
+def _style_mpl_ax(ax, pal: dict[str, Any]) -> None:
+    ax.set_facecolor(pal["axes_bg"])
+    ax.tick_params(colors=pal["muted"], labelsize=8.5)
+    ax.xaxis.label.set_color(pal["muted"])
+    ax.yaxis.label.set_color(pal["muted"])
+    ax.title.set_color(pal["text"])
+    for sp in ax.spines.values():
+        sp.set_color(pal["spine"])
+    ax.grid(True, which="both", color=pal["grid"], alpha=0.8, lw=0.65)
+
+
+# ---------------------------------------------------------------------------
+# 1. Monte Carlo + Element Sensitivity Dialog (Passive LC & Active Op-Amp)
+# ---------------------------------------------------------------------------
+
+class MonteCarloSensitivityDialog(QDialog):
+    """Tolerance yield + per-element sensitivity analyzer for Passive LC & Active cascades."""
+
+    def __init__(
+        self,
+        *,
+        ladder: LCLadder | None = None,
+        cascade: ActiveCascade | None = None,
+        palette: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._ladder = ladder
+        self._cascade = cascade
+        self._pal = palette or DARK_PALETTE
+        self._last_summary = ""
+        self.last_mc_report: Any = None
+        self.last_sens_rows: list[tuple[str, float]] = []
+
+        mode_lbl = "Passive LC Ladder" if ladder is not None else "Active Op-Amp Cascade"
+        self.setWindowTitle(f"Monte Carlo & Sensitivity Analysis — {mode_lbl}")
+        self.resize(820, 580)
+        self.setMinimumSize(680, 480)
+        self.setStyleSheet(build_qss(self._pal))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        # Controls bar
+        ctrl_card = QFrame(self)
+        ctrl_card.setObjectName("SettingsCard")
+        clay = QHBoxLayout(ctrl_card)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(10)
+
+        clay.addWidget(QLabel("Tolerance (±%)", ctrl_card))
+        self.sp_tol = QDoubleSpinBox(ctrl_card)
+        self.sp_tol.setLocale(QLocale.c())
+        self.sp_tol.setRange(0.1, 25.0)
+        self.sp_tol.setSingleStep(0.5)
+        self.sp_tol.setDecimals(2)
+        self.sp_tol.setValue(5.0 if ladder is not None else 1.0)
+        self.sp_tol.setSuffix(" %")
+        self.sp_tol.setFixedWidth(86)
+        clay.addWidget(self.sp_tol)
+
+        clay.addWidget(QLabel("Samples", ctrl_card))
+        self.sp_samples = QSpinBox(ctrl_card)
+        self.sp_samples.setRange(20, 2000)
+        self.sp_samples.setSingleStep(50)
+        self.sp_samples.setValue(200)
+        self.sp_samples.setFixedWidth(78)
+        clay.addWidget(self.sp_samples)
+
+        clay.addWidget(QLabel("Distribution", ctrl_card))
+        self.cb_dist = CleanComboBox(ctrl_card, min_popup_width=130)
+        self.cb_dist.addItem("Uniform (±tol)", "uniform")
+        self.cb_dist.addItem("Gaussian (3σ=tol)", "gaussian")
+        self.cb_dist.setFixedWidth(145)
+        clay.addWidget(self.cb_dist)
+
+        if ladder is None and cascade is not None:
+            clay.addWidget(QLabel("Stage", ctrl_card))
+            self.cb_stage = CleanComboBox(ctrl_card, min_popup_width=165)
+            for idx, st in enumerate(cascade.stages, start=1):
+                if stage_elements(st):
+                    self.cb_stage.addItem(f"S{idx}: {type(st).__name__}", idx - 1)
+            clay.addWidget(self.cb_stage)
+        else:
+            self.cb_stage = None
+
+        clay.addStretch(1)
+        self.btn_run = QPushButton("Run Analysis", ctrl_card)
+        self.btn_run.setObjectName("PrimaryButton")
+        self.btn_run.clicked.connect(self.run_analysis)
+        clay.addWidget(self.btn_run)
+        lay.addWidget(ctrl_card)
+
+        self.lbl_summary = QLabel("", self)
+        self.lbl_summary.setObjectName("MutedLabel")
+        self.lbl_summary.setWordWrap(True)
+        lay.addWidget(self.lbl_summary)
+
+        # Tabs: Monte Carlo Yield/Envelope | Element Sensitivity Ranking
+        self.tabs = QTabWidget(self)
+        lay.addWidget(self.tabs, 1)
+
+        # Tab 1: Monte Carlo
+        mc_tab = QWidget(self.tabs)
+        mc_lay = QVBoxLayout(mc_tab)
+        mc_lay.setContentsMargins(6, 6, 6, 6)
+        mc_lay.setSpacing(6)
+        self.mc_fig = Figure(figsize=(7.2, 3.0), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
+        self.mc_canvas = FigureCanvasQTAgg(self.mc_fig)
+        mc_lay.addWidget(self.mc_canvas, 3)
+
+        self.mc_table = QTableWidget(0, 5, mc_tab)
+        self.mc_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.mc_table.verticalHeader().setVisible(False)
+        self.mc_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.mc_table.setMaximumHeight(145)
+        mc_lay.addWidget(self.mc_table, 2)
+        self.tabs.addTab(mc_tab, "Monte Carlo Yield")
+
+        # Tab 2: Element Sensitivity
+        sens_tab = QWidget(self.tabs)
+        s_lay = QVBoxLayout(sens_tab)
+        s_lay.setContentsMargins(6, 6, 6, 6)
+        s_lay.setSpacing(6)
+        self.sens_fig = Figure(figsize=(7.2, 2.8), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
+        self.sens_canvas = FigureCanvasQTAgg(self.sens_fig)
+        s_lay.addWidget(self.sens_canvas, 3)
+
+        self.sens_table = QTableWidget(0, 3, sens_tab)
+        self.sens_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.sens_table.verticalHeader().setVisible(False)
+        self.sens_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.sens_table.setMaximumHeight(155)
+        s_lay.addWidget(self.sens_table, 2)
+        self.tabs.addTab(sens_tab, "Element Sensitivity")
+
+        # Footer
+        foot = QHBoxLayout()
+        self.btn_copy = QPushButton("Copy Summary", self)
+        self.btn_copy.setObjectName("ToolButton")
+        self.btn_copy.clicked.connect(self._copy_summary)
+        foot.addWidget(self.btn_copy)
+        foot.addStretch(1)
+        btn_close = QPushButton("Close", self)
+        btn_close.setObjectName("PrimaryButton")
+        btn_close.clicked.connect(self.accept)
+        foot.addWidget(btn_close)
+        lay.addLayout(foot)
+
+        self.run_analysis()
+
+    def _copy_summary(self) -> None:
+        QApplication.clipboard().setText(self._last_summary)
+
+    def run_analysis(self) -> None:
+        tol = float(self.sp_tol.value())
+        n = int(self.sp_samples.value())
+        dist = str(self.cb_dist.currentData() or "uniform")
+        if self._ladder is not None:
+            self._run_passive(self._ladder, tol, n, dist)
+        elif self._cascade is not None:
+            self._run_active(self._cascade, tol, n, dist)
+
+    def _run_passive(self, lad: LCLadder, tol: float, n: int, dist: str) -> None:
+        pal = self._pal
+        if lad.is_band and lad.band is not None:
+            f1, f2 = lad.band
+            f_grid = np.geomspace(f1 / 4.0, f2 * 4.0, 90)
+            probes = np.array([f1 / 2.0, f1, lad.cutoff_hz, f2, f2 * 2.0])
+            sens_f = np.array([f1, lad.cutoff_hz, f2])
+        else:
+            fc = lad.cutoff_hz
+            f_grid = np.geomspace(fc / 8.0, fc * 8.0, 90)
+            probes = np.array([0.2 * fc, 0.8 * fc, fc, 1.5 * fc, 3.0 * fc])
+            sens_f = np.array([0.8 * fc, fc, 1.25 * fc])
+
+        rep_grid = monte_carlo_gt(lad, f_grid, tol_pct=tol, n=n, seed=42, distribution=dist)
+        rep_probe = monte_carlo_gt(lad, probes, tol_pct=tol, n=n, seed=42, distribution=dist)
+        self.last_mc_report = rep_probe
+
+        # Plot Monte Carlo p05–p95 + min/max envelope
+        self.mc_fig.clear()
+        self.mc_fig.set_facecolor(pal["plot_bg"])
+        ax = self.mc_fig.add_subplot(111)
+        f_div, f_unit = freq_scale_unit(f_grid, lad.cutoff_hz)
+        x = f_grid / f_div
+        ax.fill_between(x, rep_grid.gt_min_db, rep_grid.gt_max_db, color=pal["base_trace"], alpha=0.18, label="Min–Max")
+        ax.fill_between(x, rep_grid.gt_p05_db, rep_grid.gt_p95_db, color=pal["s21_trace"], alpha=0.30, label="p05–p95")
+        ax.plot(x, rep_grid.gt_mean_db, color=pal["s21_trace"], lw=1.8, label="Mean G_T (dB)")
+        ax.set_xscale("log")
+        ax.set_xlabel(f"Frequency ({f_unit})")
+        ax.set_ylabel("Magnitude (dB)")
+        ax.set_title(f"Passive LC Monte Carlo (±{tol:g}% {dist}, N={n})", fontsize=9.5, fontweight="bold")
+        _style_mpl_ax(ax, pal)
+        leg = ax.legend(loc="lower left", fontsize=7.8, facecolor=pal["card_bg"], edgecolor=pal["border"])
+        for t in leg.get_texts():
+            t.set_color(pal["text"])
+        self.mc_canvas.draw_idle()
+
+        # Populate probe table
+        self.mc_table.setHorizontalHeaderLabels(["Probe Freq", "Mean (dB)", "p05 (dB)", "p95 (dB)", "Spread (dB)"])
+        self.mc_table.setRowCount(len(probes))
+        for i, (f, m, lo, hi) in enumerate(zip(probes, rep_probe.gt_mean_db, rep_probe.gt_p05_db, rep_probe.gt_p95_db)):
+            vals = [format_si(f, "Hz", 4), f"{m:.3f}", f"{lo:.3f}", f"{hi:.3f}", f"{hi - lo:.3f}"]
+            for c, txt in enumerate(vals):
+                self.mc_table.setItem(i, c, QTableWidgetItem(txt))
+
+        # Per-element sensitivity (|∂G_T/∂(ln p)| × 0.01 = dB per +1% component shift)
+        s_mat = sensitivity(lad, sens_f)
+        labels: list[str] = []
+        for idx, el in enumerate(lad.elements, start=1):
+            if el.value2:
+                labels.append(f"L{idx} ({format_si(el.value, 'H', 3)})")
+                labels.append(f"C{idx} ({format_si(el.value2, 'F', 3)})")
+            else:
+                unit = "H" if el.kind.startswith("L") else "F"
+                labels.append(f"{el.kind[0]}{idx} ({format_si(el.value, unit, 3)})")
+        peak_per_1pct = [float(np.max(np.abs(s_mat[r])) * 0.01) for r in range(s_mat.shape[0])]
+        fc_per_1pct = [float(s_mat[r, 1] * 0.01) for r in range(s_mat.shape[0])]
+        order = sorted(range(len(labels)), key=lambda i: peak_per_1pct[i], reverse=True)
+        self.last_sens_rows = [(labels[i], peak_per_1pct[i]) for i in order]
+
+        self.sens_fig.clear()
+        self.sens_fig.set_facecolor(pal["plot_bg"])
+        ax_s = self.sens_fig.add_subplot(111)
+        y_pos = np.arange(len(order))
+        ax_s.barh(y_pos, [peak_per_1pct[i] for i in order], color=pal["accent"], alpha=0.88)
+        ax_s.set_yticks(y_pos)
+        ax_s.set_yticklabels([labels[i] for i in order], fontsize=8)
+        ax_s.invert_yaxis()
+        ax_s.set_xlabel("Max |ΔG_T| per +1% element tolerance (dB/%)")
+        ax_s.set_title("Per-Element Passband/Corner Sensitivity Ranking", fontsize=9.5, fontweight="bold")
+        _style_mpl_ax(ax_s, pal)
+        self.sens_canvas.draw_idle()
+
+        self.sens_table.setHorizontalHeaderLabels(["Component", "At f_c (dB / +1%)", "Peak |ΔG_T| (dB / +1%)"])
+        self.sens_table.setRowCount(len(order))
+        for row_idx, i in enumerate(order):
+            self.sens_table.setItem(row_idx, 0, QTableWidgetItem(labels[i]))
+            self.sens_table.setItem(row_idx, 1, QTableWidgetItem(f"{fc_per_1pct[i]:+.4f}"))
+            self.sens_table.setItem(row_idx, 2, QTableWidgetItem(f"{peak_per_1pct[i]:.4f}"))
+
+        top_el = labels[order[0]] if order else "—"
+        self.lbl_summary.setText(
+            f"Passive LC · ±{tol:g}% {dist} (N={n}) · Most sensitive element: {top_el} "
+            f"({peak_per_1pct[order[0]]:.4f} dB per +1%)" if order else ""
+        )
+        self._last_summary = rep_probe.describe() + "\n\nTop sensitivity: " + ", ".join(
+            f"{lbl}={val:.4f} dB/%" for lbl, val in self.last_sens_rows[:5]
+        )
+
+    def _run_active(self, casc: ActiveCascade, tol: float, n: int, dist: str) -> None:
+        pal = self._pal
+        if self.cb_stage is None or self.cb_stage.count() == 0:
+            self.lbl_summary.setText("No passive R/C elements found in active stages to perturb.")
+            return
+        st_idx = int(self.cb_stage.currentData())
+        stage = casc.stages[st_idx]
+        # Pick primary measurable metric on this active stage
+        if hasattr(stage, "omega0"):
+            metric_name = "omega0"
+            metric_disp = "f0 (Hz)"
+            scale_factor = 1.0 / (2.0 * math.pi)
+        elif hasattr(stage, "zero_omega"):
+            metric_name = "zero_omega"
+            metric_disp = "f_z (Hz)"
+            scale_factor = 1.0 / (2.0 * math.pi)
+        elif hasattr(stage, "g"):
+            metric_name = "g"
+            metric_disp = "Gain G"
+            scale_factor = 1.0
+        else:
+            self.lbl_summary.setText(f"Stage {type(stage).__name__} exposes no scalar sensitivity metric.")
+            return
+
+        nom = float(getattr(stage, metric_name))
+        band_tol = max(0.02, 2.5 * tol / 100.0)
+        lo, hi = nom * (1.0 - band_tol), nom * (1.0 + band_tol)
+        rep = monte_carlo_stage(stage, metric_name, lo, hi, tol_pct=tol, n=n, seed=42, distribution=dist)
+        self.last_mc_report = rep
+
+        samples_disp = rep.samples * scale_factor
+        nom_disp = rep.nominal * scale_factor
+        lo_disp, hi_disp = lo * scale_factor, hi * scale_factor
+
+        self.mc_fig.clear()
+        self.mc_fig.set_facecolor(pal["plot_bg"])
+        ax = self.mc_fig.add_subplot(111)
+        ax.hist(samples_disp, bins=24, color=pal["accent"], alpha=0.78, edgecolor=pal["plot_bg"])
+        ax.axvline(nom_disp, color=pal["s21_trace"], lw=1.8, label=f"Nominal {nom_disp:.4g}")
+        ax.axvline(lo_disp, color=pal["phase_trace"], lw=1.1, ls="--", label=f"±{band_tol*100:.1f}% spec")
+        ax.axvline(hi_disp, color=pal["phase_trace"], lw=1.1, ls="--")
+        ax.set_xlabel(metric_disp)
+        ax.set_ylabel("Count")
+        ax.set_title(
+            f"Stage S{st_idx + 1} ({type(stage).__name__}) · Yield {rep.yield_pct:.1f}% (±{tol:g}% {dist}, N={n})",
+            fontsize=9.5, fontweight="bold",
+        )
+        _style_mpl_ax(ax, pal)
+        leg = ax.legend(loc="upper right", fontsize=7.8, facecolor=pal["card_bg"], edgecolor=pal["border"])
+        for t in leg.get_texts():
+            t.set_color(pal["text"])
+        self.mc_canvas.draw_idle()
+
+        pcts = rep.percentiles()
+        self.mc_table.setHorizontalHeaderLabels(["Metric", "Nominal", "p05", "p50", "p95"])
+        self.mc_table.setRowCount(1)
+        row_vals = [
+            metric_disp,
+            f"{nom_disp:.5g}",
+            f"{pcts['p5'] * scale_factor:.5g}",
+            f"{pcts['p50'] * scale_factor:.5g}",
+            f"{pcts['p95'] * scale_factor:.5g}",
+        ]
+        for c, txt in enumerate(row_vals):
+            self.mc_table.setItem(0, c, QTableWidgetItem(txt))
+
+        sens_map = stage_sensitivity(stage, metric_name)
+        ranked = sorted(sens_map.items(), key=lambda kv: abs(kv[1]), reverse=True)
+        self.last_sens_rows = [(k, float(v)) for k, v in ranked]
+
+        self.sens_fig.clear()
+        self.sens_fig.set_facecolor(pal["plot_bg"])
+        ax_s = self.sens_fig.add_subplot(111)
+        y_pos = np.arange(len(ranked))
+        cols = [pal["s11_trace"] if v >= 0 else pal["phase_trace"] for _k, v in ranked]
+        ax_s.barh(y_pos, [v for _k, v in ranked], color=cols, alpha=0.88)
+        ax_s.axvline(0.0, color=pal["spine"], lw=0.9)
+        ax_s.set_yticks(y_pos)
+        ax_s.set_yticklabels([k for k, _v in ranked], fontsize=8.5)
+        ax_s.invert_yaxis()
+        ax_s.set_xlabel(f"Bode Sensitivity ∂(ln {metric_name})/∂(ln x)")
+        ax_s.set_title(f"Stage S{st_idx + 1} Normalized Component Sensitivities", fontsize=9.5, fontweight="bold")
+        _style_mpl_ax(ax_s, pal)
+        self.sens_canvas.draw_idle()
+
+        elem_vals = dict(stage_elements(stage))
+        self.sens_table.setHorizontalHeaderLabels(["Element", "Nominal Value", f"∂(ln {metric_name})/∂(ln x)"])
+        self.sens_table.setRowCount(len(ranked))
+        for r_idx, (path, sval) in enumerate(ranked):
+            unit = "F" if path.split(".")[-1].upper().startswith("C") else "Ω"
+            self.sens_table.setItem(r_idx, 0, QTableWidgetItem(path))
+            self.sens_table.setItem(r_idx, 1, QTableWidgetItem(format_si(elem_vals.get(path, 0.0), unit, 4)))
+            self.sens_table.setItem(r_idx, 2, QTableWidgetItem(f"{sval:+.4f}"))
+
+        self.lbl_summary.setText(
+            f"Active Stage S{st_idx + 1} ({type(stage).__name__}) · {rep.summary()}"
+        )
+        self._last_summary = rep.summary()
+
+
+# ---------------------------------------------------------------------------
+# 2. Zmatch Impedance Matching Dialog (matching.py + smith.py)
+# ---------------------------------------------------------------------------
+
+class ZmatchDialog(QDialog):
+    """Interactive L / Pi / T lumped impedance matching workbench with Smith Chart."""
+
+    def __init__(
+        self,
+        *,
+        default_rs: float = 50.0,
+        default_rl: float = 200.0,
+        default_f0_hz: float = 50e6,
+        palette: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._pal = palette or DARK_PALETTE
+        self.last_network: MatchL | MatchPi | MatchT | None = None
+        self._last_text = ""
+
+        self.setWindowTitle("Zmatch — Lumped Impedance Matching (L / Pi / T)")
+        self.resize(860, 560)
+        self.setMinimumSize(700, 480)
+        self.setStyleSheet(build_qss(self._pal))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        # Left parameter card
+        left = QFrame(self)
+        left.setObjectName("SettingsCard")
+        left.setFixedWidth(290)
+        llay = QVBoxLayout(left)
+        llay.setContentsMargins(12, 10, 12, 10)
+        llay.setSpacing(8)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.setHorizontalSpacing(8)
+        form.setVerticalSpacing(7)
+
+        self.cb_topo = CleanComboBox(left, min_popup_width=190)
+        for lbl, key in (
+            ("L-Match (Low-Pass)", "l_lp"),
+            ("L-Match (High-Pass)", "l_hp"),
+            ("Pi-Match (Low-Pass)", "pi_lp"),
+            ("Pi-Match (High-Pass)", "pi_hp"),
+            ("T-Match (Low-Pass)", "t_lp"),
+            ("T-Match (High-Pass)", "t_hp"),
+        ):
+            self.cb_topo.addItem(lbl, key)
+        form.addRow("Network", self.cb_topo)
+
+        self.sp_rs = QDoubleSpinBox(left)
+        self.sp_rs.setLocale(QLocale.c())
+        self.sp_rs.setRange(0.1, 1e6)
+        self.sp_rs.setDecimals(3)
+        self.sp_rs.setValue(float(default_rs))
+        self.sp_rs.setSuffix(" Ω")
+        form.addRow("Source R_S", self.sp_rs)
+
+        self.sp_rl = QDoubleSpinBox(left)
+        self.sp_rl.setLocale(QLocale.c())
+        self.sp_rl.setRange(0.1, 1e6)
+        self.sp_rl.setDecimals(3)
+        self.sp_rl.setValue(float(default_rl if abs(default_rl - default_rs) > 1e-6 else default_rs * 4.0))
+        self.sp_rl.setSuffix(" Ω")
+        form.addRow("Load R_L", self.sp_rl)
+
+        self.ed_f0 = _ScaledFreqInput(default_f0_hz, left)
+        form.addRow("Freq f_0", self.ed_f0)
+
+        self.sp_q = QDoubleSpinBox(left)
+        self.sp_q.setLocale(QLocale.c())
+        self.sp_q.setRange(0.1, 200.0)
+        self.sp_q.setDecimals(3)
+        self.sp_q.setValue(3.0)
+        form.addRow("Target Q", self.sp_q)
+
+        llay.addLayout(form)
+
+        self.lbl_qmin = QLabel("", left)
+        self.lbl_qmin.setObjectName("MutedLabel")
+        self.lbl_qmin.setWordWrap(True)
+        llay.addWidget(self.lbl_qmin)
+
+        self.btn_calc = QPushButton("Synthesize Match", left)
+        self.btn_calc.setObjectName("PrimaryButton")
+        self.btn_calc.clicked.connect(self.synthesize)
+        llay.addWidget(self.btn_calc)
+
+        self.lbl_verify = QLabel("Ready", left)
+        self.lbl_verify.setObjectName("VerifyBadge")
+        self.lbl_verify.setWordWrap(True)
+        llay.addWidget(self.lbl_verify)
+
+        self.tbl_parts = QTableWidget(0, 3, left)
+        self.tbl_parts.setHorizontalHeaderLabels(["Element", "Placement", "Value"])
+        self.tbl_parts.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl_parts.verticalHeader().setVisible(False)
+        self.tbl_parts.setEditTriggers(QTableWidget.NoEditTriggers)
+        llay.addWidget(self.tbl_parts, 1)
+
+        body.addWidget(left)
+
+        # Right live Smith Chart + Return Loss plot
+        self.fig = Figure(figsize=(5.6, 4.6), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        body.addWidget(self.canvas, 1)
+        lay.addLayout(body, 1)
+
+        foot = QHBoxLayout()
+        self.btn_copy = QPushButton("Copy Match Report", self)
+        self.btn_copy.setObjectName("ToolButton")
+        self.btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._last_text))
+        foot.addWidget(self.btn_copy)
+        foot.addStretch(1)
+        btn_close = QPushButton("Close", self)
+        btn_close.setObjectName("PrimaryButton")
+        btn_close.clicked.connect(self.accept)
+        foot.addWidget(btn_close)
+        lay.addLayout(foot)
+
+        self.cb_topo.currentIndexChanged.connect(self._sync_q_enabled)
+        self._sync_q_enabled()
+        self.synthesize()
+
+    def _sync_q_enabled(self) -> None:
+        key = str(self.cb_topo.currentData() or "l_lp")
+        is_l = key.startswith("l_")
+        self.sp_q.setEnabled(not is_l)
+        try:
+            qmin = match_q_min(self.sp_rs.value(), self.sp_rl.value())
+            if is_l:
+                self.lbl_qmin.setText(f"L-match fixes Q = Q_min = {qmin:.4f}.")
+            else:
+                self.lbl_qmin.setText(f"Pi/T-match requires Q > Q_min = {qmin:.4f}.")
+        except ValueError:
+            self.lbl_qmin.setText("")
+
+    def synthesize(self) -> None:
+        self._sync_q_enabled()
+        key = str(self.cb_topo.currentData() or "l_lp")
+        rs = float(self.sp_rs.value())
+        rl = float(self.sp_rl.value())
+        f0 = self.ed_f0.hz()
+        w0 = 2.0 * math.pi * f0
+        lowpass = key.endswith("_lp")
+        q_val = float(self.sp_q.value())
+
+        try:
+            if key.startswith("l_"):
+                net: MatchL | MatchPi | MatchT = l_match(rs, rl, w0, lowpass=lowpass)
+            elif key.startswith("pi_"):
+                qmin = match_q_min(rs, rl)
+                if q_val <= qmin:
+                    q_val = round(qmin + 1.0, 2)
+                    self.sp_q.setValue(q_val)
+                net = pi_match(rs, rl, w0, q=q_val, lowpass=lowpass)
+            else:
+                qmin = match_q_min(rs, rl)
+                if q_val <= qmin:
+                    q_val = round(qmin + 1.0, 2)
+                    self.sp_q.setValue(q_val)
+                net = t_match(rs, rl, w0, q=q_val, lowpass=lowpass)
+        except ValueError as exc:
+            self.last_network = None
+            self.lbl_verify.setText(f"Error: {exc}")
+            self.tbl_parts.setRowCount(0)
+            return
+
+        self.last_network = net
+        zin_f0 = complex(net.z_in(w0))
+        err = abs(zin_f0 - rs) / max(rs, 1e-12)
+        self.lbl_verify.setText(f"✓ Verified Z_in(f0) = {zin_f0.real:.3g}{zin_f0.imag:+.2g}j Ω (err {err:.1e})")
+        self._last_text = net.describe()
+
+        rows: list[tuple[str, str, str]] = []
+        if isinstance(net, MatchL):
+            side = "Across R_L" if net.shunt_on_load else "Across R_S"
+            if net.lowpass:
+                rows.append(("L1 (Series)", "Series arm", format_si(net.series_L or 0.0, "H", 4)))
+                rows.append(("C1 (Shunt)", side, format_si(net.shunt_C or 0.0, "F", 4)))
+            else:
+                rows.append(("C1 (Series)", "Series arm", format_si(net.series_C or 0.0, "F", 4)))
+                rows.append(("L1 (Shunt)", side, format_si(net.shunt_L or 0.0, "H", 4)))
+        elif isinstance(net, MatchPi):
+            if net.lowpass:
+                rows.append(("C1 (Shunt)", "Source side", format_si(net.shunt_source_C or 0.0, "F", 4)))
+                rows.append(("L1 (Series)", "Center arm", format_si(net.series_L or 0.0, "H", 4)))
+                rows.append(("C2 (Shunt)", "Load side", format_si(net.shunt_load_C or 0.0, "F", 4)))
+            else:
+                rows.append(("L1 (Shunt)", "Source side", format_si(net.shunt_source_L or 0.0, "H", 4)))
+                rows.append(("C1 (Series)", "Center arm", format_si(net.series_C or 0.0, "F", 4)))
+                rows.append(("L2 (Shunt)", "Load side", format_si(net.shunt_load_L or 0.0, "H", 4)))
+            rows.append(("R_v (Virtual)", f"Q_A={net.qa:.2f}, Q_B={net.qb:.2f}", format_si(net.rv, "Ω", 4)))
+        else:
+            if net.lowpass:
+                rows.append(("L1 (Series)", "Source side", format_si(net.series_source_L or 0.0, "H", 4)))
+                rows.append(("C1 (Shunt)", "Center node", format_si(net.shunt_C or 0.0, "F", 4)))
+                rows.append(("L2 (Series)", "Load side", format_si(net.series_load_L or 0.0, "H", 4)))
+            else:
+                rows.append(("C1 (Series)", "Source side", format_si(net.series_source_C or 0.0, "F", 4)))
+                rows.append(("L1 (Shunt)", "Center node", format_si(net.shunt_L or 0.0, "H", 4)))
+                rows.append(("C2 (Series)", "Load side", format_si(net.series_load_C or 0.0, "F", 4)))
+            rows.append(("R_v (Virtual)", f"Q_A={net.qa:.2f}, Q_B={net.qb:.2f}", format_si(net.rv, "Ω", 4)))
+
+        self.tbl_parts.setRowCount(len(rows))
+        for r_i, (a, b, c) in enumerate(rows):
+            self.tbl_parts.setItem(r_i, 0, QTableWidgetItem(a))
+            self.tbl_parts.setItem(r_i, 1, QTableWidgetItem(b))
+            self.tbl_parts.setItem(r_i, 2, QTableWidgetItem(c))
+        self.tbl_parts.resizeRowsToContents()
+
+        # Plot Smith Chart + Return Loss sweep around f0
+        pal = self._pal
+        self.fig.clear()
+        self.fig.set_facecolor(pal["plot_bg"])
+        gs = self.fig.add_gridspec(2, 1, height_ratios=[1.55, 1.0])
+        ax_sm = self.fig.add_subplot(gs[0])
+        ax_rl = self.fig.add_subplot(gs[1])
+
+        f_sw = np.geomspace(f0 / 3.0, f0 * 3.0, 241)
+        w_sw = 2.0 * np.pi * f_sw
+        z_sw = np.asarray(net.z_in(w_sw), dtype=complex)
+        gamma = np.asarray(z_to_gamma(z_sw, rs), dtype=complex)
+
+        # Draw Smith grid
+        ax_sm.set_facecolor(pal["axes_bg"])
+        for r_c in (0.0, 0.5, 1.0, 2.0):
+            (cx, _), rad = constant_r_circle(r_c)
+            t = np.linspace(0.0, 2.0 * np.pi, 241)
+            ax_sm.plot(cx + rad * np.cos(t), rad * np.sin(t), color=pal["spine"], lw=0.6, alpha=0.55)
+        for x_c in (0.5, 1.0, 2.0):
+            for sx in (+x_c, -x_c):
+                (cx, cy), rad = constant_x_circle(sx)
+                g0 = (1j * sx - 1.0) / (1j * sx + 1.0)
+                a0 = math.atan2(-cy, 1.0 - cx)
+                a1 = math.atan2(g0.imag - cy, g0.real - cx)
+                da = (a1 - a0 + math.pi) % (2.0 * math.pi) - math.pi
+                ang = np.linspace(a0, a0 + da, 160)
+                ax_sm.plot(cx + rad * np.cos(ang), cy + rad * np.sin(ang), color=pal["spine"], lw=0.6, alpha=0.55)
+        t = np.linspace(0.0, 2.0 * np.pi, 241)
+        ax_sm.plot(np.cos(t), np.sin(t), color=pal["wire_color"], lw=1.0, alpha=0.75)
+        ax_sm.plot([-1.0, 1.0], [0.0, 0.0], color=pal["wire_color"], lw=0.7, alpha=0.55)
+        ax_sm.plot(gamma.real, gamma.imag, color=pal["s11_trace"], lw=1.8, label=f"Z_in(f) wrt {rs:g} Ω")
+        ax_sm.plot([0.0], [0.0], marker="*", ms=9.5, color=pal["s21_trace"], linestyle="none", label=f"f0 = {format_si(f0, 'Hz', 3)}", zorder=6)
+        g_load = complex(z_to_gamma(rl, rs))
+        ax_sm.plot([g_load.real], [g_load.imag], marker="o", ms=6.0, color=pal["phase_trace"], linestyle="none", label=f"Load {rl:g} Ω", zorder=6)
+        ax_sm.set_xlim(-1.08, 1.08)
+        ax_sm.set_ylim(-1.08, 1.08)
+        ax_sm.set_aspect("equal")
+        ax_sm.set_title(f"Smith Chart Trajectory (R_S={rs:g} Ω → R_L={rl:g} Ω)", fontsize=9.5, fontweight="bold")
+        for sp in ax_sm.spines.values():
+            sp.set_color(pal["spine"])
+        ax_sm.tick_params(colors=pal["muted"], labelsize=8)
+        ax_sm.title.set_color(pal["text"])
+        leg = ax_sm.legend(loc="upper right", fontsize=7.5, facecolor=pal["card_bg"], edgecolor=pal["border"])
+        for tx in leg.get_texts():
+            tx.set_color(pal["text"])
+
+        # Return loss |S11| in dB
+        f_div, f_unit = freq_scale_unit(f_sw, f0)
+        s11_db = 20.0 * np.log10(np.maximum(np.abs(gamma), 1e-6))
+        ax_rl.plot(f_sw / f_div, s11_db, color=pal["s11_trace"], lw=1.6)
+        ax_rl.axvline(f0 / f_div, color=pal["s21_trace"], ls="--", lw=1.0)
+        ax_rl.set_xscale("log")
+        ax_rl.xaxis.set_major_locator(LogLocator(base=10.0, subs=(1.0, 2.0, 3.0, 5.0)))
+        ax_rl.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:g}"))
+        ax_rl.xaxis.set_minor_formatter(NullFormatter())
+        ax_rl.set_ylim(-50.0, 2.0)
+        ax_rl.set_xlabel(f"Frequency ({f_unit})")
+        ax_rl.set_ylabel("|S11| (dB)")
+        ax_rl.set_title("Input Return Loss Sweep", fontsize=9.0, fontweight="bold")
+        _style_mpl_ax(ax_rl, pal)
+
+        self.canvas.draw_idle()
+
+
+# ---------------------------------------------------------------------------
+# 3. Delay Equalizer (All-Pass) Dialog (allpass.py)
+# ---------------------------------------------------------------------------
+
+class DelayEqualizerDialog(QDialog):
+    """Automated all-pass group-delay equalizer synthesis for the active analog prototype."""
+
+    def __init__(
+        self,
+        *,
+        proto: Prototype,
+        default_f1_hz: float,
+        default_f2_hz: float,
+        filter_title: str = "Active Prototype",
+        palette: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._proto = proto
+        self._pal = palette or DARK_PALETTE
+        self.last_report: EqualizerReport | None = None
+        self._last_text = ""
+
+        self.setWindowTitle(f"Delay Equalizer (All-Pass) — {filter_title}")
+        self.resize(860, 560)
+        self.setMinimumSize(700, 480)
+        self.setStyleSheet(build_qss(self._pal))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        ctrl = QFrame(self)
+        ctrl.setObjectName("SettingsCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(8)
+
+        clay.addWidget(QLabel("f1", ctrl))
+        self.ed_f1 = _ScaledFreqInput(default_f1_hz, ctrl, compact=True)
+        clay.addWidget(self.ed_f1)
+
+        clay.addWidget(QLabel("to f2", ctrl))
+        self.ed_f2 = _ScaledFreqInput(default_f2_hz, ctrl, compact=True)
+        clay.addWidget(self.ed_f2)
+
+        clay.addWidget(QLabel("Sections", ctrl))
+        self.sp_sections = QSpinBox(ctrl)
+        self.sp_sections.setRange(1, 8)
+        self.sp_sections.setValue(3)
+        self.sp_sections.setFixedWidth(54)
+        clay.addWidget(self.sp_sections)
+
+        clay.addWidget(QLabel("Max RMS", ctrl))
+        self.sp_rms = QDoubleSpinBox(ctrl)
+        self.sp_rms.setLocale(QLocale.c())
+        self.sp_rms.setRange(0.5, 50.0)
+        self.sp_rms.setValue(10.0)
+        self.sp_rms.setDecimals(1)
+        self.sp_rms.setSuffix(" %")
+        self.sp_rms.setFixedWidth(74)
+        clay.addWidget(self.sp_rms)
+
+        clay.addStretch(1)
+        self.btn_fit = QPushButton("Equalize Delay", ctrl)
+        self.btn_fit.setObjectName("PrimaryButton")
+        self.btn_fit.clicked.connect(self.synthesize)
+        clay.addWidget(self.btn_fit)
+        lay.addWidget(ctrl)
+
+        self.lbl_status = QLabel("Ready", self)
+        self.lbl_status.setObjectName("VerifyBadge")
+        self.lbl_status.setWordWrap(True)
+        lay.addWidget(self.lbl_status)
+
+        self.fig = Figure(figsize=(7.6, 3.0), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        lay.addWidget(self.canvas, 3)
+
+        self.tbl_sec = QTableWidget(0, 4, self)
+        self.tbl_sec.setHorizontalHeaderLabels(["Section", "Center f_0", "Pole Q", "Delay Share"])
+        self.tbl_sec.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl_sec.verticalHeader().setVisible(False)
+        self.tbl_sec.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tbl_sec.setMaximumHeight(155)
+        lay.addWidget(self.tbl_sec, 2)
+
+        foot = QHBoxLayout()
+        self.btn_copy = QPushButton("Copy Equalizer Summary", self)
+        self.btn_copy.setObjectName("ToolButton")
+        self.btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._last_text))
+        foot.addWidget(self.btn_copy)
+        foot.addStretch(1)
+        btn_close = QPushButton("Close", self)
+        btn_close.setObjectName("PrimaryButton")
+        btn_close.clicked.connect(self.accept)
+        foot.addWidget(btn_close)
+        lay.addLayout(foot)
+
+        self.synthesize()
+
+    def synthesize(self) -> None:
+        f1 = self.ed_f1.hz()
+        f2 = self.ed_f2.hz()
+        n_sec = int(self.sp_sections.value())
+        max_rms = float(self.sp_rms.value())
+        try:
+            rep = design_delay_equalizer(
+                self._proto, (f1, f2), n_sections=n_sec, max_rms_pct=max_rms, seed=0
+            )
+        except (DelayEqualizerError, ValueError) as exc:
+            self.last_report = None
+            self.lbl_status.setText(f"Equalizer refused: {exc}")
+            self.tbl_sec.setRowCount(0)
+            return
+
+        self.last_report = rep
+        w_chk = np.linspace(2.0 * math.pi * f1, 2.0 * math.pi * f2, 200)
+        ap_err = verify_allpass(rep.cascade, w_chk)
+        self.lbl_status.setText(
+            f"✓ Equalized ({n_sec} all-pass sections) · RMS flatness {rep.rms_pct:.3f}% of target "
+            f"C = {format_si(rep.target_delay, 's', 4)} · All-pass |H|-1 ≤ {ap_err:.1e}"
+        )
+        self._last_text = rep.describe()
+
+        self.tbl_sec.setRowCount(len(rep.omega0s))
+        for i, (w0, q, share) in enumerate(zip(rep.omega0s, rep.qs, rep.delay_shares)):
+            self.tbl_sec.setItem(i, 0, QTableWidgetItem(f"AP{i + 1} (2nd-Order)"))
+            self.tbl_sec.setItem(i, 1, QTableWidgetItem(format_si(w0 / (2.0 * math.pi), "Hz", 4)))
+            self.tbl_sec.setItem(i, 2, QTableWidgetItem(f"{q:.4f}"))
+            self.tbl_sec.setItem(i, 3, QTableWidgetItem(f"{share * 100.0:.1f}%"))
+
+        # Plot Original vs Equalizer vs Combined Flat Group Delay
+        pal = self._pal
+        self.fig.clear()
+        self.fig.set_facecolor(pal["plot_bg"])
+        ax = self.fig.add_subplot(111)
+        f_sw = np.linspace(f1, f2, 300)
+        w_sw = 2.0 * np.pi * f_sw
+        tau_f = _group_delay_from_zpk(self._proto.zeros, self._proto.poles, w_sw)
+        tau_eq = rep.cascade.group_delay(w_sw)
+        tau_tot = tau_f + tau_eq
+
+        f_div, f_unit = freq_scale_unit(f_sw, f2)
+        d_mul, d_unit = delay_scale_unit(tau_tot)
+        x = f_sw / f_div
+        ax.plot(x, tau_f * d_mul, color=pal["base_trace"], lw=1.4, ls="--", label="Original Filter τ(f)")
+        ax.plot(x, tau_eq * d_mul, color=pal["gd_trace"], lw=1.2, ls=":", label="All-Pass Equalizer τ_eq(f)")
+        ax.plot(x, tau_tot * d_mul, color=pal["s21_trace"], lw=2.0, label="Equalized Total τ(f)")
+        ax.axhline(rep.target_delay * d_mul, color=pal["s11_trace"], lw=1.0, ls="-.",
+                   label=f"Target C = {rep.target_delay * d_mul:.4g} {d_unit}")
+        ax.set_xlabel(f"Frequency ({f_unit})")
+        ax.set_ylabel(f"Group Delay ({d_unit})")
+        ax.set_title(
+            f"Passband Group Delay Equalization ({rep.rms_pct:.3f}% RMS ripple)",
+            fontsize=9.5, fontweight="bold",
+        )
+        _style_mpl_ax(ax, pal)
+        leg = ax.legend(loc="best", fontsize=7.8, facecolor=pal["card_bg"], edgecolor=pal["border"])
+        for tx in leg.get_texts():
+            tx.set_color(pal["text"])
+        self.canvas.draw_idle()

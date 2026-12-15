@@ -14,6 +14,7 @@ import datetime
 import html
 import math
 import os
+import re
 import sys
 from dataclasses import replace as _dc_replace
 from pathlib import Path
@@ -73,6 +74,7 @@ from ..core import (
     FilterSpec,
     FilterType,
     MaxOrderError,
+    PolynomialOverflowError,
     RingingMetrics,
     TimeResponse,
     analyze,
@@ -81,7 +83,10 @@ from ..core import (
     design_prototype,
     impulse_response,
     step_response,
+    tf_from_sos,
+    transfer_function,
 )
+from ..core.tf import format_poly, format_poly_zinv
 from ..digital import DIGITAL_METHODS, WINDOWS, design_fir, design_iir
 from ..exports import timestamped_filename
 from ..pdf_report import PDFReportData, export_pdf_report
@@ -136,6 +141,7 @@ from .docs_dialog import DocsDialog
 from .plot_canvas import PlotCanvas
 from .schematic_widget import SchematicWidget
 from .settings_dialog import SettingsDialog
+from .tools_dialogs import DelayEqualizerDialog, MonteCarloSensitivityDialog, ZmatchDialog
 from .theme import (
     DARK_PALETTE,
     LIGHT_PALETTE,
@@ -457,6 +463,44 @@ _PRESET_ROLE_LABEL = Qt.UserRole + 2
 _PRESET_ROLE_IS_ITEM = Qt.UserRole + 3
 
 
+def _parse_notch_freqs(text: str) -> list[float]:
+    """Parse comma/semicolon-separated user notch frequencies with optional SI units."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    unit_mult = {
+        "": 1.0,
+        "hz": 1.0,
+        "mhz": 1e6,
+        "khz": 1e3,
+        "k": 1e3,
+        "m": 1e6,
+        "ghz": 1e9,
+        "g": 1e9,
+    }
+    out: list[float] = []
+    for tok in re.split(r"[,;]+", raw):
+        s = tok.strip()
+        if not s:
+            continue
+        m = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]*)", s)
+        if not m:
+            raise ValueError(f"Invalid notch frequency {s!r} (examples: '60 Hz', '5 kHz', '10.7 MHz')")
+        val = float(m.group(1))
+        unit = m.group(2)
+        if unit == "mHz":
+            mult = 1e-3
+        elif unit.lower() in unit_mult:
+            mult = unit_mult[unit.lower()]
+        else:
+            raise ValueError(f"Unknown frequency unit {unit!r} in {s!r}")
+        hz = val * mult
+        if not (math.isfinite(hz) and hz > 0.0):
+            raise ValueError(f"Notch frequency must be positive and finite (got {s!r})")
+        out.append(hz)
+    return out
+
+
 def available_analog_topologies(
     approx: Approximation,
     ftype: FilterType,
@@ -469,14 +513,21 @@ def available_analog_topologies(
     supported topologies appear for the active Approximation × Band Class.
     """
     is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+    is_hp = ftype is FilterType.HIGHPASS
     if asymmetric and ftype is FilterType.BANDPASS:
         return [("Active Op-Amp Cascade", "active")]
 
     if approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
         if is_band:
             return [
-                ("Classical LC (Min Inductor π)", "lc_pi"),
-                ("Classical LC (Min Capacitor T)", "lc_t"),
+                ("Classical LC (Shunt-1st π)", "lc_pi"),
+                ("Classical LC (Series-1st T)", "lc_t"),
+                ("Active Op-Amp Cascade", "active"),
+            ]
+        if is_hp:
+            return [
+                ("LC — Min Inductor (T)", "lc_t"),
+                ("LC — Min Capacitor (π)", "lc_pi"),
                 ("Active Op-Amp Cascade", "active"),
             ]
         return [
@@ -486,9 +537,23 @@ def available_analog_topologies(
         ]
 
     if approx in (Approximation.BUTTERWORTH, Approximation.CHEBYSHEV1):
-        lc_label = "Classical LC Ladder" if is_band else "Classical LC Ladder (Series-1st)"
+        if is_band:
+            lc_opts = [
+                ("Classical LC (Shunt-1st π)", "lc_pi"),
+                ("Classical LC (Series-1st T)", "lc_t"),
+            ]
+        elif is_hp:
+            lc_opts = [
+                ("LC — Min Inductor (T)", "lc_t"),
+                ("LC — Min Capacitor (π)", "lc_pi"),
+            ]
+        else:
+            lc_opts = [
+                ("LC — Min Inductor (π)", "lc_pi"),
+                ("LC — Min Capacitor (T)", "lc_t"),
+            ]
         return [
-            (lc_label, "lc_pi"),
+            *lc_opts,
             ("Singly-Term LC (Load)", "st_load"),
             ("Singly-Term LC (Source)", "st_source"),
             ("Singly-Term LC (Current)", "st_current"),
@@ -814,6 +879,7 @@ class FilterBenchWindow(QMainWindow):
         self._last_ringing: RingingMetrics | None = None
         self._last_approx_label: str = "Butterworth"
         self._last_plot_data: dict[str, Any] = {}
+        self._touchstone_overlay: dict[str, Any] | None = None
 
         self._layout_mode: str = "side_by_side"
         self._prev_split_layout: str = "side_by_side"
@@ -943,6 +1009,16 @@ class FilterBenchWindow(QMainWindow):
         m_file.addAction(act_png)
 
         m_file.addSeparator()
+        act_imp_s2p = QAction("Import / Overlay Touchstone (.s2p / .s1p)…", self)
+        act_imp_s2p.triggered.connect(lambda: self.import_touchstone_overlay())
+        m_file.addAction(act_imp_s2p)
+
+        self.act_clear_s2p = QAction("Clear Touchstone Overlay", self)
+        self.act_clear_s2p.setEnabled(False)
+        self.act_clear_s2p.triggered.connect(self.clear_touchstone_overlay)
+        m_file.addAction(self.act_clear_s2p)
+
+        m_file.addSeparator()
         act_prefs = QAction("Settings…", self)
         act_prefs.setShortcut(QKeySequence.Preferences)
         act_prefs.setMenuRole(QAction.PreferencesRole)
@@ -1010,6 +1086,26 @@ class FilterBenchWindow(QMainWindow):
             act_t = QAction(THEMES[tkey]["label"], self)
             act_t.triggered.connect(lambda _c=False, k=tkey: self.set_theme(k))
             m_theme.addAction(act_t)
+
+        # Tools Menu (surfaces verified Zmatch, Delay Equalizer, Monte Carlo/Sensitivity & .s2p Overlay)
+        self.menu_tools = mb.addMenu("&Tools")
+        act_mc_tool = QAction("Monte Carlo && Element Sensitivity…", self)
+        act_mc_tool.triggered.connect(self._on_monte_carlo)
+        self.menu_tools.addAction(act_mc_tool)
+
+        act_zmatch = QAction("Zmatch Impedance Matching (L / Pi / T)…", self)
+        act_zmatch.triggered.connect(self._on_open_zmatch)
+        self.menu_tools.addAction(act_zmatch)
+
+        act_deq = QAction("Delay Equalizer (All-Pass)…", self)
+        act_deq.triggered.connect(self._on_open_delay_equalizer)
+        self.menu_tools.addAction(act_deq)
+
+        self.menu_tools.addSeparator()
+        act_tools_s2p = QAction("Import / Overlay Touchstone (.s2p / .s1p)…", self)
+        act_tools_s2p.triggered.connect(lambda: self.import_touchstone_overlay())
+        self.menu_tools.addAction(act_tools_s2p)
+        self.menu_tools.addAction(self.act_clear_s2p)
 
         # Settings Menu (always accessible in top menu bar alongside native macOS Settings… ⌘,)
         self.menu_settings = mb.addMenu("&Settings")
@@ -1498,6 +1594,23 @@ class FilterBenchWindow(QMainWindow):
         form_an.addRow("Base Cap", self.sp_cap_nf)
         self._register_help(self.sp_cap_nf, "cap_nf")
 
+        self.ed_notches = QLineEdit()
+        self.ed_notches.setPlaceholderText("e.g., 60 Hz, 180 Hz")
+        self.ed_notches.setToolTip(
+            "Optional comma-separated user transmission-zero notch frequencies "
+            "(supports Hz, kHz, MHz, GHz suffixes)"
+        )
+        form_an.addRow("Tx Zeros", self.ed_notches)
+        self._register_help(self.ed_notches, "analog_mode")
+
+        self.sp_notch_q = _CleanDoubleSpinBox()
+        self.sp_notch_q.setRange(0.25, 1000.0)
+        self.sp_notch_q.setDecimals(2)
+        self.sp_notch_q.setValue(5.0)
+        self.sp_notch_q.setToolTip("Pole Q for each user-placed transmission-zero notch section")
+        form_an.addRow("Notch Q", self.sp_notch_q)
+        self._register_help(self.sp_notch_q, "analog_mode")
+
         slay.addWidget(self.gb_analog)
 
         # Card 3: Digital Settings
@@ -1776,6 +1889,33 @@ class FilterBenchWindow(QMainWindow):
         log_lay.addWidget(self.log_view, 1)
 
         self.circuit_tabs.addTab(self.logs_tab, "Logs")
+
+        # Tab 4: Transfer Function H(s) / H(z) & Pole-Zero Readout (core/tf.py)
+        self.tf_tab = QWidget(self.circuit_tabs)
+        tf_lay = QVBoxLayout(self.tf_tab)
+        tf_lay.setContentsMargins(8, 8, 8, 8)
+        tf_lay.setSpacing(6)
+
+        tf_bar = QHBoxLayout()
+        tf_bar.setSpacing(6)
+        self.lbl_tf_title = QLabel("Transfer Function H(s) / H(z) & Pole-Zero Table", self.tf_tab)
+        self.lbl_tf_title.setObjectName("MutedLabel")
+        tf_bar.addWidget(self.lbl_tf_title, 1)
+
+        btn_copy_tf = QPushButton("Copy TF", self.tf_tab)
+        btn_copy_tf.setObjectName("ToolButton")
+        btn_copy_tf.setFixedHeight(24)
+        btn_copy_tf.clicked.connect(lambda: QApplication.clipboard().setText(self.tf_view.toPlainText()))
+        tf_bar.addWidget(btn_copy_tf)
+        tf_lay.addLayout(tf_bar)
+
+        self.tf_view = QPlainTextEdit(self.tf_tab)
+        self.tf_view.setObjectName("LogConsole")
+        self.tf_view.setReadOnly(True)
+        self.tf_view.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        tf_lay.addWidget(self.tf_view, 1)
+
+        self.circuit_tabs.addTab(self.tf_tab, "TF")
         tlay.addWidget(self.circuit_tabs, 1)
 
         self.work_splitter.addWidget(self.circuit_panel)
@@ -1834,6 +1974,72 @@ class FilterBenchWindow(QMainWindow):
             olay.addWidget(ck)
         olay.addStretch(1)
         blay.addWidget(overlay_bar)
+
+        # Compact Plot Frequency Span bar (Auto Span / Min Freq / Max Freq)
+        span_bar = QFrame(self.chart_panel)
+        span_bar.setObjectName("OverlayBar")
+        sp_lay = QHBoxLayout(span_bar)
+        sp_lay.setContentsMargins(8, 3, 8, 3)
+        sp_lay.setSpacing(6)
+
+        self.ck_auto_span = BlueCheckBox("Auto Span", palette=self._pal)
+        self.ck_auto_span.setChecked(True)
+        self.ck_auto_span.setToolTip("Automatically fit sweep span around filter cutoff / band edges")
+        self._themed_toggles.append(self.ck_auto_span)
+        self.ck_auto_span.toggled.connect(self._on_span_changed)
+        sp_lay.addWidget(self.ck_auto_span)
+
+        lbl_fmin = QLabel("Min:", span_bar)
+        lbl_fmin.setObjectName("MutedLabel")
+        sp_lay.addWidget(lbl_fmin)
+        self.sp_fmin = _UnitSpinBox(
+            FREQ_UNITS, min_base=1e-3, max_base=1e12, default_base=100.0, decimals=3
+        )
+        self.sp_fmin.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_fmin.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_fmin.spin.setMinimumWidth(52)
+        self.sp_fmin.unit_combo.setFixedWidth(68)
+        self.sp_fmin.setMaximumWidth(128)
+        self.sp_fmin.setEnabled(False)
+        self.sp_fmin.valueChanged.connect(self._on_span_changed)
+        sp_lay.addWidget(self.sp_fmin)
+
+        lbl_fmax = QLabel("Max:", span_bar)
+        lbl_fmax.setObjectName("MutedLabel")
+        sp_lay.addWidget(lbl_fmax)
+        self.sp_fmax = _UnitSpinBox(
+            FREQ_UNITS, min_base=1e-3, max_base=1e12, default_base=20000.0, decimals=3
+        )
+        self.sp_fmax.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_fmax.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_fmax.spin.setMinimumWidth(52)
+        self.sp_fmax.unit_combo.setFixedWidth(68)
+        self.sp_fmax.setMaximumWidth(128)
+        self.sp_fmax.setEnabled(False)
+        self.sp_fmax.valueChanged.connect(self._on_span_changed)
+        sp_lay.addWidget(self.sp_fmax)
+
+        sp_lay.addStretch(1)
+        blay.addWidget(span_bar)
+
+        # Conditional Touchstone (.s2p/.s1p) overlay banner (hidden until imported)
+        self.s2p_chip = QFrame(self.chart_panel)
+        self.s2p_chip.setObjectName("OverlayBar")
+        s2p_lay = QHBoxLayout(self.s2p_chip)
+        s2p_lay.setContentsMargins(8, 3, 6, 3)
+        s2p_lay.setSpacing(6)
+        self.lbl_s2p_overlay = QLabel("", self.s2p_chip)
+        self.lbl_s2p_overlay.setObjectName("VerifyBadge")
+        s2p_lay.addWidget(self.lbl_s2p_overlay, 1)
+        self.btn_clear_s2p = QPushButton("Clear ✕", self.s2p_chip)
+        self.btn_clear_s2p.setObjectName("ToolButton")
+        self.btn_clear_s2p.setFixedHeight(22)
+        self.btn_clear_s2p.setStyleSheet("padding: 0px 8px;")
+        self.btn_clear_s2p.setToolTip("Clear Touchstone .s2p overlay")
+        self.btn_clear_s2p.clicked.connect(self.clear_touchstone_overlay)
+        s2p_lay.addWidget(self.btn_clear_s2p, 0)
+        self.s2p_chip.setVisible(False)
+        blay.addWidget(self.s2p_chip)
 
         self.lbl_info = QLabel("Ready.")
         self.lbl_info.setWordWrap(True)
@@ -2037,9 +2243,10 @@ class FilterBenchWindow(QMainWindow):
         for sp in (
             self.sp_order, self.sp_order_hi, self.sp_cutoff, self.sp_cutoff2,
             self.sp_rp, self.sp_rs, self.sp_fstop, self.sp_r0, self.sp_ql,
-            self.sp_qc, self.sp_cap_nf, self.sp_fs, self.sp_taps, self.sp_beta,
+            self.sp_qc, self.sp_cap_nf, self.sp_notch_q, self.sp_fs, self.sp_taps, self.sp_beta,
         ):
             sp.valueChanged.connect(self._on_param_edited)
+        self.ed_notches.textChanged.connect(self._on_param_edited)
         for ck in (
             self.ck_auto_order, self.ck_asym, self.ck_ql, self.ck_qc, self.ck_q_const,
         ):
@@ -2887,6 +3094,15 @@ class FilterBenchWindow(QMainWindow):
         mode = self.cb_analog_mode.currentData()
         if mode == "active":
             parts += ["--components", "--cap", f"{self.sp_cap_nf.value() * 1e-9:g}"]
+            try:
+                notches = _parse_notch_freqs(self.ed_notches.text())
+                if notches:
+                    parts += [
+                        "--notch-hz", ",".join(f"{f:g}" for f in notches),
+                        "--notch-q", f"{self.sp_notch_q.value():g}",
+                    ]
+            except ValueError:
+                pass
         elif isinstance(mode, str) and mode.startswith("st_"):
             parts += ["--lc", "--st", mode.split("_", 1)[1], "--r0", f"{self.sp_r0.value():g}"]
         else:
@@ -3072,6 +3288,8 @@ class FilterBenchWindow(QMainWindow):
                 "eseries_l": self.cb_eseries_l.currentData(),
                 "eseries_c": self.cb_eseries_c.currentData(),
                 "cap_nf": float(self.sp_cap_nf.value()),
+                "notch_hz": self.ed_notches.text().strip(),
+                "notch_q": float(self.sp_notch_q.value()),
                 "fs_hz": float(self.sp_fs.value()),
                 "iir_method": str(self.cb_method.currentData()),
                 "fir_taps": int(self.sp_taps.value()),
@@ -3150,6 +3368,10 @@ class FilterBenchWindow(QMainWindow):
             self.cb_eseries_c.setCurrentIndex(max(0, idx))
         if "cap_nf" in p:
             self.sp_cap_nf.setValue(float(p["cap_nf"]))
+        if "notch_hz" in p:
+            self.ed_notches.setText(str(p["notch_hz"] or ""))
+        if "notch_q" in p:
+            self.sp_notch_q.setValue(float(p["notch_q"]))
         if "fs_hz" in p:
             self.sp_fs.setValue(float(p["fs_hz"]))
         if "iir_method" in p:
@@ -3590,7 +3812,9 @@ class FilterBenchWindow(QMainWindow):
             self._form_an.setRowVisible(self.cb_eseries_l, (not is_active) and (not is_st))
             self._form_an.setRowVisible(self.cb_eseries_c, (not is_active) and (not is_st))
             self._form_an.setRowVisible(self.sp_cap_nf, is_active)
-            self.btn_mc.setEnabled((not is_active) and (not is_st))
+            self._form_an.setRowVisible(self.ed_notches, is_active)
+            self._form_an.setRowVisible(self.sp_notch_q, is_active)
+            self.btn_mc.setEnabled(not is_st)
         else:
             self.btn_mc.setEnabled(False)
 
@@ -3772,36 +3996,36 @@ class FilterBenchWindow(QMainWindow):
             ver_str = ""
             if spec.approx is Approximation.BUTTERWORTH:
                 if spec.ftype is FilterType.LOWPASS:
-                    lad = lc_lowpass(spec.order, r0, spec.cutoff_hz)
+                    lad = lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
                     ver_str = f"✓ ABCD Verified ({verify_butterworth(lad, f_v):.1e} dB)"
                 elif spec.ftype is FilterType.HIGHPASS:
-                    lad = lc_highpass(spec.order, r0, spec.cutoff_hz)
+                    lad = lc_highpass(spec.order, r0, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
                     ver_str = f"✓ ABCD Verified ({verify_butterworth(lad, f_v):.1e} dB)"
                 elif spec.ftype is FilterType.BANDPASS:
-                    lad = butterworth_bandpass(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz)
+                    lad = butterworth_bandpass(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
                     ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth'):.1e} dB)"
                 else:
-                    lad = butterworth_bandstop(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz)
+                    lad = butterworth_bandstop(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
                     ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth'):.1e} dB)"
             elif spec.approx is Approximation.CHEBYSHEV1:
                 if spec.ftype is FilterType.LOWPASS:
-                    lad = chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz)
+                    lad = chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
                     ver_str = f"✓ ABCD Verified ({verify_chebyshev(lad, f_v, spec.rp_db):.1e} dB)"
                 elif spec.ftype is FilterType.HIGHPASS:
-                    lad = chebyshev_highpass(spec.order, r0, spec.rp_db, spec.cutoff_hz)
+                    lad = chebyshev_highpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
                     ver_str = f"✓ ABCD Verified ({verify_chebyshev(lad, f_v, spec.rp_db):.1e} dB)"
                 elif spec.ftype is FilterType.BANDPASS:
-                    lad = chebyshev_bandpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, spec.cutoff2_hz)
+                    lad = chebyshev_bandpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, spec.cutoff2_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
                     ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db):.1e} dB)"
                 else:
-                    lad = chebyshev_bandstop(spec.order, r0, spec.rp_db, spec.cutoff_hz, spec.cutoff2_hz)
+                    lad = chebyshev_bandstop(spec.order, r0, spec.rp_db, spec.cutoff_hz, spec.cutoff2_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
                     ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db):.1e} dB)"
             elif spec.approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
@@ -3886,6 +4110,18 @@ class FilterBenchWindow(QMainWindow):
                 if spec.order is None:
                     spec.order = auto_order(spec)
                 proto = design_prototype(spec)
+                if self.cb_analog_mode.currentData() == "active":
+                    notch_list = _parse_notch_freqs(self.ed_notches.text())
+                    if notch_list:
+                        from ..active_cascade import user_notch_pz
+                        poles = np.asarray(proto.poles, dtype=complex)
+                        zeros = np.asarray(proto.zeros, dtype=complex)
+                        nq = float(self.sp_notch_q.value())
+                        for f_n in notch_list:
+                            pz, zz = user_notch_pz(2.0 * math.pi * f_n, nq)
+                            poles = np.concatenate([poles, pz])
+                            zeros = np.concatenate([zeros, zz])
+                        proto = _dc_replace(proto, poles=poles, zeros=zeros)
                 resp = analyze(proto)
                 self._last_spec = spec
                 self._last_proto = proto
@@ -3893,6 +4129,7 @@ class FilterBenchWindow(QMainWindow):
                 self._last_dig = None
                 net_report = self._synthesize_analog_network(spec, proto)
                 self._update_info_label_analog()
+                self._update_tf_view("analog", proto=proto)
                 self._last_state = {"domain": "analog", "spec": spec, "proto": proto, "resp": resp}
                 self._append_log(
                     "SYNTH",
@@ -3928,6 +4165,7 @@ class FilterBenchWindow(QMainWindow):
                 if dig.info.get("gain_anchor_hz") is not None:
                     parts.append(f"gain anchor: {dig.info['gain_anchor_hz']:.4g} Hz")
                 self.lbl_info.setText("   ·   ".join(parts))
+                self._update_tf_view("iir", dig=dig)
                 self._last_state = {"domain": "iir", "dig": dig, "resp": resp}
                 self._append_log(
                     "IIR",
@@ -3969,6 +4207,7 @@ class FilterBenchWindow(QMainWindow):
                     f"<b>{html.escape(dig.describe())}</b>   ·   "
                     f"delay: {m['group_delay_samples']:g} samples (linear phase)"
                 )
+                self._update_tf_view("fir", dig=dig)
                 self._last_state = {"domain": "fir", "dig": dig, "resp": resp}
                 self._append_log(
                     "FIR",
@@ -3986,6 +4225,95 @@ class FilterBenchWindow(QMainWindow):
             self._update_activity_pill()
             self._append_log("ERROR", f"Synthesis failed: {exc}", details=f"$ {cli_cmd}")
 
+    def _on_span_changed(self) -> None:
+        if self._loading_state:
+            return
+        auto = self.ck_auto_span.isChecked()
+        self.sp_fmin.setEnabled(not auto)
+        self.sp_fmax.setEnabled(not auto)
+        if self._last_state is not None:
+            self._redraw_plots()
+
+    def _sync_span_spinboxes(self, f_lo: float, f_hi: float) -> None:
+        if not self.ck_auto_span.isChecked():
+            return
+        if not (math.isfinite(f_lo) and math.isfinite(f_hi) and f_hi > f_lo > 0.0):
+            return
+        self.sp_fmin.blockSignals(True)
+        self.sp_fmax.blockSignals(True)
+        try:
+            self.sp_fmin.setValue(f_lo)
+            self.sp_fmax.setValue(f_hi)
+        finally:
+            self.sp_fmin.blockSignals(False)
+            self.sp_fmax.blockSignals(False)
+
+    def _update_tf_view(self, domain: str, *, proto=None, dig=None) -> None:
+        """Render exact H(s) / H(z) polynomials, SOS sections, and pole/zero listings."""
+        lines: list[str] = []
+        if domain == "analog" and proto is not None:
+            lines.append(f"Continuous-Time Analog Transfer Function H(s) — Order {len(proto.poles)}")
+            lines.append(f"Gain k = {proto.gain:.8g}")
+            lines.append("")
+            try:
+                b, a = transfer_function(proto.zeros, proto.poles, proto.gain)
+                lines.append("Numerator b(s):")
+                lines.append(f"  {format_poly(b, var='s')}")
+                lines.append("")
+                lines.append("Denominator a(s):")
+                lines.append(f"  {format_poly(a, var='s')}")
+            except (PolynomialOverflowError, ValueError) as exc:
+                lines.append(f"Polynomial b(s)/a(s) unavailable: {exc}")
+            lines.append("")
+            lines.append(f"Poles ({len(proto.poles)}):")
+            for idx, p in enumerate(proto.poles, start=1):
+                w0 = abs(p)
+                f0 = w0 / (2.0 * math.pi)
+                q_txt = f"  Q = {w0 / (-2.0 * p.real):.4g}" if p.real < -1e-12 else ""
+                lines.append(
+                    f"  p{idx}: {p.real:+.6g} {p.imag:+.6g}j rad/s   (f0 = {format_si(f0, 'Hz', 4)}{q_txt})"
+                )
+            lines.append("")
+            lines.append(f"Zeros ({len(proto.zeros)}):")
+            if len(proto.zeros):
+                for idx, z in enumerate(proto.zeros, start=1):
+                    f0 = abs(z) / (2.0 * math.pi)
+                    lines.append(f"  z{idx}: {z.real:+.6g} {z.imag:+.6g}j rad/s   (f = {format_si(f0, 'Hz', 4)})")
+            else:
+                lines.append("  (none — all-pole prototype)")
+        elif domain == "iir" and dig is not None:
+            lines.append(f"Discrete-Time IIR Transfer Function H(z) — {dig.describe()}")
+            lines.append("")
+            try:
+                b, a = tf_from_sos(dig.sos)
+                lines.append("Numerator B(z⁻¹):")
+                lines.append(f"  {format_poly_zinv(b)}")
+                lines.append("")
+                lines.append("Denominator A(z⁻¹):")
+                lines.append(f"  {format_poly_zinv(a)}")
+            except (PolynomialOverflowError, ValueError) as exc:
+                lines.append(f"Expanded B(z)/A(z) unavailable: {exc}")
+            lines.append("")
+            lines.append(f"Second-Order Sections (SOS, {len(dig.sos)} sections — [b0, b1, b2, a0, a1, a2]):")
+            for idx, row in enumerate(dig.sos, start=1):
+                vals = ", ".join(f"{float(v):+.8g}" for v in row)
+                lines.append(f"  SOS{idx}: [{vals}]")
+        elif domain == "fir" and dig is not None:
+            taps = np.asarray(dig.taps, dtype=float)
+            lines.append(f"Discrete-Time FIR Transfer Function H(z) — {dig.describe()}")
+            lines.append(f"Taps: {len(taps)} · Sum(h) = {float(np.sum(taps)):.8g} · Energy = {float(np.sum(taps**2)):.8g}")
+            lines.append("")
+            if len(taps) <= 33:
+                lines.append("H(z⁻¹) =")
+                lines.append(f"  {format_poly_zinv(taps)}")
+            else:
+                lines.append("First 32 taps h[0..31]:")
+                for i in range(0, 32, 4):
+                    chunk = "  ".join(f"h[{k:2d}]={taps[k]:+.6e}" for k in range(i, min(32, i + 4)))
+                    lines.append(f"  {chunk}")
+                lines.append(f"  … ({len(taps) - 32} additional symmetric taps)")
+        self.tf_view.setPlainText("\n".join(lines))
+
     # ------------------------------------------------------------------
     # Plot Rendering (Base vs Real-World Overlays + Full-Pane Bode View)
     # ------------------------------------------------------------------
@@ -4002,10 +4330,31 @@ class FilterBenchWindow(QMainWindow):
         show_gd = self.ck_gd.isChecked()
         show_markers = self.ck_markers.isChecked()
 
+        ov = self._touchstone_overlay
+        ov_f = ov["f_hz"] if ov is not None else None
+        ov_s21 = ov["s21_db"] if ov is not None else None
+        ov_s11 = ov["s11_db"] if ov is not None else None
+        ov_s11_c = ov["s11_complex"] if ov is not None else None
+        ov_lbl = ov["name"] if ov is not None else "Measured .s2p"
+
+        custom_span: tuple[float, float] | None = None
+        if not self.ck_auto_span.isChecked():
+            f_lo_u = float(self.sp_fmin.value())
+            f_hi_u = float(self.sp_fmax.value())
+            if f_hi_u > f_lo_u > 0.0:
+                custom_span = (f_lo_u, f_hi_u)
+
         if domain == "analog":
             spec: FilterSpec = st["spec"]
             proto = st["proto"]
             resp = st["resp"]
+            if custom_span is not None:
+                f_grid = (
+                    np.geomspace(custom_span[0], custom_span[1], 1200)
+                    if log_freq
+                    else np.linspace(custom_span[0], custom_span[1], 1200)
+                )
+                resp = analyze(proto, w=2.0 * np.pi * f_grid)
             f_hz = resp.f_hz
 
             s21_db = resp.mag_db
@@ -4033,7 +4382,13 @@ class FilterBenchWindow(QMainWindow):
 
             if self._last_lc_real is not None and self._last_lc_ideal is not None:
                 from ..lc import ladder_s_params
-                if spec.is_band and spec.cutoff2_hz:
+                if custom_span is not None:
+                    f_hz = (
+                        np.geomspace(custom_span[0], custom_span[1], 1400)
+                        if log_freq
+                        else np.linspace(custom_span[0], custom_span[1], 1400)
+                    )
+                elif spec.is_band and spec.cutoff2_hz:
                     f_hz = np.geomspace(spec.cutoff_hz / 4.0, spec.cutoff2_hz * 4.0, 1400)
                 else:
                     f_hz = np.geomspace(spec.cutoff_hz / 12.0, spec.cutoff_hz * 10.0, 1400)
@@ -4057,6 +4412,9 @@ class FilterBenchWindow(QMainWindow):
                 s11_c = s11_rl
                 base_s11_c = s11_id
                 plot_title = f"LC S-Params · {short_desc}"
+
+            if len(f_hz) >= 2:
+                self._sync_span_spinboxes(float(f_hz[0]), float(f_hz[-1]))
 
             # Collect derived transmission-zero / tank notch frequencies
             notch_freqs: list[float] = []
@@ -4089,12 +4447,18 @@ class FilterBenchWindow(QMainWindow):
                 show_markers=show_markers,
                 notch_freqs_hz=notch_freqs,
                 view_mode=self._bode_view,
+                overlay_f_hz=ov_f,
+                overlay_s21_db=ov_s21,
+                overlay_s11_db=ov_s11,
+                overlay_label=ov_lbl,
             )
             self.canvases["smith"].plot_smith(
                 s11_c, base_s11=base_s11_c, f_hz=f_hz,
                 cutoff_hz=spec.cutoff_hz, r0=self.sp_r0.value(),
                 show_base=show_base, show_markers=show_markers,
                 title=f"Smith Chart (R0 = {format_si(self.sp_r0.value(), 'Ω', 3)})",
+                overlay_s11=ov_s11_c,
+                overlay_label=ov_lbl,
             )
             self.canvases["polar"].plot_polar(
                 resp.f_hz, resp.mag_db, resp.phase_deg,
@@ -4157,6 +4521,23 @@ class FilterBenchWindow(QMainWindow):
         else:  # Digital IIR or FIR
             dig = st["dig"]
             resp = st["resp"]
+            f_dig = resp.f_hz
+            mag_dig = resp.mag_db
+            ph_dig = resp.phase_deg
+            gd_dig = resp.group_delay
+            if custom_span is not None:
+                f_lo_d = max(0.0, custom_span[0])
+                f_hi_d = min(float(dig.fs) * 0.5, custom_span[1])
+                if f_hi_d > f_lo_d:
+                    mask = (f_dig >= f_lo_d) & (f_dig <= f_hi_d)
+                    if np.count_nonzero(mask) >= 4:
+                        f_dig = f_dig[mask]
+                        mag_dig = mag_dig[mask]
+                        ph_dig = ph_dig[mask]
+                        gd_dig = gd_dig[mask]
+            elif len(f_dig) >= 2:
+                self._sync_span_spinboxes(max(1e-3, float(f_dig[0])), float(f_dig[-1]))
+
             dig_notches: list[float] = []
             if dig.kind == "iir" and len(dig.zeros):
                 fs = float(dig.fs)
@@ -4164,7 +4545,7 @@ class FilterBenchWindow(QMainWindow):
                     if abs(abs(z) - 1.0) < 1e-3 and z.imag > 1e-5:
                         dig_notches.append(float(abs(np.angle(z)) * fs / (2.0 * math.pi)))
             self.canvases["bode"].plot_response(
-                resp.f_hz, resp.mag_db, resp.phase_deg, resp.group_delay,
+                f_dig, mag_dig, ph_dig, gd_dig,
                 title=dig.describe(),
                 cutoff_hz=dig.info.get("cutoff_hz"),
                 cutoff2_hz=dig.info.get("cutoff2_hz"),
@@ -4176,8 +4557,15 @@ class FilterBenchWindow(QMainWindow):
                 show_markers=show_markers,
                 notch_freqs_hz=dig_notches,
                 view_mode=self._bode_view,
+                overlay_f_hz=ov_f,
+                overlay_s21_db=ov_s21,
+                overlay_s11_db=ov_s11,
+                overlay_label=ov_lbl,
             )
-            self.canvases["smith"].plot_smith(None, title="Smith Chart (Passive LC Only)")
+            self.canvases["smith"].plot_smith(
+                None, title="Smith Chart (Passive LC Only)",
+                overlay_s11=ov_s11_c, overlay_label=ov_lbl,
+            )
             self.canvases["polar"].plot_polar(
                 resp.f_hz, resp.mag_db, resp.phase_deg,
                 cutoff_hz=dig.info.get("cutoff_hz"),
@@ -4238,28 +4626,150 @@ class FilterBenchWindow(QMainWindow):
         self.statusBar().showMessage(text)
 
     # ------------------------------------------------------------------
-    # Monte Carlo Quick Analysis
+    # Phase-1 Engineering Tools (Monte Carlo/Sensitivity, Zmatch, Delay EQ, .s2p Overlay)
     # ------------------------------------------------------------------
 
     def _on_monte_carlo(self) -> None:
-        if self._last_lc_real is None:
-            QMessageBox.information(self, "Monte Carlo", "Synthesize a doubly-terminated Passive LC ladder first.")
+        if self._last_lc_real is None and self._last_cascade is None:
+            QMessageBox.information(
+                self,
+                "Monte Carlo & Sensitivity",
+                "Synthesize a doubly-terminated Passive LC ladder or Active Op-Amp Cascade first.",
+            )
             return
-        from ..montecarlo import monte_carlo_gt
-        lad = self._last_lc_real
-        if lad.is_band and lad.band is not None:
-            f1, f2 = lad.band
-            probes = np.array([f1 / 2.0, f1, lad.cutoff_hz, f2, f2 * 2.0])
-        else:
-            fc = lad.cutoff_hz
-            probes = np.array([0.2 * fc, 0.8 * fc, fc, 1.5 * fc, 3.0 * fc])
-        rep = monte_carlo_gt(lad, probes, tol_pct=5.0, n=200, seed=42)
-        self._append_log("MONTE CARLO", "Tolerance sweep (±5%, N=200, seed=42)", details=rep.describe())
-        QMessageBox.information(
-            self,
-            "Monte Carlo Tolerance Analysis (±5%, N=200)",
-            rep.describe(),
+        dlg = MonteCarloSensitivityDialog(
+            ladder=self._last_lc_real,
+            cascade=self._last_cascade,
+            palette=self._pal,
+            parent=self,
         )
+        if dlg._last_summary:
+            self._append_log("MONTE CARLO", "Tolerance & Sensitivity Analysis", details=dlg._last_summary)
+        dlg.exec()
+
+    def _on_open_zmatch(self) -> None:
+        rs = float(self.sp_r0.value())
+        rl = 200.0 if abs(rs - 50.0) < 1e-6 else rs * 2.0
+        f0 = float(self.sp_cutoff.value())
+        if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
+            f2 = float(self.sp_cutoff2.value())
+            if f2 > f0 > 0.0:
+                f0 = math.sqrt(f0 * f2)
+        dlg = ZmatchDialog(
+            default_rs=rs,
+            default_rl=rl,
+            default_f0_hz=max(1.0, f0),
+            palette=self._pal,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.last_network is not None:
+            self._append_log("ZMATCH", dlg.last_network.describe())
+
+    def _on_open_delay_equalizer(self) -> None:
+        if self._last_proto is None or self._last_spec is None:
+            QMessageBox.information(
+                self,
+                "Delay Equalizer (All-Pass)",
+                "Synthesize an Analog filter first to equalize its passband group delay.",
+            )
+            return
+        spec = self._last_spec
+        if spec.ftype is FilterType.LOWPASS:
+            f1, f2 = spec.cutoff_hz * 0.1, spec.cutoff_hz * 0.85
+        elif spec.ftype is FilterType.HIGHPASS:
+            f1, f2 = spec.cutoff_hz * 1.15, spec.cutoff_hz * 5.0
+        elif spec.ftype is FilterType.BANDPASS and spec.cutoff2_hz:
+            span = spec.cutoff2_hz - spec.cutoff_hz
+            f1, f2 = spec.cutoff_hz + 0.05 * span, spec.cutoff2_hz - 0.05 * span
+        else:
+            f1, f2 = spec.cutoff_hz * 0.1, spec.cutoff_hz * 0.75
+        dlg = DelayEqualizerDialog(
+            proto=self._last_proto,
+            default_f1_hz=max(1e-3, f1),
+            default_f2_hz=max(f1 * 1.1, f2),
+            filter_title=spec.describe(),
+            palette=self._pal,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.last_report is not None:
+            self._append_log("DELAY EQ", f"RMS {dlg.last_report.rms_pct:.3f}%", details=dlg.last_report.describe())
+
+    def import_touchstone_overlay(self, path: str | Path | None = None) -> bool:
+        """Import a Touchstone v1 .s2p/.s1p file and overlay measured S21/S11 onto Bode & Smith."""
+        if path is None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import / Overlay Touchstone S-Parameters",
+                str(self._default_save_dir()),
+                "Touchstone Files (*.s2p *.s1p);;All Files (*)",
+            )
+            if not chosen:
+                return False
+            path = Path(chosen)
+        else:
+            path = Path(path)
+
+        from ..exports import read_touchstone
+        try:
+            td = read_touchstone(path)
+        except (ValueError, OSError) as exc:
+            self._set_error(f"Touchstone import failed: {exc}")
+            self._append_log("ERROR", f"Touchstone import failed ({path}): {exc}")
+            return False
+
+        n_ports = td.s.shape[1]
+        s11_c = td.s[:, 0, 0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s11_db = 20.0 * np.log10(np.maximum(np.abs(s11_c), 1e-12))
+            s21_db = (
+                20.0 * np.log10(np.maximum(np.abs(td.s[:, 1, 0]), 1e-12))
+                if n_ports >= 2
+                else None
+            )
+        sv = np.linalg.svd(td.s, compute_uv=False)
+        max_sv = float(np.max(sv))
+        passive = max_sv <= 1.0 + 1e-6
+        recip_str = ""
+        if n_ports >= 2:
+            recip = float(np.max(np.abs(td.s[:, 1, 0] - td.s[:, 0, 1])))
+            recip_str = f" · max |S21-S12|={recip:.2e}"
+        detail = (
+            f"{td.summary()} · σ_max(S)={max_sv:.6f} "
+            f"({'passive' if passive else 'active/non-passive'}){recip_str}"
+        )
+        self._touchstone_overlay = {
+            "path": str(path),
+            "name": path.name,
+            "f_hz": td.f_hz,
+            "s21_db": s21_db,
+            "s11_db": s11_db,
+            "s11_complex": s11_c,
+            "r_ref": td.r_ref,
+            "summary": detail,
+            "passive": passive,
+        }
+        state_tag = "passive" if passive else "non-passive"
+        self.lbl_s2p_overlay.setText(
+            f"Overlay: {path.name} · {state_tag} (σ_max={max_sv:.3f})"
+        )
+        self.lbl_s2p_overlay.setToolTip(detail)
+        self.s2p_chip.setVisible(True)
+        self.act_clear_s2p.setEnabled(True)
+        self._append_log("S2P", f"Overlaid {path.name}", details=detail)
+        self.statusBar().showMessage(f"Overlaid Touchstone -> {path.name} ({detail})")
+        self.show_toast(f"Touchstone overlaid · {path.name}")
+        self._redraw_plots()
+        return True
+
+    def clear_touchstone_overlay(self) -> None:
+        """Remove any active Touchstone .s2p/.s1p measured-data overlay."""
+        self._touchstone_overlay = None
+        self.s2p_chip.setVisible(False)
+        self.act_clear_s2p.setEnabled(False)
+        self._redraw_plots()
+        self.statusBar().showMessage("Cleared Touchstone overlay.")
 
     # ------------------------------------------------------------------
     # Exports (Active Verified SPICE, Passive LC SPICE, .s2p, CSV, SVG, PNG)
@@ -4267,7 +4777,7 @@ class FilterBenchWindow(QMainWindow):
 
     def _export_spice(self, path: str | Path, *, n_grid: int | None = None) -> dict:
         """Build & simulation-verify the active op-amp SPICE netlist for the current form."""
-        from ..active_cascade import active_cascade
+        from ..active_cascade import active_cascade, user_notch_pz
         from ..exports import write_active_spice
 
         if self.cb_domain.currentData() != "analog":
@@ -4276,6 +4786,17 @@ class FilterBenchWindow(QMainWindow):
         if spec.order is None:
             spec.order = auto_order(spec)
         proto = design_prototype(spec)
+        if self.cb_analog_mode.currentData() == "active":
+            notch_list = _parse_notch_freqs(self.ed_notches.text())
+            if notch_list:
+                poles = np.asarray(proto.poles, dtype=complex)
+                zeros = np.asarray(proto.zeros, dtype=complex)
+                nq = float(self.sp_notch_q.value())
+                for f_n in notch_list:
+                    pz, zz = user_notch_pz(2.0 * math.pi * f_n, nq)
+                    poles = np.concatenate([poles, pz])
+                    zeros = np.concatenate([zeros, zz])
+                proto = _dc_replace(proto, poles=poles, zeros=zeros)
         casc = active_cascade(proto.poles, proto.zeros, proto.gain,
                               cap=self.sp_cap_nf.value() * 1e-9)
         grid = self._settings.spice_verify_points if n_grid is None else int(n_grid)

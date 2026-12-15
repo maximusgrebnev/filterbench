@@ -495,6 +495,10 @@ class PlotCanvas(FigureCanvasQTAgg):
         show_markers: bool = True,
         notch_freqs_hz: list[float] | None = None,
         view_mode: str = "all",
+        overlay_f_hz: np.ndarray | None = None,
+        overlay_s21_db: np.ndarray | None = None,
+        overlay_s11_db: np.ndarray | None = None,
+        overlay_label: str = "Measured .s2p",
     ) -> None:
         """Plot Bode / S-parameter charts with derived special points and in-chart tracking."""
         pal = self._pal
@@ -526,6 +530,16 @@ class PlotCanvas(FigureCanvasQTAgg):
             if show_s11 and s11_db is not None:
                 ax.plot(x, s11_db, color=pal["s11_trace"], lw=1.65 if full_pane else 1.5,
                         label="S11 (dB)", zorder=3)
+            if overlay_f_hz is not None and len(overlay_f_hz) > 0:
+                ox = np.asarray(overlay_f_hz, dtype=float) / f_div
+                ov_col = "#FF2D55" if not pal.get("is_dark", True) else "#FF6482"
+                ov_col2 = "#AF52DE" if not pal.get("is_dark", True) else "#BF5AF2"
+                if show_s21 and overlay_s21_db is not None:
+                    ax.plot(ox, overlay_s21_db, color=ov_col, lw=1.55, ls=":",
+                            label=f"{overlay_label} S21", zorder=5)
+                if show_s11 and overlay_s11_db is not None:
+                    ax.plot(ox, overlay_s11_db, color=ov_col2, lw=1.35, ls="-.",
+                            label=f"{overlay_label} S11", zorder=5)
             ax.set_ylabel("Magnitude (dB)")
             ax.set_title(
                 f"{title} — Mag" if full_pane else title,
@@ -789,6 +803,8 @@ class PlotCanvas(FigureCanvasQTAgg):
         show_base: bool = True,
         show_markers: bool = True,
         title: str = "Smith Chart (S11)",
+        overlay_s11: np.ndarray | None = None,
+        overlay_label: str = "Measured .s2p",
     ) -> None:
         pal = self._pal
         self.fig.clear()
@@ -878,7 +894,15 @@ class PlotCanvas(FigureCanvasQTAgg):
                     "f_hz": f_ok,
                     "r0": r0,
                 })
-        else:
+        if overlay_s11 is not None:
+            og = np.asarray(overlay_s11, dtype=complex)
+            ook = np.isfinite(og)
+            if np.any(ook):
+                ov_col = "#FF2D55" if not pal.get("is_dark", True) else "#FF6482"
+                ax.plot(og.real[ook], og.imag[ook], color=ov_col, lw=1.55, ls=":",
+                        label=f"{overlay_label} S11", zorder=6)
+
+        if s11 is None and overlay_s11 is None:
             ax.text(0.0, -0.35, "Smith chart displays S11 for Passive LC ladders.",
                     ha="center", va="center", color=pal["muted"], fontsize=10)
 

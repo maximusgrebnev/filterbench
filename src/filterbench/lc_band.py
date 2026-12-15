@@ -306,7 +306,7 @@ def band_transform(proto: LCLadder, f1: float, f2: float,
 
 
 def _prototype_lowpass(n: int, r0: float, approx: str,
-                       rp_db: float) -> LCLadder:
+                       rp_db: float, *, topology: str = "t") -> LCLadder:
     """Normalized-cutoff (wc = 1 rad/s) prototype at impedance *r0*."""
     from .lc import lc_lowpass
     from .lc_chebyshev import chebyshev_lowpass
@@ -316,42 +316,45 @@ def _prototype_lowpass(n: int, r0: float, approx: str,
     if not (math.isfinite(r0) and r0 > 0.0):
         raise ValueError("r0 must be positive and finite")
     if approx == "butterworth":
-        return lc_lowpass(int(n), r0, fc_norm)
+        return lc_lowpass(int(n), r0, fc_norm, topology=topology)
     if approx == "chebyshev1":
         if not (math.isfinite(rp_db) and rp_db > 0.0):
             raise ValueError("chebyshev1 needs positive finite rp_db")
-        return chebyshev_lowpass(int(n), r0, rp_db, fc_norm)
+        return chebyshev_lowpass(int(n), r0, rp_db, fc_norm, topology=topology)
     raise ValueError(f"unsupported prototype approximation {approx!r}")
 
 
-def butterworth_bandpass(n: int, r0: float, f1: float, f2: float) -> LCLadder:
+def butterworth_bandpass(n: int, r0: float, f1: float, f2: float, *,
+                         topology: str = "t") -> LCLadder:
     """Butterworth bandpass LC ladder, prototype order *n* (realized 2n)."""
-    proto = _prototype_lowpass(n, r0, "butterworth", 0.0)
+    proto = _prototype_lowpass(n, r0, "butterworth", 0.0, topology=topology)
     return band_transform(proto, f1, f2, "bandpass")
 
 
-def butterworth_bandstop(n: int, r0: float, f1: float, f2: float) -> LCLadder:
+def butterworth_bandstop(n: int, r0: float, f1: float, f2: float, *,
+                         topology: str = "t") -> LCLadder:
     """Butterworth bandstop LC ladder, prototype order *n* (realized 2n)."""
-    proto = _prototype_lowpass(n, r0, "butterworth", 0.0)
+    proto = _prototype_lowpass(n, r0, "butterworth", 0.0, topology=topology)
     return band_transform(proto, f1, f2, "bandstop")
 
 
 def chebyshev_bandpass(n: int, r0: float, rp_db: float,
-                       f1: float, f2: float) -> LCLadder:
+                       f1: float, f2: float, *,
+                       topology: str = "t") -> LCLadder:
     """Chebyshev Type-I bandpass LC ladder (prototype order *n*, realized 2n).
 
     Band edges are the first −Rp points; even *n* carries the unequal load
-    R_L = (sqrt(1+eps²)+eps)²·R0 (the even-order DC theorem maps to the
-    band center, where the prototype's Omega = 0 minimum lives).
+    ``R_L = rl·R0`` (``topology="t"``) or ``R_L = R0/rl`` (``topology="pi"``).
     """
-    proto = _prototype_lowpass(n, r0, "chebyshev1", rp_db)
+    proto = _prototype_lowpass(n, r0, "chebyshev1", rp_db, topology=topology)
     return band_transform(proto, f1, f2, "bandpass")
 
 
 def chebyshev_bandstop(n: int, r0: float, rp_db: float,
-                       f1: float, f2: float) -> LCLadder:
+                       f1: float, f2: float, *,
+                       topology: str = "t") -> LCLadder:
     """Chebyshev Type-I bandstop LC ladder (prototype order *n*, realized 2n)."""
-    proto = _prototype_lowpass(n, r0, "chebyshev1", rp_db)
+    proto = _prototype_lowpass(n, r0, "chebyshev1", rp_db, topology=topology)
     return band_transform(proto, f1, f2, "bandstop")
 
 

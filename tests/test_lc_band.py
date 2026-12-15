@@ -725,3 +725,72 @@ def test_describe_band_header():
     assert "series resonator" in text and "shunt resonator" in text
     # LP describe unchanged
     assert lc_lowpass(3, R0, 1e3).describe().startswith("Butterworth")
+
+
+@pytest.mark.parametrize("approx", ["butterworth", "chebyshev"])
+@pytest.mark.parametrize("n", [2, 3, 4, 5, 6])
+def test_exact_pi_t_duality_all_band_classes(approx, n):
+    """Exact π (shunt-1st) and T (series-1st) duals yield identical G_T(ω)
+    across LP, HP, BP, and BS for both odd and even Butterworth / Chebyshev-I."""
+    from filterbench.lc import lc_highpass, verify_butterworth
+    from filterbench.lc_chebyshev import (
+        chebyshev_highpass,
+        chebyshev_lowpass,
+        verify_chebyshev,
+    )
+
+    f_lh = np.geomspace(100.0, 20000.0, 220)
+    f_band = _sweep(n=260)
+    rp = 0.25
+
+    if approx == "butterworth":
+        lp_pi = lc_lowpass(n, R0, 1000.0, topology="pi")
+        lp_t = lc_lowpass(n, R0, 1000.0, topology="t")
+        hp_pi = lc_highpass(n, R0, 1000.0, topology="pi")
+        hp_t = lc_highpass(n, R0, 1000.0, topology="t")
+        bp_pi = butterworth_bandpass(n, R0, F1, F2, topology="pi")
+        bp_t = butterworth_bandpass(n, R0, F1, F2, topology="t")
+        bs_pi = butterworth_bandstop(n, R0, F1, F2, topology="pi")
+        bs_t = butterworth_bandstop(n, R0, F1, F2, topology="t")
+
+        assert lp_pi.elements[0].kind == "C_shunt" and lp_t.elements[0].kind == "L_series"
+        assert hp_pi.elements[0].kind == "L_shunt" and hp_t.elements[0].kind == "C_series"
+        assert bp_pi.elements[0].kind == "L_shunt" and bp_t.elements[0].kind == "L_series"
+        assert bs_pi.elements[0].kind == "LsCs_shunt" and bs_t.elements[0].kind == "LpCp_series"
+
+        assert verify_butterworth(lp_pi, f_lh) < 1e-10
+        assert verify_butterworth(hp_pi, f_lh) < 1e-10
+        assert verify_band(bp_pi, f_band, "butterworth") < 1e-9
+        assert verify_band(bs_pi, f_band, "butterworth") < 1e-9
+    else:
+        lp_pi = chebyshev_lowpass(n, R0, rp, 1000.0, topology="pi")
+        lp_t = chebyshev_lowpass(n, R0, rp, 1000.0, topology="t")
+        hp_pi = chebyshev_highpass(n, R0, rp, 1000.0, topology="pi")
+        hp_t = chebyshev_highpass(n, R0, rp, 1000.0, topology="t")
+        bp_pi = chebyshev_bandpass(n, R0, rp, F1, F2, topology="pi")
+        bp_t = chebyshev_bandpass(n, R0, rp, F1, F2, topology="t")
+        bs_pi = chebyshev_bandstop(n, R0, rp, F1, F2, topology="pi")
+        bs_t = chebyshev_bandstop(n, R0, rp, F1, F2, topology="t")
+
+        if n % 2 == 0:
+            # Dual inverts load impedance ratio around R0
+            assert lp_pi.r_load < R0 < lp_t.r_load
+            assert lp_pi.r_load * lp_t.r_load == pytest.approx(R0 * R0, rel=1e-12)
+        else:
+            assert lp_pi.r_load == pytest.approx(R0)
+            assert lp_t.r_load == pytest.approx(R0)
+
+        assert verify_chebyshev(lp_pi, f_lh, rp) < 1e-10
+        assert verify_chebyshev(hp_pi, f_lh, rp) < 1e-10
+        assert verify_band(bp_pi, f_band, "chebyshev1", rp_db=rp) < 1e-9
+        assert verify_band(bs_pi, f_band, "chebyshev1", rp_db=rp) < 1e-9
+
+    # Exact dual response match between π and T
+    for pi_lad, t_lad, f_arr in (
+        (lp_pi, lp_t, f_lh),
+        (hp_pi, hp_t, f_lh),
+        (bp_pi, bp_t, f_band),
+        (bs_pi, bs_t, f_band),
+    ):
+        diff = float(np.max(np.abs(ladder_gt_db(pi_lad, f_arr) - ladder_gt_db(t_lad, f_arr))))
+        assert diff < 1e-9, f"{approx} N={n} {pi_lad.response} dual diff={diff}"

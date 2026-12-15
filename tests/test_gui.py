@@ -1565,5 +1565,131 @@ def test_hardened_exports_realized_csv_st_spice_and_lossless_s2p(win, tmp_path, 
     assert cir_out.exists() and ".ac " in cir_out.read_text(encoding="utf-8").lower()
 
 
+def test_phase1_pi_t_duals_span_tx_zeros_tf_s2p_and_tools_dialogs(win, tmp_path):
+    import numpy as np
+    from filterbench.exports import write_touchstone_s2p
+    from filterbench.lc import lc_lowpass, verify_butterworth
+    from filterbench.lc_chebyshev import chebyshev_lowpass, verify_chebyshev
+    from filterbench.ui.tools_dialogs import (
+        DelayEqualizerDialog,
+        MonteCarloSensitivityDialog,
+        ZmatchDialog,
+    )
+
+    # 1. Exact π (shunt-1st / Min-Inductor) vs T (series-1st / Min-Capacitor) duals for BW & Cheb-I
+    f_v = np.geomspace(100.0, 20000.0, 300)
+    bw_pi = lc_lowpass(5, 50.0, 1000.0, topology="pi")
+    bw_t = lc_lowpass(5, 50.0, 1000.0, topology="t")
+    assert bw_pi.elements[0].kind == "C_shunt" and bw_t.elements[0].kind == "L_series"
+    assert sum(1 for e in bw_pi.elements if e.kind == "L_series") == 2
+    assert sum(1 for e in bw_t.elements if e.kind == "L_series") == 3
+    assert verify_butterworth(bw_pi, f_v) < 1e-11
+    ch_pi = chebyshev_lowpass(4, 50.0, 0.2, 1000.0, topology="pi")
+    ch_t = chebyshev_lowpass(4, 50.0, 0.2, 1000.0, topology="t")
+    assert ch_pi.r_load < 50.0 < ch_t.r_load
+    assert verify_chebyshev(ch_pi, f_v, 0.2) < 1e-11
+
+    # GUI topology dropdown exposes both π and T for Butterworth LP and switches live elements
+    win.new_project()
+    win.sp_order.setValue(5)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.on_design()
+    assert win._last_lc_ideal.elements[0].kind == "C_shunt"
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_t"))
+    win.on_design()
+    assert win._last_lc_ideal.elements[0].kind == "L_series"
+
+    # 2. Custom Min/Max Plot Frequency Span overrides sweep cleanly
+    assert win.ck_auto_span.isChecked()
+    win.ck_auto_span.setChecked(False)
+    win.sp_fmin.setValue(200.0)
+    win.sp_fmax.setValue(4000.0)
+    assert win._last_plot_data["f_hz"][0] == pytest.approx(200.0, rel=1e-3)
+    assert win._last_plot_data["f_hz"][-1] == pytest.approx(4000.0, rel=1e-3)
+    win.ck_auto_span.setChecked(True)
+
+    # 3. Transfer Function (TF) tab populates H(s) for analog & H(z)/SOS for digital
+    assert "Numerator b(s)" in win.tf_view.toPlainText()
+    assert "Denominator a(s)" in win.tf_view.toPlainText()
+    win._load_example("iir_ellip_8k")
+    assert "Second-Order Sections" in win.tf_view.toPlainText()
+    win._load_example("fir_kaiser_bp")
+    assert "FIR Transfer Function" in win.tf_view.toPlainText()
+
+    # 4. User Transmission Zeros (Tx Zeros) in Active Op-Amp Cascade + Verified SPICE export
+    win.new_project()
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("active"))
+    win.ed_notches.setText("3 kHz, 6 kHz")
+    win.sp_notch_q.setValue(6.0)
+    win.on_design()
+    assert len(win._last_proto.zeros) == 4  # 2 conjugate notch pairs
+    assert "--notch-hz" in win.build_cli_command()
+    cir_notch = tmp_path / "active_notch.cir"
+    m = win._export_spice(cir_notch, n_grid=1001)
+    assert m["verified"] is True and cir_notch.exists()
+
+    # 5. Active Op-Amp Monte Carlo & Sensitivity dialog
+    mc_act = MonteCarloSensitivityDialog(cascade=win._last_cascade, palette=win._pal, parent=win)
+    try:
+        assert mc_act.last_mc_report is not None
+        assert len(mc_act.last_sens_rows) >= 2
+    finally:
+        mc_act.close()
+        mc_act.deleteLater()
+
+    # 6. Passive LC Monte Carlo & Sensitivity dialog + Touchstone .s2p overlay
+    win._load_example("ellip7_58m")
+    mc_lc = MonteCarloSensitivityDialog(ladder=win._last_lc_real, palette=win._pal, parent=win)
+    try:
+        assert mc_lc.last_mc_report is not None
+        assert len(mc_lc.last_sens_rows) >= 7
+    finally:
+        mc_lc.close()
+        mc_lc.deleteLater()
+
+    s2p_file = tmp_path / "meas.s2p"
+    write_touchstone_s2p(win._last_lc_real, np.geomspace(10e6, 150e6, 81), s2p_file)
+    assert win.import_touchstone_overlay(s2p_file) is True
+    assert win._touchstone_overlay is not None and win._touchstone_overlay["passive"] is True
+    assert not win.s2p_chip.isHidden()
+    assert win.act_clear_s2p.isEnabled()
+    win.clear_touchstone_overlay()
+    assert win._touchstone_overlay is None and win.s2p_chip.isHidden()
+
+    # 7. Zmatch Impedance Matching dialog (L, Pi, T)
+    zm = ZmatchDialog(default_rs=50.0, default_rl=200.0, default_f0_hz=50e6, palette=win._pal, parent=win)
+    try:
+        assert zm.last_network is not None
+        assert "Verified" in zm.lbl_verify.text()
+        zm.cb_topo.setCurrentIndex(zm.cb_topo.findData("pi_lp"))
+        zm.synthesize()
+        assert zm.last_network is not None and zm.tbl_parts.rowCount() >= 3
+        zm.cb_topo.setCurrentIndex(zm.cb_topo.findData("t_hp"))
+        zm.synthesize()
+        assert zm.last_network is not None and zm.tbl_parts.rowCount() >= 3
+    finally:
+        zm.close()
+        zm.deleteLater()
+
+    # 8. Delay Equalizer (All-Pass) dialog on Chebyshev-I N=4 LP
+    win._load_example("cheb5_10m")
+    deq = DelayEqualizerDialog(
+        proto=win._last_proto,
+        default_f1_hz=1e6,
+        default_f2_hz=8e6,
+        filter_title="Cheb-I N=5 10 MHz",
+        palette=win._pal,
+        parent=win,
+    )
+    try:
+        assert deq.last_report is not None
+        assert "Equalized" in deq.lbl_status.text()
+        assert deq.tbl_sec.rowCount() == 3
+    finally:
+        deq.close()
+        deq.deleteLater()
+
+
+
 
 
