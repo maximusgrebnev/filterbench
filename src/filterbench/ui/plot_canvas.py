@@ -559,6 +559,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                 f"{title} — Mag" if full_pane else title,
                 fontsize=9.0,
                 fontweight="bold",
+                pad=6,
             )
             self._style_ax(ax)
 
@@ -566,7 +567,10 @@ class PlotCanvas(FigureCanvasQTAgg):
             finite_mag = mag_db[np.isfinite(mag_db)]
             if finite_mag.size:
                 y_top = max(2.0, min(20.0, float(np.max(finite_mag)) + 2.5))
-                y_lo = max(-100.0, min(-60.0, float(np.percentile(finite_mag, 5)) - 10.0))
+                min_mag = float(np.min(finite_mag))
+                p5_mag = float(np.percentile(finite_mag, 5))
+                target_lo = min(p5_mag - 12.0, max(-100.0, min_mag - 6.0))
+                y_lo = max(-100.0, min(-60.0, math.floor(target_lo / 5.0) * 5.0))
                 ax.set_ylim(y_lo, y_top)
 
             # Derived synthesis & analysis special points on Magnitude

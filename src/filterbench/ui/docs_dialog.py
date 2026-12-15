@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..presets import BUILTIN_PRESETS, grouped_presets
-from .branding import render_logo_pixmap
 from .controls import disable_wheel_scroll
 from .theme import DARK_PALETTE, build_qss
 
@@ -413,12 +412,6 @@ class DocsDialog(QDialog):
         blay = QHBoxLayout(banner)
         blay.setContentsMargins(12, 10, 12, 10)
         blay.setSpacing(12)
-
-        logo_lbl = QLabel(banner)
-        logo_lbl.setPixmap(render_logo_pixmap(42, dpr=2.0))
-        logo_lbl.setFixedSize(42, 42)
-        logo_lbl.setScaledContents(True)
-        blay.addWidget(logo_lbl)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)

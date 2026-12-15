@@ -122,7 +122,7 @@ from ..settings import (
     load_settings,
     save_settings,
 )
-from .branding import create_app_icon, render_logo_pixmap
+from .branding import create_app_icon
 from .component_dialog import (
     ComponentEditDialog,
     ComponentEditResult,
@@ -1362,15 +1362,9 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.btn_toggle_left, "layout")
         hlay.addWidget(self.btn_toggle_left)
 
-        self.lbl_logo = QLabel(header)
-        self.lbl_logo.setPixmap(render_logo_pixmap(26, dpr=2.0))
-        self.lbl_logo.setFixedSize(26, 26)
-        self.lbl_logo.setScaledContents(True)
-        self.lbl_logo.setToolTip(f"FilterBench v{__version__}")
-        hlay.addWidget(self.lbl_logo)
-
         lbl_brand = QLabel("FilterBench", header)
         lbl_brand.setObjectName("BrandTitle")
+        lbl_brand.setToolTip(f"FilterBench v{__version__}")
         hlay.addWidget(lbl_brand)
 
         # Xcode-style Play / Synthesize trigger right in the toolbar

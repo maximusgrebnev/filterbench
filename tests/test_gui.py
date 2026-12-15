@@ -523,7 +523,7 @@ def test_branding_logo_and_assets(win):
     icon = create_app_icon()
     assert not icon.isNull()
     assert not win.windowIcon().isNull()
-    assert win.lbl_logo.pixmap() is not None and not win.lbl_logo.pixmap().isNull()
+    assert not hasattr(win, "lbl_logo")
 
 
 def test_left_panel_resizable_and_non_truncating_controls(win):
