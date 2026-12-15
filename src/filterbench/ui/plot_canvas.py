@@ -499,6 +499,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         overlay_s21_db: np.ndarray | None = None,
         overlay_s11_db: np.ndarray | None = None,
         overlay_label: str = "Measured .s2p",
+        compare_overlay: dict[str, Any] | None = None,
     ) -> None:
         """Plot Bode / S-parameter charts with derived special points and in-chart tracking."""
         pal = self._pal
@@ -512,6 +513,9 @@ class PlotCanvas(FigureCanvasQTAgg):
         x = f_hz / f_div
         bx = base_f_hz / f_div if base_f_hz is not None else x
         use_log = bool(log_freq and len(x) > 0 and np.all(x > 0))
+        cmp_col = "#32D7E8" if pal.get("is_dark", True) else "#008B9B"
+        cmp_lbl = str(compare_overlay.get("label", "Compare Ref")) if compare_overlay else ""
+        cmp_short = cmp_lbl if len(cmp_lbl) <= 28 else (cmp_lbl[:27] + "…")
 
         axes_map: dict[str, Any] = {}
         ax_list: list = []
@@ -540,6 +544,16 @@ class PlotCanvas(FigureCanvasQTAgg):
                 if show_s11 and overlay_s11_db is not None:
                     ax.plot(ox, overlay_s11_db, color=ov_col2, lw=1.35, ls="-.",
                             label=f"{overlay_label} S11", zorder=5)
+            if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
+                cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
+                c_s21 = compare_overlay.get("s21_db")
+                c_s11 = compare_overlay.get("s11_db")
+                if show_s21 and c_s21 is not None and len(cx) == len(c_s21):
+                    ax.plot(cx, c_s21, color=cmp_col, lw=1.6, ls="--",
+                            alpha=0.92, label=f"Ref: {cmp_short}", zorder=5)
+                if show_s11 and c_s11 is not None and len(cx) == len(c_s11):
+                    ax.plot(cx, c_s11, color=cmp_col, lw=1.15, ls=":",
+                            alpha=0.72, label=f"Ref S11", zorder=4)
             ax.set_ylabel("Magnitude (dB)")
             ax.set_title(
                 f"{title} — Mag" if full_pane else title,
@@ -660,6 +674,12 @@ class PlotCanvas(FigureCanvasQTAgg):
                         alpha=0.55, ls="--", label="Base Phase (ideal)", zorder=2)
             ax.plot(x, phase_deg, color=pal["phase_trace"],
                     lw=1.8 if full_pane else 1.35, label="Phase (deg)", zorder=4)
+            if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
+                cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
+                c_ph = compare_overlay.get("phase_deg")
+                if c_ph is not None and len(cx) == len(c_ph):
+                    ax.plot(cx, c_ph, color=cmp_col, lw=1.3, ls="--",
+                            alpha=0.88, label=f"Ref: {cmp_short}", zorder=5)
             ax.set_ylabel("Phase (deg)")
             if full_pane:
                 ax.set_title(f"{title} — Phase", fontsize=9.0, fontweight="bold")
@@ -708,6 +728,15 @@ class PlotCanvas(FigureCanvasQTAgg):
                         alpha=0.55, ls="--", label="Base Delay (ideal)", zorder=2)
             ax.plot(x, gd_scaled, color=pal["gd_trace"],
                     lw=1.8 if full_pane else 1.35, label=f"Group Delay ({gd_unit})", zorder=4)
+            if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
+                cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
+                c_gd = compare_overlay.get("group_delay_s")
+                if c_gd is not None and len(cx) == len(c_gd):
+                    c_gd_arr = np.asarray(c_gd, dtype=float)
+                    if lo is not None and hi is not None:
+                        c_gd_arr = np.clip(c_gd_arr, lo, hi)
+                    ax.plot(cx, c_gd_arr * gd_mul, color=cmp_col, lw=1.3, ls="--",
+                            alpha=0.88, label=f"Ref: {cmp_short}", zorder=5)
             ax.set_ylabel(f"Delay ({gd_unit})")
             if full_pane:
                 ax.set_title(f"{title} — Delay", fontsize=9.0, fontweight="bold")
@@ -805,6 +834,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         title: str = "Smith Chart (S11)",
         overlay_s11: np.ndarray | None = None,
         overlay_label: str = "Measured .s2p",
+        compare_overlay: dict[str, Any] | None = None,
     ) -> None:
         pal = self._pal
         self.fig.clear()
@@ -901,8 +931,18 @@ class PlotCanvas(FigureCanvasQTAgg):
                 ov_col = "#FF2D55" if not pal.get("is_dark", True) else "#FF6482"
                 ax.plot(og.real[ook], og.imag[ook], color=ov_col, lw=1.55, ls=":",
                         label=f"{overlay_label} S11", zorder=6)
+        cmp_s11 = compare_overlay.get("s11_complex") if compare_overlay else None
+        if cmp_s11 is not None:
+            cg = np.asarray(cmp_s11, dtype=complex)
+            cok = np.isfinite(cg)
+            if np.any(cok):
+                cmp_col = "#32D7E8" if pal.get("is_dark", True) else "#008B9B"
+                c_lbl = str(compare_overlay.get("label", "Compare Ref"))
+                c_short = c_lbl if len(c_lbl) <= 22 else (c_lbl[:21] + "…")
+                ax.plot(cg.real[cok], cg.imag[cok], color=cmp_col, lw=1.5, ls="--",
+                        alpha=0.9, label=f"Ref: {c_short}", zorder=6)
 
-        if s11 is None and overlay_s11 is None:
+        if s11 is None and overlay_s11 is None and cmp_s11 is None:
             ax.text(0.0, -0.35, "Smith chart displays S11 for Passive LC ladders.",
                     ha="center", va="center", color=pal["muted"], fontsize=10)
 
@@ -932,6 +972,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         cutoff_hz: float | None = None,
         show_markers: bool = True,
         title: str = "Polar Response H(jω)",
+        compare_overlay: dict[str, Any] | None = None,
     ) -> None:
         pal = self._pal
         self.fig.set_facecolor(pal["plot_bg"])
@@ -948,6 +989,14 @@ class PlotCanvas(FigureCanvasQTAgg):
         theta = np.radians(phase_deg)
         # Keep primary curve as ax.get_lines()[0] (pinned by tests/test_gui.py)
         ax.plot(theta, mag, color=pal["s21_trace"], lw=1.6)
+        if compare_overlay is not None and compare_overlay.get("s21_db") is not None and compare_overlay.get("phase_deg") is not None:
+            cmag = 10.0 ** (np.asarray(compare_overlay["s21_db"], float) / 20.0)
+            cth = np.radians(np.asarray(compare_overlay["phase_deg"], float))
+            cmp_col = "#32D7E8" if pal.get("is_dark", True) else "#008B9B"
+            c_lbl = str(compare_overlay.get("label", "Compare Ref"))
+            c_short = c_lbl if len(c_lbl) <= 22 else (c_lbl[:21] + "…")
+            ax.plot(cth, cmag, color=cmp_col, lw=1.4, ls="--", alpha=0.88,
+                    label=f"Ref: {c_short}", zorder=3)
         if cutoff_hz and cutoff_hz > 0 and len(f_hz):
             i = int(np.argmin(np.abs(f_hz - cutoff_hz)))
             f_div, f_unit = freq_scale_unit(f_hz, cutoff_hz)
@@ -1102,6 +1151,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         show_markers: bool = True,
         ringing_settle_band: float = 0.02,
         title: str = "Time-Domain Response",
+        compare_overlay: dict[str, Any] | None = None,
     ) -> None:
         pal = self._pal
         self.fig.clear()
@@ -1125,7 +1175,17 @@ class PlotCanvas(FigureCanvasQTAgg):
 
         ts_scaled = np.asarray(step_t, dtype=float) * scale
         ys = np.asarray(step_y, dtype=float)
-        ax_s.plot(ts_scaled, ys, color=pal["s21_trace"], lw=1.7)
+        ax_s.plot(ts_scaled, ys, color=pal["s21_trace"], lw=1.7, label="Active Step")
+        cmp_col = "#32D7E8" if pal.get("is_dark", True) else "#008B9B"
+        if compare_overlay is not None and compare_overlay.get("step_t") is not None and compare_overlay.get("step_y") is not None:
+            c_lbl = str(compare_overlay.get("label", "Compare Ref"))
+            c_short = c_lbl if len(c_lbl) <= 24 else (c_lbl[:23] + "…")
+            ax_s.plot(
+                np.asarray(compare_overlay["step_t"], dtype=float) * scale,
+                np.asarray(compare_overlay["step_y"], dtype=float),
+                color=cmp_col, lw=1.4, ls="--", alpha=0.88, label=f"Ref: {c_short}",
+            )
+            self._style_legend(ax_s, loc="lower right")
         ax_s.set_ylabel("Step Response")
         short_title = title if len(title) <= 46 else (title[:45] + "…")
         ax_s.set_title(short_title, fontsize=8.8, fontweight="bold")
@@ -1170,6 +1230,12 @@ class PlotCanvas(FigureCanvasQTAgg):
             ti_scaled = ti_s * scale
             yi = np.asarray(imp_y, dtype=float)
             ax_i.plot(ti_scaled, yi, color=pal["phase_trace"], lw=1.55, label="Impulse h(t)")
+            if compare_overlay is not None and compare_overlay.get("imp_t") is not None and compare_overlay.get("imp_y") is not None:
+                ax_i.plot(
+                    np.asarray(compare_overlay["imp_t"], dtype=float) * scale,
+                    np.asarray(compare_overlay["imp_y"], dtype=float),
+                    color=cmp_col, lw=1.3, ls="--", alpha=0.85, label="Ref Impulse",
+                )
             ax_i.axhline(0.0, color=pal["spine"], lw=0.75, ls=":", alpha=0.65)
             ax_i.set_ylabel("Impulse / Ringing")
             ax_i.set_xlabel(f"Time ({unit})")

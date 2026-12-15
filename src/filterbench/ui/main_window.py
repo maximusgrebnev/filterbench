@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -145,10 +146,12 @@ from .settings_dialog import SettingsDialog
 from .tools_dialogs import (
     DelayEqualizerDialog,
     DiscreteFitDialog,
+    LCTransformsDialog,
     MonteCarloSensitivityDialog,
     SequenceZerosDialog,
     ZmatchDialog,
 )
+from ..active_cascade import ACTIVE_TOPOLOGIES, ACTIVE_TOPOLOGY_LABELS
 from .theme import (
     DARK_PALETTE,
     LIGHT_PALETTE,
@@ -975,6 +978,7 @@ class FilterBenchWindow(QMainWindow):
         self._last_lc_real = None
         self._last_st = None
         self._last_cascade = None
+        self._last_cascade_ideal = None
         self._last_proto = None
         self._last_spec: FilterSpec | None = None
         self._last_resp = None
@@ -984,6 +988,7 @@ class FilterBenchWindow(QMainWindow):
         self._last_approx_label: str = "Butterworth"
         self._last_plot_data: dict[str, Any] = {}
         self._touchstone_overlay: dict[str, Any] | None = None
+        self._compare_overlay: dict[str, Any] | None = None
         self._zero_order: tuple[int, ...] | None = None
 
         self._layout_mode: str = "side_by_side"
@@ -1219,6 +1224,20 @@ class FilterBenchWindow(QMainWindow):
         act_sz.triggered.connect(self._on_open_sequence_zeros)
         self.menu_tools.addAction(act_sz)
 
+        act_xform = QAction("LC Circuit Transforms (Norton / π↔T / Split / Scale)…", self)
+        act_xform.triggered.connect(self._on_open_lc_transforms)
+        self.menu_tools.addAction(act_xform)
+
+        self.menu_tools.addSeparator()
+        act_pin_cmp = QAction("Pin Current Design for Chart Compare", self)
+        act_pin_cmp.triggered.connect(self.pin_compare_overlay)
+        self.menu_tools.addAction(act_pin_cmp)
+
+        self.act_clear_compare = QAction("Clear Compare Overlay", self)
+        self.act_clear_compare.setEnabled(False)
+        self.act_clear_compare.triggered.connect(self.clear_compare_overlay)
+        self.menu_tools.addAction(self.act_clear_compare)
+
         self.menu_tools.addSeparator()
         act_tools_s2p = QAction("Import / Overlay Touchstone (.s2p / .s1p)…", self)
         act_tools_s2p.triggered.connect(lambda: self.import_touchstone_overlay())
@@ -1258,6 +1277,15 @@ class FilterBenchWindow(QMainWindow):
             act_rb.triggered.connect(lambda _c=False, b=bval: self._set_ringing_band(b))
             m_ring.addAction(act_rb)
             self._ring_band_actions[bval] = act_rb
+
+        m_dig = self.menu_settings.addMenu("Display Precision")
+        self._display_digit_actions: dict[int, QAction] = {}
+        for dval, dlbl in ((3, "3 Significant Digits"), (4, "4 Significant Digits (Default)"), (5, "5 Significant Digits")):
+            act_dg = QAction(dlbl, self)
+            act_dg.setCheckable(True)
+            act_dg.triggered.connect(lambda _c=False, d=dval: self._set_display_digits(d))
+            m_dig.addAction(act_dg)
+            self._display_digit_actions[dval] = act_dg
 
         # Help Menu
         m_help = mb.addMenu("&Help")
@@ -1822,11 +1850,14 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.ck_esl, "parasitics")
         self._register_help(self.sp_esl, "parasitics")
 
-        # Quick Phase-3 RF Tuning buttons (Discrete Fit + Sequence Zeros)
+        # Quick RF Tuning & Circuit Transform buttons (Discrete Fit + Seq Zeros + LC Transforms)
         tune_box = QWidget()
         tune_box.setObjectName("RowWrap")
-        tulay = QHBoxLayout(tune_box)
-        tulay.setContentsMargins(0, 2, 0, 0)
+        tvlay = QVBoxLayout(tune_box)
+        tvlay.setContentsMargins(0, 2, 0, 0)
+        tvlay.setSpacing(5)
+        tulay = QHBoxLayout()
+        tulay.setContentsMargins(0, 0, 0, 0)
         tulay.setSpacing(6)
         self.btn_discrete_fit = QPushButton("Discrete Fit…", tune_box)
         self.btn_discrete_fit.setObjectName("ToolButton")
@@ -1841,14 +1872,42 @@ class FilterBenchWindow(QMainWindow):
         self.btn_seq_zeros.clicked.connect(self._on_open_sequence_zeros)
         self._register_help(self.btn_seq_zeros, "seq_zeros")
         tulay.addWidget(self.btn_seq_zeros, 1)
+        tvlay.addLayout(tulay)
+
+        self.btn_lc_transforms = QPushButton("LC Transforms (Norton / π↔T)…", tune_box)
+        self.btn_lc_transforms.setObjectName("ToolButton")
+        self.btn_lc_transforms.setToolTip("Apply exact S-parameter-preserving Norton, star-delta (π↔T), element split, or scaling transforms")
+        self.btn_lc_transforms.clicked.connect(self._on_open_lc_transforms)
+        tvlay.addWidget(self.btn_lc_transforms)
+
         self._tune_row = tune_box
         form_an.addRow("", tune_box)
+
+        self.cb_active_stage_topo = _AutoPopupComboBox()
+        for key in ACTIVE_TOPOLOGIES:
+            self.cb_active_stage_topo.addItem(ACTIVE_TOPOLOGY_LABELS[key], key)
+        self.cb_active_stage_topo.setToolTip(
+            "Select the 2nd-order op-amp biquad architecture (Sallen-Key, MFB, Tow-Thomas, Akerberg-Mossberg, or State-Variable SVF)"
+        )
+        form_an.addRow("Biquad Stage", self.cb_active_stage_topo)
+        self._register_help(self.cb_active_stage_topo, "analog_mode")
 
         self.sp_cap_nf = _UnitSpinBox(
             CAP_NF_UNITS, min_base=1e-3, max_base=1e7, default_base=10.0, decimals=6
         )
         form_an.addRow("Base Cap", self.sp_cap_nf)
         self._register_help(self.sp_cap_nf, "cap_nf")
+
+        self.cb_active_eseries_r = _AutoPopupComboBox()
+        self.cb_active_eseries_c = _AutoPopupComboBox()
+        for cb in (self.cb_active_eseries_r, self.cb_active_eseries_c):
+            cb.addItem("Exact (Ideal)", None)
+            for ser in ("E6", "E12", "E24", "E48", "E96"):
+                cb.addItem(ser, ser)
+        form_an.addRow("Res E-Ser", self.cb_active_eseries_r)
+        form_an.addRow("Cap E-Ser", self.cb_active_eseries_c)
+        self._register_help(self.cb_active_eseries_r, "eseries_l")
+        self._register_help(self.cb_active_eseries_c, "eseries_c")
 
         self.ed_notches = QLineEdit()
         self.ed_notches.setPlaceholderText("e.g., 60 Hz, 180 Hz")
@@ -2192,6 +2251,13 @@ class FilterBenchWindow(QMainWindow):
         chart_head.addWidget(lbl_ch)
         chart_head.addStretch(1)
 
+        self.btn_pin_compare = QPushButton("Pin Compare", self.chart_panel)
+        self.btn_pin_compare.setObjectName("ToolButton")
+        self.btn_pin_compare.setFixedHeight(24)
+        self.btn_pin_compare.setToolTip("Pin current filter response as a dashed reference overlay to compare against other designs")
+        self.btn_pin_compare.clicked.connect(self.pin_compare_overlay)
+        chart_head.addWidget(self.btn_pin_compare)
+
         self.btn_max_charts = QPushButton("⤢", self.chart_panel)
         self.btn_max_charts.setObjectName("ToolButton")
         self.btn_max_charts.setFixedSize(26, 24)
@@ -2296,6 +2362,25 @@ class FilterBenchWindow(QMainWindow):
         s2p_lay.addWidget(self.btn_clear_s2p, 0)
         self.s2p_chip.setVisible(False)
         blay.addWidget(self.s2p_chip)
+
+        # Conditional Filter-vs-Filter Compare overlay banner (hidden until pinned)
+        self.compare_chip = QFrame(self.chart_panel)
+        self.compare_chip.setObjectName("OverlayBar")
+        cmp_lay = QHBoxLayout(self.compare_chip)
+        cmp_lay.setContentsMargins(8, 3, 6, 3)
+        cmp_lay.setSpacing(6)
+        self.lbl_compare_overlay = QLabel("", self.compare_chip)
+        self.lbl_compare_overlay.setObjectName("VerifyBadge")
+        cmp_lay.addWidget(self.lbl_compare_overlay, 1)
+        self.btn_clear_compare = QPushButton("Clear ✕", self.compare_chip)
+        self.btn_clear_compare.setObjectName("ToolButton")
+        self.btn_clear_compare.setFixedHeight(22)
+        self.btn_clear_compare.setStyleSheet("padding: 0px 8px;")
+        self.btn_clear_compare.setToolTip("Clear pinned Filter-vs-Filter comparison overlay")
+        self.btn_clear_compare.clicked.connect(self.clear_compare_overlay)
+        cmp_lay.addWidget(self.btn_clear_compare, 0)
+        self.compare_chip.setVisible(False)
+        blay.addWidget(self.compare_chip)
 
         self.lbl_info = QLabel("Ready.")
         self.lbl_info.setWordWrap(True)
@@ -2499,7 +2584,9 @@ class FilterBenchWindow(QMainWindow):
         # Parameter-change tracking (marks project dirty AND flags Pending Synthesis!)
         for cb in (
             self.cb_domain, self.cb_approx, self.cb_type, self.cb_analog_mode,
-            self.cb_eseries_l, self.cb_eseries_c, self.cb_method, self.cb_window,
+            self.cb_eseries_l, self.cb_eseries_c, self.cb_active_stage_topo,
+            self.cb_active_eseries_r, self.cb_active_eseries_c,
+            self.cb_method, self.cb_window,
         ):
             cb.currentIndexChanged.connect(self._on_param_edited)
         for sp in (
@@ -2655,6 +2742,7 @@ class FilterBenchWindow(QMainWindow):
                     rp_db=spec.rp_db if spec else None,
                     rs_db=spec.rs_db if spec else None,
                     badge=badge,
+                    sig=self._settings.display_digits,
                 )
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
@@ -2668,7 +2756,7 @@ class FilterBenchWindow(QMainWindow):
                     snap["manual_st"], elements=list(snap["manual_st"].elements)
                 )
                 badge = "✎ Manual Tune (ST)"
-                doc = schematic_from_st_ladder(self._last_st, badge=badge)
+                doc = schematic_from_st_ladder(self._last_st, badge=badge, sig=self._settings.display_digits)
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
@@ -3681,6 +3769,7 @@ class FilterBenchWindow(QMainWindow):
                 rp_db=spec.rp_db if spec else None,
                 rs_db=spec.rs_db if spec else None,
                 badge=badge,
+                sig=self._settings.display_digits,
             )
             self._last_doc = doc
             self.schematic_view.set_document(doc)
@@ -3725,7 +3814,7 @@ class FilterBenchWindow(QMainWindow):
 
             self._last_st = _dc_replace(st, elements=new_els, r0=new_r0)
             badge = "✎ Manual Tune (ST)"
-            doc = schematic_from_st_ladder(self._last_st, badge=badge)
+            doc = schematic_from_st_ladder(self._last_st, badge=badge, sig=self._settings.display_digits)
             self._last_doc = doc
             self.schematic_view.set_document(doc)
             self._populate_bom(doc)
@@ -3847,6 +3936,13 @@ class FilterBenchWindow(QMainWindow):
         mode = self.cb_analog_mode.currentData()
         if mode == "active":
             parts += ["--components", "--cap", f"{self.sp_cap_nf.value() * 1e-9:g}"]
+            act_topo = self.cb_active_stage_topo.currentData()
+            if act_topo and act_topo != "auto":
+                parts += ["--active-topo", str(act_topo)]
+            if self.cb_active_eseries_r.currentData():
+                parts += ["--active-eseries-r", str(self.cb_active_eseries_r.currentData())]
+            if self.cb_active_eseries_c.currentData():
+                parts += ["--active-eseries-c", str(self.cb_active_eseries_c.currentData())]
             try:
                 notches = _parse_notch_freqs(self.ed_notches.text())
                 if notches:
@@ -4090,6 +4186,9 @@ class FilterBenchWindow(QMainWindow):
                     else ""
                 ),
                 "cap_nf": float(self.sp_cap_nf.value()),
+                "active_stage_topo": str(self.cb_active_stage_topo.currentData() or "auto"),
+                "active_eseries_r": self.cb_active_eseries_r.currentData(),
+                "active_eseries_c": self.cb_active_eseries_c.currentData(),
                 "notch_hz": self.ed_notches.text().strip(),
                 "notch_q": float(self.sp_notch_q.value()),
                 "fs_hz": float(self.sp_fs.value()),
@@ -4202,6 +4301,15 @@ class FilterBenchWindow(QMainWindow):
             self._zero_order = None
         if "cap_nf" in p:
             self.sp_cap_nf.setValue(float(p["cap_nf"]))
+        if "active_stage_topo" in p:
+            idx = self.cb_active_stage_topo.findData(p["active_stage_topo"])
+            self.cb_active_stage_topo.setCurrentIndex(max(0, idx))
+        if "active_eseries_r" in p:
+            idx = self.cb_active_eseries_r.findData(p["active_eseries_r"])
+            self.cb_active_eseries_r.setCurrentIndex(max(0, idx))
+        if "active_eseries_c" in p:
+            idx = self.cb_active_eseries_c.findData(p["active_eseries_c"])
+            self.cb_active_eseries_c.setCurrentIndex(max(0, idx))
         if "notch_hz" in p:
             self.ed_notches.setText(str(p["notch_hz"] or ""))
         if "notch_q" in p:
@@ -4407,6 +4515,35 @@ class FilterBenchWindow(QMainWindow):
             act.blockSignals(True)
             act.setChecked(abs(self._settings.ringing_settle_band - bval) < 1e-9)
             act.blockSignals(False)
+        for dval, act in self._display_digit_actions.items():
+            act.blockSignals(True)
+            act.setChecked(int(self._settings.display_digits) == dval)
+            act.blockSignals(False)
+
+    def _rebuild_current_schematic(self) -> None:
+        """Rebuild the currently displayed schematic & BOM using active display precision."""
+        sig = self._settings.display_digits
+        spec = self._last_spec
+        badge = self._last_doc.badge if self._last_doc is not None else self.lbl_verify.text()
+        if self._last_lc_real is not None:
+            doc = schematic_from_lc_ladder(
+                self._last_lc_real,
+                approx_label=self._last_approx_label,
+                rp_db=spec.rp_db if spec else None,
+                rs_db=spec.rs_db if spec else None,
+                badge=badge,
+                sig=sig,
+            )
+        elif self._last_st is not None:
+            doc = schematic_from_st_ladder(self._last_st, badge=badge, sig=sig)
+        elif self._last_cascade is not None:
+            title = self._last_doc.title if self._last_doc is not None else "Active Op-Amp Cascade"
+            doc = schematic_from_active_cascade(self._last_cascade, title=title, badge=badge, sig=sig)
+        else:
+            return
+        self._last_doc = doc
+        self.schematic_view.set_document(doc)
+        self._populate_bom(doc)
 
     def apply_settings(self, settings: AppSettings, *, persist: bool = True) -> None:
         """Apply updated :class:`AppSettings` live to the workbench and optionally save to disk."""
@@ -4454,6 +4591,8 @@ class FilterBenchWindow(QMainWindow):
             self._autosave_timer.stop()
         if need_redraw and self._last_state is not None:
             self._redraw_plots()
+        if s.display_digits != prev.display_digits:
+            self._rebuild_current_schematic()
 
     def open_settings(self) -> None:
         """Open the Xcode-style FilterBench Settings dialog."""
@@ -4476,6 +4615,9 @@ class FilterBenchWindow(QMainWindow):
 
     def _set_ringing_band(self, band: float) -> None:
         self.apply_settings(_dc_replace(self._settings, ringing_settle_band=band))
+
+    def _set_display_digits(self, digits: int) -> None:
+        self.apply_settings(_dc_replace(self._settings, display_digits=int(digits)))
 
     def _show_about(self) -> None:
         QMessageBox.about(
@@ -4673,7 +4815,10 @@ class FilterBenchWindow(QMainWindow):
                     self.ck_coupled_auto_l.setChecked(True)
                     self.ck_coupled_auto_l.blockSignals(False)
                 self.sp_coupled_l.setEnabled(end_on and (not self.ck_coupled_auto_l.isChecked()))
+            self._form_an.setRowVisible(self.cb_active_stage_topo, is_active)
             self._form_an.setRowVisible(self.sp_cap_nf, is_active)
+            self._form_an.setRowVisible(self.cb_active_eseries_r, is_active)
+            self._form_an.setRowVisible(self.cb_active_eseries_c, is_active)
             self._form_an.setRowVisible(self.ed_notches, is_active)
             self._form_an.setRowVisible(self.sp_notch_q, is_active)
             self.btn_mc.setEnabled(not is_st)
@@ -4759,6 +4904,13 @@ class FilterBenchWindow(QMainWindow):
                 q_tags.append(f"C:{self.cb_eseries_c.currentData()}")
             if q_tags:
                 info_parts.append("Real-world: " + ", ".join(q_tags))
+        elif self._last_cascade is not None:
+            act_tags = [ACTIVE_TOPOLOGY_LABELS.get(self._last_cascade.stage_topology, "Active")]
+            if self.cb_active_eseries_r.currentData():
+                act_tags.append(f"R:{self.cb_active_eseries_r.currentData()}")
+            if self.cb_active_eseries_c.currentData():
+                act_tags.append(f"C:{self.cb_active_eseries_c.currentData()}")
+            info_parts.append("Active: " + ", ".join(act_tags))
         self.lbl_info.setText("   ·   ".join(info_parts))
 
     def _synthesize_analog_network(self, spec: FilterSpec, proto) -> str:
@@ -4797,24 +4949,49 @@ class FilterBenchWindow(QMainWindow):
         self._last_lc_real = None
         self._last_st = None
         self._last_cascade = None
+        self._last_cascade_ideal = None
         self._last_doc = None
 
         mode = self.cb_analog_mode.currentData()
         r0 = self.sp_r0.value()
+        sig = self._settings.display_digits
 
         if mode == "active":
+            from ..eseries import round_active_cascade
             try:
                 cap = self.sp_cap_nf.value() * 1e-9
-                casc = active_cascade(proto.poles, proto.zeros, proto.gain, cap=cap)
-                m = casc.verify()
+                stage_topo = str(self.cb_active_stage_topo.currentData() or "auto")
+                casc_ideal = active_cascade(
+                    proto.poles, proto.zeros, proto.gain,
+                    cap=cap, stage_topology=stage_topo,
+                )
+                m = casc_ideal.verify()
+                self._last_cascade_ideal = casc_ideal
+                ser_r = self.cb_active_eseries_r.currentData()
+                ser_c = self.cb_active_eseries_c.currentData()
+                extra_rep = ""
+                if ser_r is not None or ser_c is not None:
+                    casc, r_rep = round_active_cascade(
+                        casc_ideal, series_r=ser_r, series_c=ser_c
+                    )
+                    badge = f"✓ {ser_r or 'Exact'}/{ser_c or 'Exact'} (Δ={r_rep.max_mag_delta_db:.2f} dB)"
+                    extra_rep = "\n" + r_rep.describe()
+                else:
+                    casc = casc_ideal
+                    badge = f"✓ Verified ({m['identity']:.1e})"
                 self._last_cascade = casc
-                badge = f"✓ Verified ({m['identity']:.1e})"
-                doc = schematic_from_active_cascade(casc, title=f"Active Cascade — {spec.describe()}", badge=badge)
+                topo_lbl = ACTIVE_TOPOLOGY_LABELS.get(stage_topo, stage_topo)
+                doc = schematic_from_active_cascade(
+                    casc,
+                    title=f"Active {topo_lbl} — {spec.describe()}",
+                    badge=badge,
+                    sig=sig,
+                )
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
                 self.lbl_verify.setText(badge)
-                return f"Verification: {badge}\n{casc.describe()}"
+                return f"Verification: {badge}{extra_rep}\n{casc.describe()}"
             except (ActiveSynthesisError, ValueError, NotImplementedError) as exc:
                 self.schematic_view.set_document(None, empty_message=f"Active cascade unavailable: {exc}")
                 self._populate_bom(None)
@@ -4843,7 +5020,7 @@ class FilterBenchWindow(QMainWindow):
                     st = st_bandstop(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz, side, approx=approx, rp_db=rp)
                 self._last_st = st
                 badge = f"✓ ST-{side.title()} Verified"
-                doc = schematic_from_st_ladder(st, badge=badge)
+                doc = schematic_from_st_ladder(st, badge=badge, sig=sig)
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
@@ -5064,6 +5241,7 @@ class FilterBenchWindow(QMainWindow):
             doc = schematic_from_lc_ladder(
                 real_lad, approx_label=approx_label,
                 rp_db=spec.rp_db, rs_db=spec.rs_db, badge=ver_str,
+                sig=sig,
             )
             self._last_doc = doc
             self.schematic_view.set_document(doc)
@@ -5417,6 +5595,24 @@ class FilterBenchWindow(QMainWindow):
                 s11_c = s11_rl
                 base_s11_c = s11_id
                 plot_title = f"LC S-Params · {short_desc}"
+            elif (
+                self._last_cascade is not None
+                and self._last_cascade_ideal is not None
+                and self._last_cascade is not self._last_cascade_ideal
+            ):
+                base_s21_db = resp.mag_db
+                base_phase_deg = resp.phase_deg
+                base_gd_s = resp.group_delay
+                w = 2.0 * np.pi * f_hz
+                h_real = self._last_cascade.transfer(1j * w)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    s21_db = 20.0 * np.log10(np.maximum(np.abs(h_real), 1e-12))
+                phase_rad = np.unwrap(np.angle(h_real))
+                phase_deg = np.degrees(phase_rad)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    gd_s = -np.gradient(phase_rad, w)
+                gd_s = np.where(np.isfinite(gd_s), gd_s, 0.0)
+                plot_title = f"Active (E-Series) · {short_desc}"
 
             if len(f_hz) >= 2:
                 self._sync_span_spinboxes(float(f_hz[0]), float(f_hz[-1]))
@@ -5456,6 +5652,7 @@ class FilterBenchWindow(QMainWindow):
                 overlay_s21_db=ov_s21,
                 overlay_s11_db=ov_s11,
                 overlay_label=ov_lbl,
+                compare_overlay=self._compare_overlay,
             )
             self.canvases["smith"].plot_smith(
                 s11_c, base_s11=base_s11_c, f_hz=f_hz,
@@ -5464,11 +5661,13 @@ class FilterBenchWindow(QMainWindow):
                 title=f"Smith Chart (R0 = {format_si(self.sp_r0.value(), 'Ω', 3)})",
                 overlay_s11=ov_s11_c,
                 overlay_label=ov_lbl,
+                compare_overlay=self._compare_overlay,
             )
             self.canvases["polar"].plot_polar(
-                resp.f_hz, resp.mag_db, resp.phase_deg,
+                f_hz, s21_db, phase_deg,
                 cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
                 title=f"Polar · {short_desc}",
+                compare_overlay=self._compare_overlay,
             )
             self.canvases["pz"].plot_pz(
                 proto.poles, proto.zeros, domain="s",
@@ -5486,6 +5685,7 @@ class FilterBenchWindow(QMainWindow):
                     show_markers=show_markers,
                     ringing_settle_band=self._settings.ringing_settle_band,
                     title=f"Time & Filter Ringing · {short_desc}",
+                    compare_overlay=self._compare_overlay,
                 )
                 self._last_ringing = self.canvases["time"].last_ringing
             except Exception:
@@ -5566,16 +5766,19 @@ class FilterBenchWindow(QMainWindow):
                 overlay_s21_db=ov_s21,
                 overlay_s11_db=ov_s11,
                 overlay_label=ov_lbl,
+                compare_overlay=self._compare_overlay,
             )
             self.canvases["smith"].plot_smith(
                 None, title="Smith Chart (Passive LC Only)",
                 overlay_s11=ov_s11_c, overlay_label=ov_lbl,
+                compare_overlay=self._compare_overlay,
             )
             self.canvases["polar"].plot_polar(
                 resp.f_hz, resp.mag_db, resp.phase_deg,
                 cutoff_hz=dig.info.get("cutoff_hz"),
                 show_markers=show_markers,
                 title=f"Polar · {dig.describe()}",
+                compare_overlay=self._compare_overlay,
             )
             if dig.kind == "fir":
                 self.canvases["pz"].plot_fir_taps(dig.taps, dig.window, show_markers=show_markers)
@@ -5592,6 +5795,7 @@ class FilterBenchWindow(QMainWindow):
                 show_markers=show_markers,
                 ringing_settle_band=self._settings.ringing_settle_band,
                 title=f"Digital Time & Filter Ringing — {dig.describe()}",
+                compare_overlay=self._compare_overlay,
             )
             self._last_ringing = self.canvases["time"].last_ringing
             self._last_plot_data = {
@@ -5747,6 +5951,7 @@ class FilterBenchWindow(QMainWindow):
                 rp_db=spec.rp_db if spec else None,
                 rs_db=spec.rs_db if spec else None,
                 badge=badge,
+                sig=self._settings.display_digits,
             )
             self._last_doc = doc
             self.schematic_view.set_document(doc)
@@ -5800,6 +6005,87 @@ class FilterBenchWindow(QMainWindow):
             self._mark_dirty()
             self._record_undo_step(f"Zero Seq {self._zero_order}")
             self.show_toast(f"Applied zero sequence {self._zero_order}")
+
+    def _on_open_lc_transforms(self) -> None:
+        if self._last_lc_real is None:
+            QMessageBox.information(
+                self,
+                "LC Circuit Transforms",
+                "Synthesize a doubly-terminated Passive LC filter first to run Norton, π↔T, split, or scaling transforms.",
+            )
+            return
+        dlg = LCTransformsDialog(
+            self._last_lc_real,
+            sig=self._settings.display_digits,
+            palette=self._pal,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.Accepted and dlg.applied_ladder is not None:
+            self._last_lc_real = dlg.applied_ladder
+            spec = self._last_spec
+            badge = "✓ LC Transformed"
+            doc = schematic_from_lc_ladder(
+                self._last_lc_real,
+                approx_label=self._last_approx_label,
+                rp_db=spec.rp_db if spec else None,
+                rs_db=spec.rs_db if spec else None,
+                badge=badge,
+                sig=self._settings.display_digits,
+            )
+            self._last_doc = doc
+            self.schematic_view.set_document(doc)
+            self._populate_bom(doc)
+            self.lbl_verify.setText(badge)
+            self.lbl_verify.setToolTip("Exact S-parameter circuit transform applied")
+            self._set_pending_synthesis(False)
+            self._update_info_label_analog()
+            self._redraw_plots()
+            self._mark_dirty()
+            self._record_undo_step("LC Transform")
+            self._append_log("TRANSFORM", badge, details=self._last_lc_real.describe())
+            self.show_toast("Applied LC circuit transform")
+
+    def pin_compare_overlay(self) -> bool:
+        """Pin the currently synthesized filter's response as a live comparison overlay."""
+        pd = self._last_plot_data
+        if not pd or pd.get("f_hz") is None or pd.get("s21_db") is None:
+            return False
+
+        def _cp(arr):
+            return np.array(arr, copy=True) if arr is not None else None
+
+        lbl = str(pd.get("title") or "Pinned Filter")
+        self._compare_overlay = {
+            "label": lbl,
+            "f_hz": _cp(pd.get("f_hz")),
+            "s21_db": _cp(pd.get("s21_db")),
+            "s11_db": _cp(pd.get("s11_db")),
+            "s11_complex": _cp(pd.get("s11_complex")),
+            "phase_deg": _cp(pd.get("phase_deg")),
+            "group_delay_s": _cp(pd.get("group_delay_s")),
+            "step_t": _cp(pd.get("step_t")),
+            "step_y": _cp(pd.get("step_y")),
+            "imp_t": _cp(pd.get("imp_t")),
+            "imp_y": _cp(pd.get("imp_y")),
+        }
+        self.lbl_compare_overlay.setText(f"Compare Ref: {lbl}")
+        self.lbl_compare_overlay.setToolTip(
+            f"Pinned comparison snapshot ({lbl}) — overlaid as dashed cyan trace on Bode, Smith, Polar & Time charts"
+        )
+        self.compare_chip.setVisible(True)
+        self.act_clear_compare.setEnabled(True)
+        self._redraw_plots()
+        self._append_log("COMPARE", f"Pinned reference overlay: {lbl}")
+        self.show_toast(f"Pinned compare ref · {lbl}")
+        return True
+
+    def clear_compare_overlay(self) -> None:
+        """Remove any pinned Filter-vs-Filter comparison overlay."""
+        self._compare_overlay = None
+        self.compare_chip.setVisible(False)
+        self.act_clear_compare.setEnabled(False)
+        self._redraw_plots()
+        self.statusBar().showMessage("Cleared compare overlay.")
 
     def import_touchstone_overlay(self, path: str | Path | None = None) -> bool:
         """Import a Touchstone v1 .s2p/.s1p file and overlay measured S21/S11 onto Bode & Smith."""
@@ -5883,6 +6169,7 @@ class FilterBenchWindow(QMainWindow):
     def _export_spice(self, path: str | Path, *, n_grid: int | None = None) -> dict:
         """Build & simulation-verify the active op-amp SPICE netlist for the current form."""
         from ..active_cascade import active_cascade, user_notch_pz
+        from ..eseries import round_active_cascade
         from ..exports import write_active_spice
 
         if self.cb_domain.currentData() != "analog":
@@ -5891,7 +6178,12 @@ class FilterBenchWindow(QMainWindow):
         if spec.order is None:
             spec.order = auto_order(spec)
         proto = design_prototype(spec)
+        stage_topo = "auto"
+        ser_r = ser_c = None
         if self.cb_analog_mode.currentData() == "active":
+            stage_topo = str(self.cb_active_stage_topo.currentData() or "auto")
+            ser_r = self.cb_active_eseries_r.currentData()
+            ser_c = self.cb_active_eseries_c.currentData()
             notch_list = _parse_notch_freqs(self.ed_notches.text())
             if notch_list:
                 poles = np.asarray(proto.poles, dtype=complex)
@@ -5902,8 +6194,13 @@ class FilterBenchWindow(QMainWindow):
                     poles = np.concatenate([poles, pz])
                     zeros = np.concatenate([zeros, zz])
                 proto = _dc_replace(proto, poles=poles, zeros=zeros)
-        casc = active_cascade(proto.poles, proto.zeros, proto.gain,
-                              cap=self.sp_cap_nf.value() * 1e-9)
+        casc = active_cascade(
+            proto.poles, proto.zeros, proto.gain,
+            cap=self.sp_cap_nf.value() * 1e-9,
+            stage_topology=stage_topo,
+        )
+        if ser_r is not None or ser_c is not None:
+            casc, _rep = round_active_cascade(casc, series_r=ser_r, series_c=ser_c)
         grid = self._settings.spice_verify_points if n_grid is None else int(n_grid)
         return write_active_spice(casc, path, n_grid=grid)
 

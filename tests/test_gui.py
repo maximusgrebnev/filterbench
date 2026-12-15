@@ -1999,6 +1999,101 @@ def test_wheel_scroll_blocked_on_input_fields_and_bubbles_to_panel(win, qapp):
         qapp.processEvents()
 
 
+def test_track1_active_biquads_precision_lc_transforms_and_compare_overlay(win, tmp_path):
+    """End-to-end GUI coverage for Track 1 Quick Wins:
+    1. Active Biquad Selector (Tow-Thomas / SVF / MFB / Akerberg-Mossberg) + Active E-Series + Verified SPICE
+    2. Display Precision (3 / 4 / 5 digits) live update on Schematic & BOM
+    3. Interactive LC Transforms dialog (Split + Norton + Undo + Apply)
+    4. Filter-vs-Filter Snapshot Compare Overlay (Pin + multi-filter overlay + Clear)
+    """
+    from dataclasses import replace as _dc_replace
+    from filterbench.project import load_project, save_project
+    from filterbench.ui.tools_dialogs import LCTransformsDialog
+
+    # 1. Active Biquad Selector + Active E-Series Snapping + MNA-verified SPICE
+    win._load_example("ellip7_58m")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.CHEBYSHEV1))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.sp_order.setValue(4)
+    win.sp_cutoff.setValue(1000.0)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("active"))
+    win.cb_active_stage_topo.setCurrentIndex(win.cb_active_stage_topo.findData("tow_thomas"))
+    win.cb_active_eseries_r.setCurrentIndex(win.cb_active_eseries_r.findData("E96"))
+    win.cb_active_eseries_c.setCurrentIndex(win.cb_active_eseries_c.findData("E24"))
+    win.on_design()
+    assert win._last_cascade is not None
+    assert win._last_cascade.stage_topology == "tow_thomas"
+    assert win._last_cascade is not win._last_cascade_ideal
+    assert "Tow-Thomas" in win.lbl_info.text()
+    assert "--active-topo tow_thomas" in win.build_cli_command()
+    assert "--active-eseries-r E96" in win.build_cli_command()
+
+    sp_path = tmp_path / "gui_tt_e96.cir"
+    m = win._export_spice(sp_path, n_grid=401)
+    assert sp_path.exists() and m["deviation"] < 1e-10
+
+    proj_p = tmp_path / "act_tt.fbench.json"
+    save_project(win.export_project(), proj_p)
+    loaded = load_project(proj_p)
+    assert loaded.params["active_stage_topo"] == "tow_thomas"
+    assert loaded.params["active_eseries_r"] == "E96"
+    assert loaded.params["active_eseries_c"] == "E24"
+
+    # 2. Display Precision (3 vs 5 digits updates Schematic & BOM live)
+    win._load_example("ellip7_58m")
+    win.apply_settings(_dc_replace(win._settings, display_digits=3), persist=False)
+    v3 = win.bom_table.item(1, 2).text()
+    win.apply_settings(_dc_replace(win._settings, display_digits=5), persist=False)
+    v5 = win.bom_table.item(1, 2).text()
+    assert len(v5) > len(v3)
+    win.apply_settings(_dc_replace(win._settings, display_digits=4), persist=False)
+
+    # 3. Interactive LC Circuit Transforms Dialog (Split + Undo + Scale Z + Apply)
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.sp_order.setValue(3)
+    win.sp_cutoff.setValue(10e6)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.on_design()
+    n_orig = len(win._last_lc_real.elements)
+    dlg = LCTransformsDialog(win._last_lc_real, sig=4, palette=win._pal, parent=win)
+    try:
+        dlg.cb_op.setCurrentIndex(dlg.cb_op.findData("split"))
+        dlg.sp_count.setValue(2)
+        assert dlg.apply_step()
+        assert len(dlg.current_ladder().elements) == n_orig + 1
+        assert "Exact Identity Verified" in dlg.lbl_status.text()
+        dlg._on_undo()
+        assert len(dlg.current_ladder().elements) == n_orig
+        assert dlg.apply_step()
+        dlg._on_accept()
+        assert dlg.applied_ladder is not None
+        assert len(dlg.applied_ladder.elements) == n_orig + 1
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+    # 4. Filter-vs-Filter Snapshot Compare Overlay
+    win._load_example("ellip7_58m")
+    assert win.pin_compare_overlay()
+    assert win._compare_overlay is not None
+    assert not win.compare_chip.isHidden()
+    assert win.act_clear_compare.isEnabled()
+
+    # Switch to Butterworth N=7 at 58 MHz and verify dashed compare trace appears on Bode
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.on_design()
+    mag_ax = win.canvases["bode"].axes["mag"]
+    labels = [ln.get_label() for ln in mag_ax.get_lines()]
+    assert any(lb.startswith("Ref:") for lb in labels)
+
+    win.clear_compare_overlay()
+    assert win._compare_overlay is None
+    assert win.compare_chip.isHidden()
+    assert not win.act_clear_compare.isEnabled()
+
+
+
 
 
 

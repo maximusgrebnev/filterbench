@@ -162,6 +162,21 @@ def _build_parser() -> argparse.ArgumentParser:
                          "and optimize capacitors to recover passband/return-loss/notches")
     d.add_argument("--lc-fit-c", default=None, choices=["E6", "E12", "E24", "E48", "E96"],
                     help="optional discrete E-series for optimized capacitors under --lc-fit")
+    d.add_argument("--lc-split", default=None, metavar="IDX:COUNT",
+                    help="split pure LC element at 0-based IDX into COUNT equal arms (exact S-identity)")
+    d.add_argument("--lc-norton", default=None, metavar="IDX:N[:SIDE]",
+                    help="apply Norton transformer equivalence at series arm IDX with turns ratio N (side=load|source)")
+    d.add_argument("--lc-pi-to-t", type=int, default=None, metavar="IDX",
+                    help="convert a 3-element same-family pi window starting at IDX into its exact T equivalent")
+    d.add_argument("--lc-t-to-pi", type=int, default=None, metavar="IDX",
+                    help="convert a 3-element same-family T window starting at IDX into its exact pi equivalent")
+    d.add_argument("--active-topo", default="auto",
+                    choices=["auto", "mfb", "tow_thomas", "akerberg_mossberg", "state_variable"],
+                    help="2nd-order active biquad topology for --components / --spice (default auto)")
+    d.add_argument("--active-eseries-r", default=None, choices=["E6", "E12", "E24", "E48", "E96"],
+                    help="snap active-cascade resistors to IEC E-series and report degradation")
+    d.add_argument("--active-eseries-c", default=None, choices=["E6", "E12", "E24", "E48", "E96"],
+                    help="snap active-cascade capacitors to IEC E-series and report degradation")
 
     fi = sub.add_parser("fir", help="design a windowed-sinc FIR filter")
     fi.add_argument("--taps", type=int, required=True, help="number of taps (odd for HP/BS)")
@@ -255,30 +270,40 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _print_components(proto, cap: float) -> None:
-    """Print the verified active cascade (stages + component values).
+def _print_components(
+    proto,
+    cap: float,
+    *,
+    stage_topology: str = "auto",
+    eseries_r: str | None = None,
+    eseries_c: str | None = None,
+) -> None:
+    """Print the verified active cascade (stages + component values)."""
+    from .eseries import round_active_cascade
 
-    Every family routes through :func:`filterbench.active_cascade.active_cascade`:
-    notch / Sallen-Key / MFB / RC stages assigned from the prototype's exact
-    pole-zero structure, closed by the gain stage, and verified (coefficient
-    identity + root sets + response grid) before a single value is printed.
-    A structural refusal (complex zeros, zero/pole budget mismatch, insane
-    resistor range) prints the reason instead of a wrong cascade.
-    """
     try:
-        casc = active_cascade(proto.poles, proto.zeros, proto.gain, cap=cap)
+        casc = active_cascade(
+            proto.poles, proto.zeros, proto.gain, cap=cap,
+            stage_topology=stage_topology,
+        )
     except ActiveSynthesisError as e:
         print(f"  component synthesis: {e}")
         return
     except (ValueError, NotImplementedError) as e:
         print(f"  component synthesis: {e}")
         return
-    print(f"  stages (active cascade, C = {cap * 1e9:g} nF):")
+    print(f"  stages (active cascade [{stage_topology}], C = {cap * 1e9:g} nF):")
     print(casc.describe())
     m = casc.verify()
     print(f"  verified: coefficient identity {m['identity']:.1e}, "
           f"pole match {m['poles']:.1e}, zero match {m['zeros']:.1e}, "
           f"response grid {m['grid']:.1e} over {m['n_grid']} points")
+    if eseries_r is not None or eseries_c is not None:
+        rnd, rep = round_active_cascade(casc, series_r=eseries_r, series_c=eseries_c)
+        print()
+        print("  " + rep.describe().replace("\n", "\n  "))
+        print("  snapped stages:")
+        print(rnd.describe())
 
 
 def _export_active_spice(proto, args) -> int:
@@ -288,12 +313,19 @@ def _export_active_spice(proto, args) -> int:
     before the export counts as shipped).  Returns the process exit code.
     """
     from .active_cascade import ActiveSynthesisError, active_cascade
+    from .eseries import round_active_cascade
     from .exports import write_active_spice
     from .spice_sim import (SpiceParseError, SpiceSingularError,
                             SpiceVerificationError)
     try:
-        casc = active_cascade(proto.poles, proto.zeros, proto.gain,
-                              cap=args.cap)
+        casc = active_cascade(
+            proto.poles, proto.zeros, proto.gain,
+            cap=args.cap, stage_topology=getattr(args, "active_topo", "auto"),
+        )
+        ser_r = getattr(args, "active_eseries_r", None)
+        ser_c = getattr(args, "active_eseries_c", None)
+        if ser_r is not None or ser_c is not None:
+            casc, _rep = round_active_cascade(casc, series_r=ser_r, series_c=ser_c)
     except (ActiveSynthesisError, ValueError, NotImplementedError) as e:
         print(f"error: spice export: {e}", file=sys.stderr)
         return 2
@@ -634,7 +666,11 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               srf_hz: float | None = None, esl_h: float = 0.0,
               zero_order_raw: str | None = None,
               sequence_zeros: bool = False, fit: bool = False,
-              fit_c: str | None = None) -> None:
+              fit_c: str | None = None,
+              lc_split: str | None = None,
+              lc_norton: str | None = None,
+              lc_pi_to_t: int | None = None,
+              lc_t_to_pi: int | None = None) -> None:
     """Print a passive LC ladder (Butterworth / Chebyshev I / Bessel / Gaussian /
     Legendre / Elliptic / Chebyshev II, LP/HP/BP/BS, classical / coupled-resonator /
     equal-inductor / balanced differential), self-verified by ABCD re-analysis."""
@@ -815,6 +851,35 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         )
         print()
         print(sz_rep.describe())
+
+    if lc_norton is not None or lc_pi_to_t is not None or lc_t_to_pi is not None or lc_split is not None:
+        from .lc_transforms import norton_transform, pi_to_t, split_element, t_to_pi
+        if lc_norton is not None:
+            parts = [tok.strip() for tok in lc_norton.split(":")]
+            if len(parts) not in (2, 3):
+                raise ValueError("--lc-norton expects IDX:N or IDX:N:SIDE (load|source)")
+            nt = norton_transform(
+                lad, int(parts[0]), float(parts[1]),
+                side=parts[2] if len(parts) == 3 else "load",
+            )
+            lad = nt.ladder
+            print(f"\n  Norton transform applied (index={parts[0]}, n={parts[1]}, side={nt.side}):")
+            print(lad.describe())
+        if lc_pi_to_t is not None:
+            lad = pi_to_t(lad, int(lc_pi_to_t))
+            print(f"\n  Star-delta pi->T transform applied at index={lc_pi_to_t}:")
+            print(lad.describe())
+        if lc_t_to_pi is not None:
+            lad = t_to_pi(lad, int(lc_t_to_pi))
+            print(f"\n  Star-delta T->pi transform applied at index={lc_t_to_pi}:")
+            print(lad.describe())
+        if lc_split is not None:
+            parts = [tok.strip() for tok in lc_split.split(":")]
+            if len(parts) != 2:
+                raise ValueError("--lc-split expects IDX:COUNT (e.g. 0:2)")
+            lad = split_element(lad, int(parts[0]), int(parts[1]))
+            print(f"\n  Element split applied (index={parts[0]}, count={parts[1]}):")
+            print(lad.describe())
 
     export_lad = lad
     if fit:
@@ -1071,7 +1136,12 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"  magnitude at cutoff: {m:.3f} dB")
 
     if args.components:
-        _print_components(proto, args.cap)
+        _print_components(
+            proto, args.cap,
+            stage_topology=args.active_topo,
+            eseries_r=args.active_eseries_r,
+            eseries_c=args.active_eseries_c,
+        )
 
     if args.spice is not None:
         rc = _export_active_spice(proto, args)
@@ -1090,7 +1160,9 @@ def cmd_design(args: argparse.Namespace) -> int:
                       dcr_ohm=args.lc_dcr, srf_hz=args.lc_srf, esl_h=args.lc_esl,
                       zero_order_raw=args.lc_zero_order,
                       sequence_zeros=args.lc_sequence_zeros,
-                      fit=args.lc_fit, fit_c=args.lc_fit_c)
+                      fit=args.lc_fit, fit_c=args.lc_fit_c,
+                      lc_split=args.lc_split, lc_norton=args.lc_norton,
+                      lc_pi_to_t=args.lc_pi_to_t, lc_t_to_pi=args.lc_t_to_pi)
         except (ValueError, RuntimeError, OSError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 2

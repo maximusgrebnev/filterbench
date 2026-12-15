@@ -135,15 +135,37 @@ def _check_index(ladder: LCLadder, index: int, what: str) -> int:
 def _scaled_element(el: LCElement, k: float) -> LCElement:
     """One element with every impedance multiplied by *k* (k > 0).
 
-    Inductors and composite L-parts scale up, capacitors down, coil
-    resistance up; the L/C ratio (resonant frequency) of a composite is
-    preserved.
+    Inductors and composite L-parts scale up, capacitors down, coil/cap
+    resistances and ESL scale up; Q factors and SRF are invariant; the
+    L/C ratio (resonant frequency) of a composite is preserved.
     """
     if el.kind.startswith("L"):
-        return LCElement(el.kind, el.value * k, el.r_series * k,
-                         el.value2 / k if el.value2 else 0.0)
-    return LCElement(el.kind, el.value / k, el.r_series,
-                     el.value2 / k if el.value2 else 0.0)
+        return LCElement(
+            el.kind,
+            el.value * k,
+            el.r_series * k,
+            el.value2 / k if el.value2 else 0.0,
+            r_esr=el.r_esr * k,
+            q_coil=el.q_coil,
+            q_cap=el.q_cap,
+            q_freq_dependent=el.q_freq_dependent,
+            dcr_ohm=el.dcr_ohm * k,
+            srf_hz=el.srf_hz,
+            esl_h=el.esl_h * k,
+        )
+    return LCElement(
+        el.kind,
+        el.value / k,
+        el.r_series * k,
+        el.value2 / k if el.value2 else 0.0,
+        r_esr=el.r_esr * k,
+        q_coil=el.q_coil,
+        q_cap=el.q_cap,
+        q_freq_dependent=el.q_freq_dependent,
+        dcr_ohm=el.dcr_ohm * k,
+        srf_hz=el.srf_hz,
+        esl_h=el.esl_h * k,
+    )
 
 
 def _family(el: LCElement) -> str:
@@ -479,15 +501,41 @@ def split_element(ladder: LCLadder, index: int, count: int) -> LCLadder:
             "splitting assumes a positive reactance.")
     m = float(count)
     if el.kind == "L_series":
-        copies = [LCElement("L_series", el.value / m, el.r_series / m)
-                  for _ in range(count)]
+        copies = [
+            LCElement(
+                "L_series", el.value / m, el.r_series / m,
+                q_coil=el.q_coil, q_freq_dependent=el.q_freq_dependent,
+                dcr_ohm=el.dcr_ohm / m, srf_hz=el.srf_hz,
+            )
+            for _ in range(count)
+        ]
     elif el.kind == "C_series":
-        copies = [LCElement("C_series", el.value * m) for _ in range(count)]
+        copies = [
+            LCElement(
+                "C_series", el.value * m,
+                r_esr=el.r_esr / m, q_cap=el.q_cap,
+                q_freq_dependent=el.q_freq_dependent, esl_h=el.esl_h / m,
+            )
+            for _ in range(count)
+        ]
     elif el.kind == "C_shunt":
-        copies = [LCElement("C_shunt", el.value / m) for _ in range(count)]
+        copies = [
+            LCElement(
+                "C_shunt", el.value / m,
+                r_esr=el.r_esr * m, q_cap=el.q_cap,
+                q_freq_dependent=el.q_freq_dependent, esl_h=el.esl_h * m,
+            )
+            for _ in range(count)
+        ]
     elif el.kind == "L_shunt":
-        copies = [LCElement("L_shunt", el.value * m, el.r_series * m)
-                  for _ in range(count)]
+        copies = [
+            LCElement(
+                "L_shunt", el.value * m, el.r_series * m,
+                q_coil=el.q_coil, q_freq_dependent=el.q_freq_dependent,
+                dcr_ohm=el.dcr_ohm * m, srf_hz=el.srf_hz,
+            )
+            for _ in range(count)
+        ]
     else:
         raise ValueError(
             f"split_element: cannot split {el.kind!r} — a resonant composite "
@@ -497,7 +545,7 @@ def split_element(ladder: LCLadder, index: int, count: int) -> LCLadder:
     new_els = ladder.elements[:index] + copies + ladder.elements[index + 1:]
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band)
+                    ladder.band, balanced=ladder.balanced)
 
 
 def scale_impedance(ladder: LCLadder, k: float) -> LCLadder:
@@ -516,7 +564,7 @@ def scale_impedance(ladder: LCLadder, k: float) -> LCLadder:
     new_els = [_scaled_element(e, kf) for e in ladder.elements]
     return LCLadder(new_els, ladder.r_source * kf, ladder.r_load * kf,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band)
+                    ladder.band, balanced=ladder.balanced)
 
 
 def scale_frequency(ladder: LCLadder, k: float) -> LCLadder:
@@ -530,11 +578,24 @@ def scale_frequency(ladder: LCLadder, k: float) -> LCLadder:
     if not np.isfinite(kf) or kf <= 0.0:
         raise ValueError(f"scale_frequency: k must be positive and finite, "
                          f"got {k!r}")
-    new_els = [LCElement(e.kind, e.value / kf, e.r_series,
-                         e.value2 / kf if e.value2 else 0.0)
-               for e in ladder.elements]
+    new_els = [
+        LCElement(
+            e.kind,
+            e.value / kf,
+            e.r_series,
+            e.value2 / kf if e.value2 else 0.0,
+            r_esr=e.r_esr,
+            q_coil=e.q_coil,
+            q_cap=e.q_cap,
+            q_freq_dependent=e.q_freq_dependent,
+            dcr_ohm=e.dcr_ohm,
+            srf_hz=(e.srf_hz * kf if e.srf_hz is not None else None),
+            esl_h=e.esl_h / kf,
+        )
+        for e in ladder.elements
+    ]
     band = ((ladder.band[0] * kf, ladder.band[1] * kf)
             if ladder.band is not None else None)
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz * kf, ladder.order, ladder.response,
-                    band)
+                    band, balanced=ladder.balanced)

@@ -114,19 +114,46 @@ from dataclasses import dataclass
 import numpy as np
 
 from .topology import (
+    AkerbergMossberg,
     FirstOrderRC,
     MFBBP,
+    MFBLP,
     SallenKeyHP,
     SallenKeyLP,
+    StateVariable,
+    TowThomas,
+    akerberg_mossberg,
     first_order_rc,
     mfb_bp,
+    mfb_lp,
     pole_pair_to_omega0_q,
     sallen_key_hp,
     sallen_key_lp,
+    svf,
+    tow_thomas,
 )
 
+ACTIVE_TOPOLOGIES: tuple[str, ...] = (
+    "auto",
+    "mfb",
+    "tow_thomas",
+    "akerberg_mossberg",
+    "state_variable",
+)
+
+ACTIVE_TOPOLOGY_LABELS: dict[str, str] = {
+    "auto": "Sallen-Key / Auto",
+    "mfb": "MFB (Inverting)",
+    "tow_thomas": "Tow-Thomas Biquad (3 OA)",
+    "akerberg_mossberg": "Akerberg-Mossberg (3 OA)",
+    "state_variable": "State-Variable SVF (3 OA)",
+}
+
 __all__ = [
+    "ACTIVE_TOPOLOGIES",
+    "ACTIVE_TOPOLOGY_LABELS",
     "ActiveSynthesisError",
+    "BiquadStage",
     "NotchSection",
     "notch_section",
     "FirstOrderHP",
@@ -156,6 +183,41 @@ class ActiveSynthesisError(ValueError):
     fails its identity/root/grid checks (which also means a bug: the
     construction is exact by algebra, so this should never fire).
     """
+
+
+@dataclass(frozen=True)
+class BiquadStage:
+    """Cascade adapter binding a multi-output biquad to a single output tap.
+
+    Wraps :class:`TowThomas`, :class:`AkerbergMossberg`, or
+    :class:`StateVariable` with ``output`` in ``("lp", "bp", "hp")`` so the
+    cascade engine, SPICE exporter, Monte-Carlo walker, E-series snapper, and
+    schematic generator handle all multi-output biquads uniformly.
+    """
+
+    biquad: TowThomas | AkerbergMossberg | StateVariable
+    output: str  # "lp" | "bp" | "hp"
+
+    @property
+    def omega0(self) -> float:
+        return float(self.biquad.omega0)
+
+    @property
+    def q(self) -> float:
+        return float(self.biquad.q)
+
+    @property
+    def kind_label(self) -> str:
+        out_u = self.output.upper()
+        if isinstance(self.biquad, TowThomas):
+            return f"Tow-Thomas {out_u}"
+        if isinstance(self.biquad, AkerbergMossberg):
+            return f"Akerberg-Mossberg {out_u}"
+        return f"State-Variable {out_u}"
+
+    def h(self, s):
+        n, d = _stage_poly(self)
+        return np.polyval(n, s) / np.polyval(d, s)
 
 
 # ---------------------------------------------------------------------------
@@ -405,10 +467,53 @@ def _stage_poly(st) -> tuple[np.ndarray, np.ndarray]:
         a1 = (st.R1 * st.C1 + st.R1 * st.C2
               + st.R2 * st.C2 * (1 - st.K))
         return np.array([st.K * a0, 0.0, 0.0]), np.array([a0, a1, 1.0])
+    if isinstance(st, MFBLP):
+        a2 = st.R2 * st.R3 * st.C1 * st.C2
+        a1 = st.R3 * st.C1 + st.R2 * st.C1 + st.R2 * st.R3 * st.C1 / st.R1
+        return np.array([-st.R2 / st.R1]), np.array([a2, a1, 1.0])
     if isinstance(st, MFBBP):
         w0sq = (1 / st.R1 + 1 / st.R2) / (st.R3 * st.C**2)
         return (np.array([-1.0 / (st.R1 * st.C), 0.0]),
                 np.array([1.0, 2.0 / (st.R3 * st.C), w0sq]))
+    if isinstance(st, BiquadStage):
+        b = st.biquad
+        out = st.output
+        if isinstance(b, TowThomas):
+            w0sq = b.R6 / (b.R2 * b.R4 * b.R5 * b.C1 * b.C2)
+            d = np.array([1.0, 1.0 / (b.R3 * b.C1), w0sq])
+            if out == "lp":
+                n = np.array([-b.R6 / (b.R1 * b.R4 * b.R5 * b.C1 * b.C2)])
+            elif out == "bp":
+                n = np.array([-1.0 / (b.R1 * b.C1), 0.0])
+            else:
+                raise ActiveSynthesisError(f"Tow-Thomas has no {out!r} output")
+            return n, d
+        if isinstance(b, AkerbergMossberg):
+            w0sq = b.r1 / (b.C1 * b.C2 * b.r * b.r2 * b.R2)
+            d = np.array([1.0, 1.0 / (b.R1 * b.C1), w0sq])
+            if out == "lp":
+                n = np.array([-b.r1 / (b.C1 * b.C2 * b.R * b.r * b.r2)])
+            elif out == "bp":
+                n = np.array([-1.0 / (b.R * b.C1), 0.0])
+            else:
+                raise ActiveSynthesisError(f"Akerberg-Mossberg has no {out!r} output")
+            return n, d
+        if isinstance(b, StateVariable):
+            tau = b.Rint * b.Cint
+            a = b.Rf / b.Rin
+            bb = b.Rf / b.Rb
+            c = b.Rf / b.Rq
+            d = np.array([tau**2, c * tau, bb])
+            if out == "lp":
+                n = np.array([-a])
+            elif out == "bp":
+                n = np.array([a * tau, 0.0])
+            elif out == "hp":
+                n = np.array([-a * tau**2, 0.0, 0.0])
+            else:
+                raise ActiveSynthesisError(f"State-Variable has no {out!r} output")
+            return n, d
+        raise ActiveSynthesisError(f"unknown biquad {type(b).__name__}")
     if isinstance(st, FirstOrderHP):
         wp = 1.0 / (st.R * st.C)
         return np.array([1.0, 0.0]), np.array([1.0, wp])
@@ -434,9 +539,9 @@ def _stage_poly(st) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _stage_opamps(st) -> int:
-    if isinstance(st, NotchSection):
-        return 3                      # two Sallen-Key + the summer
-    if isinstance(st, (SallenKeyLP, SallenKeyHP, MFBBP, GainStage)):
+    if isinstance(st, (NotchSection, BiquadStage)):
+        return 3                      # 3-op-amp notch summer or universal biquad
+    if isinstance(st, (SallenKeyLP, SallenKeyHP, MFBLP, MFBBP, GainStage)):
         return 1
     return 0                          # passive RC / CR
 
@@ -459,6 +564,7 @@ class ActiveCascade:
     zeros: np.ndarray
     gain: float
     cap: float
+    stage_topology: str = "auto"
 
     # -- transfer function -------------------------------------------------
 
@@ -640,6 +746,12 @@ class ActiveCascade:
                     f"Q = {st.q:.4g}, K = {st.K:.4g}, "
                     f"R1 = R2 = {st.R1:,.6g} ohm, "
                     f"C1 = C2 = {st.C1 * 1e9:g} nF (1 op-amp)")
+            elif isinstance(st, MFBLP):
+                lines.append(
+                    f"    stage {i}: MFB LP   w0 = {_hz(st.omega0)} Hz, "
+                    f"Q = {st.q:.4g}, R1 = {st.R1:,.6g}, R2 = {st.R2:,.6g}, "
+                    f"R3 = {st.R3:,.6g} ohm, C1 = {st.C1 * 1e9:g} nF, "
+                    f"C2 = {st.C2 * 1e9:g} nF (1 op-amp)")
             elif isinstance(st, MFBBP):
                 lines.append(
                     f"    stage {i}: MFB BP (origin zero)   "
@@ -647,6 +759,29 @@ class ActiveCascade:
                     f"R1 = {st.R1:,.6g}, R2 = {st.R2:,.6g}, "
                     f"R3 = {st.R3:,.6g} ohm, C = {st.C * 1e9:g} nF "
                     "(1 op-amp)")
+            elif isinstance(st, BiquadStage):
+                b = st.biquad
+                if isinstance(b, TowThomas):
+                    lines.append(
+                        f"    stage {i}: Tow-Thomas {st.output.upper()}   "
+                        f"w0 = {_hz(b.omega0)} Hz, Q = {b.q:.4g}, "
+                        f"R1 = {b.R1:,.6g}, R2 = {b.R2:,.6g}, R3 = {b.R3:,.6g}, "
+                        f"R4 = {b.R4:,.6g}, R5 = R6 = {b.R5:,.6g} ohm, "
+                        f"C1 = C2 = {b.C1 * 1e9:g} nF (3 op-amps)")
+                elif isinstance(b, AkerbergMossberg):
+                    lines.append(
+                        f"    stage {i}: Akerberg-Mossberg {st.output.upper()}   "
+                        f"w0 = {_hz(b.omega0)} Hz, Q = {b.q:.4g}, "
+                        f"R = {b.R:,.6g}, R1 = {b.R1:,.6g}, R2 = {b.R2:,.6g}, "
+                        f"r = r1 = r2 = {b.r:,.6g} ohm, "
+                        f"C1 = C2 = {b.C1 * 1e9:g} nF (3 op-amps)")
+                elif isinstance(b, StateVariable):
+                    lines.append(
+                        f"    stage {i}: State-Variable {st.output.upper()}   "
+                        f"w0 = {_hz(b.omega0)} Hz, Q = {b.q:.4g}, "
+                        f"Rint = {b.Rint:,.6g}, Cint = {b.Cint * 1e9:g} nF, "
+                        f"Rf = {b.Rf:,.6g}, Rin = {b.Rin:,.6g}, "
+                        f"Rb = {b.Rb:,.6g}, Rq = {b.Rq:,.6g} ohm (3 op-amps)")
             elif isinstance(st, FirstOrderHP):
                 lines.append(
                     f"    stage {i}: 1st-order CR HP   zero at DC, pole at "
@@ -759,13 +894,19 @@ def user_notch_pz(omega_z: float, q_notch: float = 10.0
 # ---------------------------------------------------------------------------
 
 def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
-                   rf: float = 10e3, r_ref: float = 10e3) -> ActiveCascade:
+                   rf: float = 10e3, r_ref: float = 10e3,
+                   *, stage_topology: str = "auto") -> ActiveCascade:
     """Exact active cascade for H(s) = gain·Z(s)/P(s).
 
     ``poles``/``zeros``: prototype pole/zero arrays (rad/s; any conjugate-
     closed LHP pole set, zeros on the jω axis or at the origin).  ``gain``:
-    the prototype's s-domain gain.  ``cap``: the Sallen-Key/MFB capacitor
+    the prototype's s-domain gain.  ``cap``: the base stage capacitor
     (farads); ``rf``/``r_ref``: summer and gain-stage resistor anchors.
+    ``stage_topology`` selects the 2nd-order stage architecture from
+    :data:`ACTIVE_TOPOLOGIES`: ``"auto"`` (Sallen-Key + MFB BP),
+    ``"mfb"`` (MFB LP/BP), ``"tow_thomas"`` (Tow-Thomas 3-OA biquad),
+    ``"akerberg_mossberg"`` (Akerberg-Mossberg 3-OA biquad), or
+    ``"state_variable"`` (universal 3-OA SVF supporting LP/BP/HP).
 
     Builds the stages by the structural assignment documented in the module
     docstring, solves the gain stage for the exact leading-coefficient
@@ -773,6 +914,11 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
     unverified cascade never escapes this function.  Structural problems
     raise :class:`ActiveSynthesisError` with the reason.
     """
+    if stage_topology not in ACTIVE_TOPOLOGIES:
+        raise ValueError(
+            f"unknown active stage_topology {stage_topology!r}; "
+            f"choose from {ACTIVE_TOPOLOGIES}"
+        )
     poles = np.atleast_1d(np.asarray(poles, dtype=complex))
     zeros = np.atleast_1d(np.asarray(zeros, dtype=complex))
     gain = float(gain)
@@ -922,51 +1068,93 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
             f"{k0_rem} leftover origin zeros need {n_skhp} Sallen-Key HP "
             f"sections but only {kp_rem} complex pole pairs remain — "
             "structural mismatch, refusing")
+    def _make_svf(w0_s: float, q_s: float, out_kind: str) -> BiquadStage:
+        r_int = 1.0 / (w0_s * cap)
+        rf_sv = min(10e3, max(1e3, 1e6 / max(q_s, 1.0)))
+        return BiquadStage(
+            svf(w0_s, q_s, gain=1.0, Rint=r_int, Cint=cap, Rf=rf_sv),
+            out_kind,
+        )
+
     for _ in range(n_skhp):
         p, _c = rem_pairs[pair_i]
         w0, q = pole_pair_to_omega0_q(p)
         try:
-            stages.append(sallen_key_hp(w0, q, C=cap))
+            if stage_topology == "state_variable":
+                stages.append(_make_svf(w0, q, "hp"))
+            else:
+                stages.append(sallen_key_hp(w0, q, C=cap))
         except ValueError as e:
             raise ActiveSynthesisError(
-                f"Sallen-Key HP stage {len(stages) + 1}: {e}") from e
+                f"HP stage {len(stages) + 1}: {e}") from e
         pair_i += 1
     if k0_rem % 2 == 1:
         if kp_rem - n_skhp < 1:
             raise ActiveSynthesisError(
                 "odd leftover origin zero has no complex pole pair left to "
-                "host its MFB band-pass section — structural mismatch, "
-                "refusing")
+                "host its band-pass section — structural mismatch, refusing")
         p, _c = rem_pairs[pair_i]
         w0, q = pole_pair_to_omega0_q(p)
-        # The MFB's centre gain is a *free* parameter (the closing gain
-        # stage re-balances the identity), so solve for one that keeps R2
-        # positive:  1/R2 = w0^2·R3·C^2 - 1/R1 > 0  <=>  gain < 2·Q^2.
-        # min(1, 0.9·Q^2) is feasible for every Q > 0.
-        g_mfb = min(1.0, 0.9 * q * q)
         try:
-            st = mfb_bp(w0, q, g_mfb, C=cap)
+            if stage_topology == "tow_thomas":
+                r_fb = max(1e3, min(100e3, 1.0 / (w0 * cap)))
+                stages.append(BiquadStage(
+                    tow_thomas(w0, q, bp_gain=q, lp_gain=1.0, cap=cap, r_fb=r_fb),
+                    "bp",
+                ))
+            elif stage_topology == "akerberg_mossberg":
+                stages.append(BiquadStage(
+                    akerberg_mossberg(w0, q, bp_gain=q, lp_gain=1.0, cap=cap),
+                    "bp",
+                ))
+            elif stage_topology == "state_variable":
+                stages.append(_make_svf(w0, q, "bp"))
+            else:
+                # The MFB's centre gain is a *free* parameter (the closing gain
+                # stage re-balances the identity), so solve for one that keeps R2
+                # positive:  1/R2 = w0^2·R3·C^2 - 1/R1 > 0  <=>  gain < 2·Q^2.
+                # min(1, 0.9·Q^2) is feasible for every Q > 0.
+                g_mfb = min(1.0, 0.9 * q * q)
+                st = mfb_bp(w0, q, g_mfb, C=cap)
+                for name, v in (("R1", st.R1), ("R2", st.R2), ("R3", st.R3)):
+                    if not (_R_MIN <= v <= _R_MAX):
+                        raise ActiveSynthesisError(
+                            f"MFB BP stage {len(stages) + 1} (w0 = {w0:.6g} rad/s, "
+                            f"Q = {q:.4g}): {name} = {v:.6g} ohm outside the sane "
+                            f"range [{_R_MIN:g}, {_R_MAX:g}] at cap = {cap:g} F — "
+                            "refused rather than shipped with absurd resistors; "
+                            "try a different --cap")
+                stages.append(st)
+        except ActiveSynthesisError:
+            raise
         except ValueError as e:
             raise ActiveSynthesisError(
-                f"MFB BP stage {len(stages) + 1}: {e}") from e
-        for name, v in (("R1", st.R1), ("R2", st.R2), ("R3", st.R3)):
-            if not (_R_MIN <= v <= _R_MAX):
-                raise ActiveSynthesisError(
-                    f"MFB BP stage {len(stages) + 1} (w0 = {w0:.6g} rad/s, "
-                    f"Q = {q:.4g}): {name} = {v:.6g} ohm outside the sane "
-                    f"range [{_R_MIN:g}, {_R_MAX:g}] at cap = {cap:g} F — "
-                    "refused rather than shipped with absurd resistors; "
-                    "try a different --cap")
-        stages.append(st)
+                f"BP stage {len(stages) + 1}: {e}") from e
         pair_i += 1
     while pair_i < kp_rem:
         p, _c = rem_pairs[pair_i]
         w0, q = pole_pair_to_omega0_q(p)
         try:
-            stages.append(sallen_key_lp(w0, q, C=cap))
+            if stage_topology == "mfb":
+                stages.append(mfb_lp(w0, q, gain=1.0, C1=cap))
+            elif stage_topology == "tow_thomas":
+                r_fb = max(1e3, min(100e3, 1.0 / (w0 * cap)))
+                stages.append(BiquadStage(
+                    tow_thomas(w0, q, bp_gain=q, lp_gain=1.0, cap=cap, r_fb=r_fb),
+                    "lp",
+                ))
+            elif stage_topology == "akerberg_mossberg":
+                stages.append(BiquadStage(
+                    akerberg_mossberg(w0, q, bp_gain=q, lp_gain=1.0, cap=cap),
+                    "lp",
+                ))
+            elif stage_topology == "state_variable":
+                stages.append(_make_svf(w0, q, "lp"))
+            else:
+                stages.append(sallen_key_lp(w0, q, C=cap))
         except ValueError as e:
             raise ActiveSynthesisError(
-                f"Sallen-Key LP stage {len(stages) + 1}: {e}") from e
+                f"LP stage {len(stages) + 1}: {e}") from e
         pair_i += 1
     for j in range(n_hp1, kr):
         stages.append(first_order_rc(abs(real_poles[j]), C=cap))
@@ -981,7 +1169,9 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
     g = gain * lc_den / lc_num
     stages.append(gain_stage(g, r_ref=r_ref))
 
-    cascade = ActiveCascade(stages=stages, poles=poles, zeros=zeros,
-                            gain=gain, cap=cap)
+    cascade = ActiveCascade(
+        stages=stages, poles=poles, zeros=zeros,
+        gain=gain, cap=cap, stage_topology=stage_topology,
+    )
     cascade.verify()          # never ship unverified
     return cascade

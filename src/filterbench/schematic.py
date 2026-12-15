@@ -173,8 +173,12 @@ def _build_lc_doc(
     current_source: bool = False,
     balanced: bool = False,
     badge: str = "",
+    sig: int = 4,
 ) -> SchematicDocument:
     """Shared layout engine for single-ended and balanced differential ladders."""
+    sig = max(2, min(6, int(sig)))
+    def _fsi(v: float, u: str) -> str:
+        return format_si(v, u, sig)
     wires: list[Wire] = []
     junctions: list[Junction] = []
     symbols: list[Symbol] = []
@@ -239,7 +243,7 @@ def _build_lc_doc(
         wires.append(Wire(x_cur, y_top, x_rs_mid - 22.0, y_top))
         symbols.append(Symbol(
             "resistor", "RSa" if balanced else "RS", x_rs_mid, y_top, "H", span=44.0,
-            value_str=format_si(rs_rail, "Ω", 4),
+            value_str=_fsi(rs_rail, "Ω"),
             element_index=-1, sub_part="r_source",
             raw_value=rs_rail, unit="Ω", editable=True,
         ))
@@ -248,19 +252,19 @@ def _build_lc_doc(
             wires.append(Wire(x_cur, y_bot, x_rs_mid - 22.0, y_bot))
             symbols.append(Symbol(
                 "resistor", "RSb", x_rs_mid, y_bot, "H", span=44.0,
-                value_str=format_si(rs_rail, "Ω", 4),
+                value_str=_fsi(rs_rail, "Ω"),
                 element_index=-1, sub_part="r_source",
                 raw_value=rs_rail, unit="Ω", editable=True,
             ))
             wires.append(Wire(x_rs_mid + 22.0, y_bot, x_rs_end, y_bot))
             bom.append(BOMRow(
-                "RSa / RSb", "Source R (bal ×2)", format_si(rs_rail, "Ω", 4), "—", "—",
+                "RSa / RSb", "Source R (bal ×2)", _fsi(rs_rail, "Ω"), "—", "—",
                 element_index=-1, sub_part="r_source",
                 raw_value=rs_rail, unit="Ω", editable=True,
             ))
         else:
             bom.append(BOMRow(
-                "RS", "Source R", format_si(rs_rail, "Ω", 4), "—", "—",
+                "RS", "Source R", _fsi(rs_rail, "Ω"), "—", "—",
                 element_index=-1, sub_part="r_source",
                 raw_value=rs_rail, unit="Ω", editable=True,
             ))
@@ -299,7 +303,7 @@ def _build_lc_doc(
             wires.append(Wire(x_left, y_tank_top, x_mid - 28.0, y_tank_top))
             symbols.append(Symbol(
                 "inductor", l_ref, x_mid, y_tank_top, "H", span=56.0,
-                value_str=format_si(l_rail, "H", 4),
+                value_str=_fsi(l_rail, "H"),
                 q_str=_q_text_ind(el),
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=l_rail, unit="H", q_value=ql, editable=True,
@@ -309,7 +313,7 @@ def _build_lc_doc(
             wires.append(Wire(x_left, y_tank_bot, x_mid - 8.0, y_tank_bot))
             symbols.append(Symbol(
                 "capacitor", c_ref, x_mid, y_tank_bot, "H", span=16.0,
-                value_str=format_si(c_rail, "F", 4),
+                value_str=_fsi(c_rail, "F"),
                 q_str=_q_text_cap(el),
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=c_rail, unit="F", q_value=qc, editable=True,
@@ -326,7 +330,7 @@ def _build_lc_doc(
                 wires.append(Wire(x_left, y_bot_tank_top, x_mid - 28.0, y_bot_tank_top))
                 symbols.append(Symbol(
                     "inductor", f"L{part_idx}b", x_mid, y_bot_tank_top, "H", span=56.0,
-                    value_str=format_si(l_rail, "H", 4),
+                    value_str=_fsi(l_rail, "H"),
                     q_str=_q_text_ind(el),
                     element_index=orig_i, sub_part="tank_l",
                     raw_value=l_rail, unit="H", q_value=ql, editable=True,
@@ -335,7 +339,7 @@ def _build_lc_doc(
                 wires.append(Wire(x_left, y_bot_tank_bot, x_mid - 8.0, y_bot_tank_bot))
                 symbols.append(Symbol(
                     "capacitor", f"C{part_idx}b", x_mid, y_bot_tank_bot, "H", span=16.0,
-                    value_str=format_si(c_rail, "F", 4),
+                    value_str=_fsi(c_rail, "F"),
                     q_str=_q_text_cap(el),
                     element_index=orig_i, sub_part="tank_c",
                     raw_value=c_rail, unit="F", q_value=qc, editable=True,
@@ -343,7 +347,7 @@ def _build_lc_doc(
                 wires.append(Wire(x_mid + 8.0, y_bot_tank_bot, x_right, y_bot_tank_bot))
                 wires.append(Wire(x_right, y_bot, x_right + 14.0, y_bot))
             f0 = el.resonates_at_hz
-            f0_s = format_si(f0, "Hz", 4) if f0 else ""
+            f0_s = _fsi(f0, "Hz") if f0 else ""
             if f0_s:
                 annotations.append(
                     Annotation(x_mid, (y_mid if balanced else y_tank_bot + 42.0), f0_s, role="freq")
@@ -352,7 +356,7 @@ def _build_lc_doc(
             bom.append(BOMRow(
                 f"L{part_idx}a / L{part_idx}b" if balanced else l_ref,
                 "Tank L (bal ×2)" if balanced else "Tank L (series)",
-                format_si(l_rail, "H", 4),
+                _fsi(l_rail, "H"),
                 _q_text_ind(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=l_rail, unit="H", q_value=ql, editable=True,
@@ -360,7 +364,7 @@ def _build_lc_doc(
             bom.append(BOMRow(
                 f"C{part_idx}a / C{part_idx}b" if balanced else c_ref,
                 "Tank C (bal ×2)" if balanced else "Tank C (series)",
-                format_si(c_rail, "F", 4),
+                _fsi(c_rail, "F"),
                 _q_text_cap(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=c_rail, unit="F", q_value=qc, editable=True,
@@ -385,7 +389,7 @@ def _build_lc_doc(
             wires.append(Wire(x_sh, y_top, x_sh, y_l - 22.0))
             symbols.append(Symbol(
                 "inductor", l_ref, x_sh, y_l, "V", span=44.0,
-                value_str=format_si(el.value, "H", 4),
+                value_str=_fsi(el.value, "H"),
                 q_str=_q_text_ind(el),
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=float(el.value), unit="H", q_value=ql, editable=True,
@@ -393,27 +397,27 @@ def _build_lc_doc(
             wires.append(Wire(x_sh, y_l + 22.0, x_sh, y_c - 7.0))
             symbols.append(Symbol(
                 "capacitor", c_ref, x_sh, y_c, "V", span=14.0,
-                value_str=format_si(el.value2, "F", 4),
+                value_str=_fsi(el.value2, "F"),
                 q_str=_q_text_cap(el),
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
             ))
             wires.append(Wire(x_sh, y_c + 7.0, x_sh, y_bot))
             f0 = el.resonates_at_hz
-            f0_s = format_si(f0, "Hz", 4) if f0 else ""
+            f0_s = _fsi(f0, "Hz") if f0 else ""
             if f0_s:
                 annotations.append(Annotation(x_sh, y_bot + (24.0 if balanced else 16.0), f0_s, role="freq"))
             x_cur = x_end_sh
             bom.append(BOMRow(
                 l_ref, "Shunt SLC L (diff)" if balanced else "Shunt SLC L",
-                format_si(el.value, "H", 4),
+                _fsi(el.value, "H"),
                 _q_text_ind(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_l",
                 raw_value=float(el.value), unit="H", q_value=ql, editable=True,
             ))
             bom.append(BOMRow(
                 c_ref, "Shunt SLC C (diff)" if balanced else "Shunt SLC C",
-                format_si(el.value2, "F", 4),
+                _fsi(el.value2, "F"),
                 _q_text_cap(el) or "Ideal", f0_s or "—",
                 element_index=orig_i, sub_part="tank_c",
                 raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
@@ -436,7 +440,7 @@ def _build_lc_doc(
                 symbols.append(Symbol(
                     "inductor" if is_l else "capacitor", ref_top, xp, y_top, "H",
                     span=52.0 if is_l else 16.0,
-                    value_str=format_si(rail_val, "H" if is_l else "F", 4),
+                    value_str=_fsi(rail_val, "H" if is_l else "F"),
                     q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                     element_index=orig_i, sub_part="primary",
                     raw_value=rail_val, unit="H" if is_l else "F",
@@ -446,7 +450,7 @@ def _build_lc_doc(
                     symbols.append(Symbol(
                         "inductor" if is_l else "capacitor", f"{'L' if is_l else 'C'}{part_idx}b", xp, y_bot, "H",
                         span=52.0 if is_l else 16.0,
-                        value_str=format_si(rail_val, "H" if is_l else "F", 4),
+                        value_str=_fsi(rail_val, "H" if is_l else "F"),
                         q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                         element_index=orig_i, sub_part="primary",
                         raw_value=rail_val, unit="H" if is_l else "F",
@@ -466,7 +470,7 @@ def _build_lc_doc(
             l_val = el_a.value if el_a.kind == "L_series" else el_b.value
             c_val = el_a.value if el_a.kind == "C_series" else el_b.value
             f0 = 1.0 / (2.0 * math.pi * math.sqrt(l_val * c_val))
-            f0_s = format_si(f0, "Hz", 4)
+            f0_s = _fsi(f0, "Hz")
             annotations.append(Annotation(0.5 * (x_a + x_b), y_top + 28.0, f0_s, role="freq"))
             x_cur = x_end
             for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
@@ -477,7 +481,7 @@ def _build_lc_doc(
                 bom.append(BOMRow(
                     f"{sym_ch}{offset}a / {sym_ch}{offset}b" if balanced else f"{sym_ch}{offset}",
                     ("Series L (BP, bal ×2)" if is_l else "Series C (BP, bal ×2)") if balanced else ("Series L (BP)" if is_l else "Series C (BP)"),
-                    format_si(rail_val, "H" if is_l else "F", 4),
+                    _fsi(rail_val, "H" if is_l else "F"),
                     (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                     f0_s,
                     element_index=orig_i, sub_part="primary",
@@ -505,7 +509,7 @@ def _build_lc_doc(
                 symbols.append(Symbol(
                     "inductor" if is_l else "capacitor", ref, xp, y_mid, "V",
                     span=2.0 * half,
-                    value_str=format_si(el.value, "H" if is_l else "F", 4),
+                    value_str=_fsi(el.value, "H" if is_l else "F"),
                     q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                     element_index=orig_i, sub_part="primary",
                     raw_value=float(el.value), unit="H" if is_l else "F",
@@ -515,7 +519,7 @@ def _build_lc_doc(
             l_val = el_a.value if el_a.kind == "L_shunt" else el_b.value
             c_val = el_a.value if el_a.kind == "C_shunt" else el_b.value
             f0 = 1.0 / (2.0 * math.pi * math.sqrt(l_val * c_val))
-            f0_s = format_si(f0, "Hz", 4)
+            f0_s = _fsi(f0, "Hz")
             annotations.append(Annotation(0.5 * (x_a + x_b), y_bot + (24.0 if balanced else 16.0), f0_s, role="freq"))
             x_cur = x_end
             for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
@@ -524,7 +528,7 @@ def _build_lc_doc(
                 bom.append(BOMRow(
                     f"{'L' if is_l else 'C'}{offset}",
                     ("Shunt L (BP, diff)" if is_l else "Shunt C (BP, diff)") if balanced else ("Shunt L (BP)" if is_l else "Shunt C (BP)"),
-                    format_si(el.value, "H" if is_l else "F", 4),
+                    _fsi(el.value, "H" if is_l else "F"),
                     (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                     f0_s,
                     element_index=orig_i, sub_part="primary",
@@ -547,7 +551,7 @@ def _build_lc_doc(
             symbols.append(Symbol(
                 "inductor" if is_l else "capacitor", ref, x_mid, y_top, "H",
                 span=2.0 * half,
-                value_str=format_si(rail_val, "H" if is_l else "F", 4),
+                value_str=_fsi(rail_val, "H" if is_l else "F"),
                 q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                 element_index=orig_i, sub_part="primary",
                 raw_value=rail_val, unit="H" if is_l else "F",
@@ -559,7 +563,7 @@ def _build_lc_doc(
                 symbols.append(Symbol(
                     "inductor" if is_l else "capacitor", f"{sym_ch}{part_idx}b", x_mid, y_bot, "H",
                     span=2.0 * half,
-                    value_str=format_si(rail_val, "H" if is_l else "F", 4),
+                    value_str=_fsi(rail_val, "H" if is_l else "F"),
                     q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                     element_index=orig_i, sub_part="primary",
                     raw_value=rail_val, unit="H" if is_l else "F",
@@ -570,7 +574,7 @@ def _build_lc_doc(
             bom.append(BOMRow(
                 f"{sym_ch}{part_idx}a / {sym_ch}{part_idx}b" if balanced else ref,
                 ("Series L (bal ×2)" if is_l else "Series C (bal ×2)") if balanced else ("Series Inductor" if is_l else "Series Capacitor"),
-                format_si(rail_val, "H" if is_l else "F", 4),
+                _fsi(rail_val, "H" if is_l else "F"),
                 (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                 "—",
                 element_index=orig_i, sub_part="primary",
@@ -596,7 +600,7 @@ def _build_lc_doc(
             symbols.append(Symbol(
                 "inductor" if is_l else "capacitor", ref, x_sh, y_mid, "V",
                 span=2.0 * half,
-                value_str=format_si(el.value, "H" if is_l else "F", 4),
+                value_str=_fsi(el.value, "H" if is_l else "F"),
                 q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
                 element_index=orig_i, sub_part="primary",
                 raw_value=float(el.value), unit="H" if is_l else "F",
@@ -607,7 +611,7 @@ def _build_lc_doc(
             bom.append(BOMRow(
                 ref,
                 ("Shunt L (diff)" if is_l else "Shunt C (diff)") if balanced else ("Shunt Inductor" if is_l else "Shunt Capacitor"),
-                format_si(el.value, "H" if is_l else "F", 4),
+                _fsi(el.value, "H" if is_l else "F"),
                 (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
                 "—",
                 element_index=orig_i, sub_part="primary",
@@ -624,14 +628,14 @@ def _build_lc_doc(
         wires.append(Wire(x_rl, y_top, x_rl, y_mid - 22.0))
         symbols.append(Symbol(
             "resistor", "RL", x_rl, y_mid, "V", span=44.0,
-            value_str=format_si(r_load, "Ω", 4),
+            value_str=_fsi(r_load, "Ω"),
             element_index=-2, sub_part="r_load",
             raw_value=float(r_load), unit="Ω", editable=True,
         ))
         wires.append(Wire(x_rl, y_mid + 22.0, x_rl, y_bot))
         bom.append(BOMRow(
             "RL", "Load R (diff)" if balanced else "Load R",
-            format_si(r_load, "Ω", 4), "—", "—",
+            _fsi(r_load, "Ω"), "—", "—",
             element_index=-2, sub_part="r_load",
             raw_value=float(r_load), unit="Ω", editable=True,
         ))
@@ -680,8 +684,10 @@ def schematic_from_lc_ladder(
     rp_db: float | None = None,
     rs_db: float | None = None,
     badge: str = "",
+    sig: int = 4,
 ) -> SchematicDocument:
     """Build a :class:`SchematicDocument` from a doubly-terminated :class:`LCLadder`."""
+    sig = max(2, min(6, int(sig)))
     fam = f"{approx_label} " if approx_label else ""
     order_str = (
         f"Prototype N={ladder.order // 2} (Realized {ladder.order})"
@@ -694,15 +700,15 @@ def schematic_from_lc_ladder(
     if ladder.is_band and ladder.band is not None:
         f1, f2 = ladder.band
         subs.append(
-            f"f1 = {format_si(f1, 'Hz', 4)}   f2 = {format_si(f2, 'Hz', 4)}   "
-            f"f0 = {format_si(ladder.cutoff_hz, 'Hz', 4)}   "
-            f"BW = {format_si(f2 - f1, 'Hz', 4)}"
+            f"f1 = {format_si(f1, 'Hz', sig)}   f2 = {format_si(f2, 'Hz', sig)}   "
+            f"f0 = {format_si(ladder.cutoff_hz, 'Hz', sig)}   "
+            f"BW = {format_si(f2 - f1, 'Hz', sig)}"
         )
     else:
         subs.append(
-            f"Cutoff fc = {format_si(ladder.cutoff_hz, 'Hz', 4)}   "
-            f"R_S = {format_si(ladder.r_source, 'Ω', 4)}   "
-            f"R_L = {format_si(ladder.r_load, 'Ω', 4)}"
+            f"Cutoff fc = {format_si(ladder.cutoff_hz, 'Hz', sig)}   "
+            f"R_S = {format_si(ladder.r_source, 'Ω', sig)}   "
+            f"R_L = {format_si(ladder.r_load, 'Ω', sig)}"
         )
     meta = []
     if is_bal:
@@ -731,11 +737,13 @@ def schematic_from_lc_ladder(
         current_source=False,
         balanced=is_bal,
         badge=badge,
+        sig=sig,
     )
 
 
-def schematic_from_st_ladder(st_ladder, *, badge: str = "") -> SchematicDocument:
+def schematic_from_st_ladder(st_ladder, *, badge: str = "", sig: int = 4) -> SchematicDocument:
     """Build a :class:`SchematicDocument` from an :class:`STLadder` or :class:`STBandLadder`."""
+    sig = max(2, min(6, int(sig)))
     side = st_ladder.side
     r0 = st_ladder.r0
     r_source = 0.0 if side == "load" else (math.inf if side == "current" else r0)
@@ -747,9 +755,9 @@ def schematic_from_st_ladder(st_ladder, *, badge: str = "") -> SchematicDocument
     subs: list[str] = []
     if is_band:
         f1, f2 = st_ladder.band
-        subs.append(f"f1 = {format_si(f1, 'Hz', 4)}   f2 = {format_si(f2, 'Hz', 4)}   R0 = {format_si(r0, 'Ω', 4)}")
+        subs.append(f"f1 = {format_si(f1, 'Hz', sig)}   f2 = {format_si(f2, 'Hz', sig)}   R0 = {format_si(r0, 'Ω', sig)}")
     else:
-        subs.append(f"fc = {format_si(st_ladder.cutoff_hz, 'Hz', 4)}   R0 = {format_si(r0, 'Ω', 4)}")
+        subs.append(f"fc = {format_si(st_ladder.cutoff_hz, 'Hz', sig)}   R0 = {format_si(r0, 'Ω', sig)}")
     return _build_lc_doc(
         st_ladder.elements,
         r_source,
@@ -758,6 +766,7 @@ def schematic_from_st_ladder(st_ladder, *, badge: str = "") -> SchematicDocument
         subs,
         current_source=(side == "current"),
         badge=badge,
+        sig=sig,
     )
 
 
@@ -766,10 +775,25 @@ def schematic_from_active_cascade(
     title: str = "Active Op-Amp Cascade",
     *,
     badge: str = "",
+    sig: int = 4,
 ) -> SchematicDocument:
     """Build a clean block/stage schematic for an :class:`ActiveCascade`."""
-    from .active_cascade import FirstOrderHP, GainStage, NotchSection
-    from .topology import FirstOrderRC, MFBBP, SallenKeyHP, SallenKeyLP
+    from .active_cascade import BiquadStage, FirstOrderHP, GainStage, NotchSection
+    from .topology import (
+        AkerbergMossberg,
+        FirstOrderRC,
+        MFBBP,
+        MFBLP,
+        SallenKeyHP,
+        SallenKeyLP,
+        StateVariable,
+        TowThomas,
+    )
+
+    sig = max(2, min(6, int(sig)))
+    sig_s = max(2, sig - 1)
+    def _fsi(v: float, u: str, n: int | None = None) -> str:
+        return format_si(v, u, sig if n is None else n)
 
     wires: list[Wire] = []
     junctions: list[Junction] = []
@@ -781,7 +805,7 @@ def schematic_from_active_cascade(
     x_cur = 46.0
     symbols.append(Symbol("port", "Vin", x_cur, y_mid, "H", span=10.0))
 
-    box_w = 178.0
+    box_w = 188.0
     gap = 26.0
     for idx, st in enumerate(cascade.stages, start=1):
         x_left = x_cur + gap
@@ -791,74 +815,121 @@ def schematic_from_active_cascade(
 
         if isinstance(st, SallenKeyLP):
             label = f"S{idx}: SK Low-Pass"
-            val = f"f0={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
-            extra = f"R={format_si(st.R1, 'Ω', 3)}  C={format_si(st.C1, 'F', 3)}  K={st.K:.3g}"
+            val = f"f0={_fsi(st.omega0 / (2 * math.pi), 'Hz')}  Q={st.q:.{sig_s}g}"
+            extra = f"R={_fsi(st.R1, 'Ω', sig_s)}  C={_fsi(st.C1, 'F', sig_s)}  K={st.K:.{sig_s}g}"
             stage_cap = float(st.C1)
             bom.append(BOMRow(f"U{idx}", "Sallen-Key LP (1 OA)",
-                              f"R1=R2={format_si(st.R1, 'Ω', 4)}, C1=C2={format_si(st.C1, 'F', 4)}",
-                              f"K={st.K:.4g}", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              f"R1={_fsi(st.R1, 'Ω')}, R2={_fsi(st.R2, 'Ω')}, C1={_fsi(st.C1, 'F')}, C2={_fsi(st.C2, 'F')}",
+                              f"K={st.K:.{sig}g}", _fsi(st.omega0 / (2 * math.pi), "Hz"),
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
         elif isinstance(st, SallenKeyHP):
             label = f"S{idx}: SK High-Pass"
-            val = f"f0={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
-            extra = f"R={format_si(st.R1, 'Ω', 3)}  C={format_si(st.C1, 'F', 3)}  K={st.K:.3g}"
+            val = f"f0={_fsi(st.omega0 / (2 * math.pi), 'Hz')}  Q={st.q:.{sig_s}g}"
+            extra = f"R={_fsi(st.R1, 'Ω', sig_s)}  C={_fsi(st.C1, 'F', sig_s)}  K={st.K:.{sig_s}g}"
             stage_cap = float(st.C1)
             bom.append(BOMRow(f"U{idx}", "Sallen-Key HP (1 OA)",
-                              f"R1=R2={format_si(st.R1, 'Ω', 4)}, C1=C2={format_si(st.C1, 'F', 4)}",
-                              f"K={st.K:.4g}", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              f"R1={_fsi(st.R1, 'Ω')}, R2={_fsi(st.R2, 'Ω')}, C1={_fsi(st.C1, 'F')}, C2={_fsi(st.C2, 'F')}",
+                              f"K={st.K:.{sig}g}", _fsi(st.omega0 / (2 * math.pi), "Hz"),
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, MFBLP):
+            label = f"S{idx}: MFB Low-Pass"
+            val = f"f0={_fsi(st.omega0 / (2 * math.pi), 'Hz')}  Q={st.q:.{sig_s}g}"
+            extra = f"R1={_fsi(st.R1, 'Ω', sig_s)}  C1={_fsi(st.C1, 'F', sig_s)}"
+            stage_cap = float(st.C1)
+            bom.append(BOMRow(f"U{idx}", "MFB LP (1 OA)",
+                              f"R1={_fsi(st.R1, 'Ω')}, R2={_fsi(st.R2, 'Ω')}, R3={_fsi(st.R3, 'Ω')}",
+                              f"C1={_fsi(st.C1, 'F', sig_s)}, C2={_fsi(st.C2, 'F', sig_s)}",
+                              _fsi(st.omega0 / (2 * math.pi), "Hz"),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, BiquadStage):
+            b = st.biquad
+            out_u = st.output.upper()
+            f0_s = _fsi(b.omega0 / (2 * math.pi), "Hz")
+            val = f"f0={f0_s}  Q={b.q:.{sig_s}g}"
+            if isinstance(b, TowThomas):
+                label = f"S{idx}: Tow-Thomas {out_u}"
+                extra = f"R1={_fsi(b.R1, 'Ω', sig_s)}  R3={_fsi(b.R3, 'Ω', sig_s)}"
+                stage_cap = float(b.C1)
+                bom.append(BOMRow(f"U{idx}", f"Tow-Thomas {out_u} (3 OA)",
+                                  f"R1={_fsi(b.R1, 'Ω')}, R2={_fsi(b.R2, 'Ω')}, R3={_fsi(b.R3, 'Ω')}, R4={_fsi(b.R4, 'Ω')}",
+                                  f"C1={_fsi(b.C1, 'F', sig_s)}, C2={_fsi(b.C2, 'F', sig_s)}", f0_s,
+                                  element_index=idx - 1, sub_part="active_cap",
+                                  raw_value=stage_cap, unit="F", editable=True))
+            elif isinstance(b, AkerbergMossberg):
+                label = f"S{idx}: Akerberg-M. {out_u}"
+                extra = f"R={_fsi(b.R, 'Ω', sig_s)}  R1={_fsi(b.R1, 'Ω', sig_s)}"
+                stage_cap = float(b.C1)
+                bom.append(BOMRow(f"U{idx}", f"Akerberg-Mossberg {out_u} (3 OA)",
+                                  f"R={_fsi(b.R, 'Ω')}, R1={_fsi(b.R1, 'Ω')}, R2={_fsi(b.R2, 'Ω')}, r={_fsi(b.r, 'Ω')}",
+                                  f"C1={_fsi(b.C1, 'F', sig_s)}, C2={_fsi(b.C2, 'F', sig_s)}", f0_s,
+                                  element_index=idx - 1, sub_part="active_cap",
+                                  raw_value=stage_cap, unit="F", editable=True))
+            elif isinstance(b, StateVariable):
+                label = f"S{idx}: SVF {out_u}"
+                extra = f"Rint={_fsi(b.Rint, 'Ω', sig_s)}  Rq={_fsi(b.Rq, 'Ω', sig_s)}"
+                stage_cap = float(b.Cint)
+                bom.append(BOMRow(f"U{idx}", f"State-Variable {out_u} (3 OA)",
+                                  f"Rint={_fsi(b.Rint, 'Ω')}, Rf={_fsi(b.Rf, 'Ω')}, Rq={_fsi(b.Rq, 'Ω')}, Rb={_fsi(b.Rb, 'Ω')}",
+                                  f"Cint={_fsi(b.Cint, 'F', sig_s)}", f0_s,
+                                  element_index=idx - 1, sub_part="active_cap",
+                                  raw_value=stage_cap, unit="F", editable=True))
+            else:
+                label = f"S{idx}: {st.kind_label}"
+                extra = ""
+                stage_cap = float(cascade.cap)
         elif isinstance(st, NotchSection):
             label = f"S{idx}: Active Notch"
-            val = f"fz={format_si(st.zero_omega / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
-            extra = f"Ra={format_si(st.Ra, 'Ω', 3)}  Rb={format_si(st.Rb, 'Ω', 3)}"
+            val = f"fz={_fsi(st.zero_omega / (2 * math.pi), 'Hz')}  Q={st.q:.{sig_s}g}"
+            extra = f"Ra={_fsi(st.Ra, 'Ω', sig_s)}  Rb={_fsi(st.Rb, 'Ω', sig_s)}"
             stage_cap = float(st.lp.C1)
             bom.append(BOMRow(f"U{idx}", "Notch Summer (3 OA)",
-                              f"SK R={format_si(st.lp.R1, 'Ω', 4)}, Ra={format_si(st.Ra, 'Ω', 3)}, Rb={format_si(st.Rb, 'Ω', 3)}",
-                              f"K={st.lp.K:.4g}", format_si(st.zero_omega / (2 * math.pi), "Hz", 4),
+                              f"SK R={_fsi(st.lp.R1, 'Ω')}, Ra={_fsi(st.Ra, 'Ω', sig_s)}, Rb={_fsi(st.Rb, 'Ω', sig_s)}",
+                              f"K={st.lp.K:.{sig}g}", _fsi(st.zero_omega / (2 * math.pi), "Hz"),
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
         elif isinstance(st, MFBBP):
             label = f"S{idx}: MFB Band-Pass"
-            val = f"f0={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
-            extra = f"R1={format_si(st.R1, 'Ω', 3)}  R3={format_si(st.R3, 'Ω', 3)}"
+            val = f"f0={_fsi(st.omega0 / (2 * math.pi), 'Hz')}  Q={st.q:.{sig_s}g}"
+            extra = f"R1={_fsi(st.R1, 'Ω', sig_s)}  R3={_fsi(st.R3, 'Ω', sig_s)}"
             stage_cap = float(st.C)
             bom.append(BOMRow(f"U{idx}", "MFB BP (1 OA)",
-                              f"R1={format_si(st.R1, 'Ω', 3)}, R2={format_si(st.R2, 'Ω', 3)}, R3={format_si(st.R3, 'Ω', 3)}",
-                              f"C={format_si(st.C, 'F', 3)}", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              f"R1={_fsi(st.R1, 'Ω')}, R2={_fsi(st.R2, 'Ω')}, R3={_fsi(st.R3, 'Ω')}",
+                              f"C={_fsi(st.C, 'F', sig_s)}", _fsi(st.omega0 / (2 * math.pi), "Hz"),
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
         elif isinstance(st, FirstOrderHP):
             label = f"S{idx}: 1st-Order CR HP"
-            val = f"fc={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}"
-            extra = f"R={format_si(st.R, 'Ω', 3)}  C={format_si(st.C, 'F', 3)}"
+            val = f"fc={_fsi(st.omega0 / (2 * math.pi), 'Hz')}"
+            extra = f"R={_fsi(st.R, 'Ω', sig_s)}  C={_fsi(st.C, 'F', sig_s)}"
             stage_cap = float(st.C)
             bom.append(BOMRow(f"RC{idx}", "1st-Order CR HP",
-                              f"R={format_si(st.R, 'Ω', 4)}, C={format_si(st.C, 'F', 4)}",
-                              "Buffered", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              f"R={_fsi(st.R, 'Ω')}, C={_fsi(st.C, 'F')}",
+                              "Buffered", _fsi(st.omega0 / (2 * math.pi), "Hz"),
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
         elif isinstance(st, FirstOrderRC):
             label = f"S{idx}: 1st-Order RC LP"
-            val = f"fc={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}"
-            extra = f"R={format_si(st.R, 'Ω', 3)}  C={format_si(st.C, 'F', 3)}"
+            val = f"fc={_fsi(st.omega0 / (2 * math.pi), 'Hz')}"
+            extra = f"R={_fsi(st.R, 'Ω', sig_s)}  C={_fsi(st.C, 'F', sig_s)}"
             stage_cap = float(st.C)
             bom.append(BOMRow(f"RC{idx}", "1st-Order RC LP",
-                              f"R={format_si(st.R, 'Ω', 4)}, C={format_si(st.C, 'F', 4)}",
-                              "Buffered", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              f"R={_fsi(st.R, 'Ω')}, C={_fsi(st.C, 'F')}",
+                              "Buffered", _fsi(st.omega0 / (2 * math.pi), "Hz"),
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
         elif isinstance(st, GainStage):
             label = f"S{idx}: Gain ({st.mode})"
-            val = f"G = {st.g:.4g}"
-            r_list = [f"{k}={format_si(v, 'Ω', 3)}"
+            val = f"G = {st.g:.{sig}g}"
+            r_list = [f"{k}={_fsi(v, 'Ω', sig_s)}"
                       for k, v in (("Rin", st.Rin), ("Rf", st.Rf), ("Rg", st.Rg), ("Rg2", st.Rg2))
                       if v > 0.0]
             extra = "  ".join(r_list)
             stage_cap = float(cascade.cap)
             bom.append(BOMRow(f"U{idx}", f"Gain ({st.mode})", ", ".join(r_list) or "Unity",
-                              f"G={st.g:.4g}", "—",
+                              f"G={st.g:.{sig}g}", "—",
                               element_index=idx - 1, sub_part="active_cap",
                               raw_value=stage_cap, unit="F", editable=True))
         else:
@@ -881,7 +952,7 @@ def schematic_from_active_cascade(
 
     subtitle = [
         f"{len(cascade.stages)} stages   {cascade.opamp_count} op-amps   "
-        f"Base C = {format_si(cascade.cap, 'F', 3)}"
+        f"Base C = {_fsi(cascade.cap, 'F', sig_s)}"
     ]
     annotations.append(Annotation(20.0, 26.0, title, role="title", align="left"))
     annotations.append(Annotation(20.0, 46.0, subtitle[0], role="subtitle", align="left"))

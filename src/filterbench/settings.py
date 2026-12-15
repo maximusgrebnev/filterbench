@@ -18,6 +18,7 @@ VALID_BODE_VIEWS = ("all", "mag", "phase", "gd")
 VALID_RINGING_BANDS = (0.01, 0.02, 0.05)
 VALID_SPICE_GRIDS = (1001, 4001)
 VALID_DEFAULT_R0 = (50.0, 75.0, 600.0, 1000.0)
+VALID_DISPLAY_DIGITS = (3, 4, 5)
 
 
 @dataclass
@@ -34,6 +35,7 @@ class AppSettings:
     default_r0: float = 50.0
     constant_q_default: bool = True
     auto_synthesize: bool = False
+    display_digits: int = 4
 
     # Charts & Filter Ringing
     default_bode_view: str = "all"
@@ -69,6 +71,12 @@ class AppSettings:
                 grid = 4001
         except (TypeError, ValueError):
             grid = 4001
+        try:
+            digits = int(self.display_digits)
+            if digits not in VALID_DISPLAY_DIGITS:
+                digits = 4
+        except (TypeError, ValueError):
+            digits = 4
         return AppSettings(
             theme=theme,
             default_layout=layout,
@@ -77,6 +85,7 @@ class AppSettings:
             default_r0=r0,
             constant_q_default=bool(self.constant_q_default),
             auto_synthesize=bool(self.auto_synthesize),
+            display_digits=digits,
             default_bode_view=bode,
             show_derived_points=bool(self.show_derived_points),
             show_base_overlay=bool(self.show_base_overlay),

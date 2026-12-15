@@ -19,7 +19,8 @@ from dataclasses import dataclass
 import numpy as np
 
 __all__ = ["E_SERIES", "SERIES_TOLERANCE_PCT", "nearest", "round_ladder",
-           "RoundingReport", "ElementRounding"]
+           "round_active_cascade", "RoundingReport", "ActiveRoundingReport",
+           "ElementRounding"]
 
 # IEC 60063:2015 Tables 1 & 2 — one decade each, ascending.
 _E6 = (1.0, 1.5, 2.2, 3.3, 4.7, 6.8)
@@ -274,4 +275,111 @@ def _reverify(nominal, rounded, series, entries) -> RoundingReport:
         passband_max_delta_db=float(np.max(np.abs(d_pass))),
         passband_region=region,
         stopband_delta_db=d_stop,
+    )
+
+
+@dataclass
+class ActiveRoundingReport:
+    """Re-verification of an E-series-rounded active op-amp cascade."""
+
+    series_r: str
+    series_c: str
+    elements: list[ElementRounding]
+    max_abs_deviation_pct: float
+    max_mag_delta_db: float
+    max_pole_shift_pct: float
+
+    def describe(self) -> str:
+        lines = [f"Active E-series rounding (R={self.series_r}, C={self.series_c}):"]
+        lines.extend(e.describe() for e in self.elements)
+        lines.append(f"  max part deviation: {self.max_abs_deviation_pct:.2f} %")
+        lines.append(f"  max |Δ|H|| across feature band: {self.max_mag_delta_db:.3f} dB")
+        lines.append(f"  max pole frequency shift: {self.max_pole_shift_pct:.2f} %")
+        return "\n".join(lines)
+
+
+def round_active_cascade(
+    cascade,
+    *,
+    series_r: str | None = "E96",
+    series_c: str | None = "E24",
+):
+    """Snap passive R/C parts of an :class:`ActiveCascade` to IEC E-series values.
+
+    Pass ``None`` or ``"exact"`` for either series to leave that part type
+    unrounded.  Returns ``(rounded_cascade, ActiveRoundingReport)``; the
+    returned cascade's transfer function and SPICE MNA netlist use the
+    exact snapped hardware values.
+    """
+    from dataclasses import replace as _dc_replace
+    from .active_cascade import ActiveCascade, GainStage, _stage_poly
+    from .montecarlo import _replace_field, stage_elements
+
+    sr = "exact" if (series_r is None or series_r == "exact") else str(series_r)
+    sc = "exact" if (series_c is None or series_c == "exact") else str(series_c)
+    if sr != "exact" and sr not in E_SERIES:
+        raise ValueError(f"unknown resistor series {sr!r}; choose from {sorted(E_SERIES)}")
+    if sc != "exact" and sc not in E_SERIES:
+        raise ValueError(f"unknown capacitor series {sc!r}; choose from {sorted(E_SERIES)}")
+
+    entries: list[ElementRounding] = []
+    new_stages = []
+    for idx, st in enumerate(cascade.stages, start=1):
+        new_st = st
+        for path, val in stage_elements(st):
+            leaf = path.rsplit(".", 1)[-1]
+            is_r = leaf[:1].upper() == "R"
+            ser = sr if is_r else sc
+            if ser == "exact":
+                r_val, dev = val, 0.0
+            else:
+                r_val, dev = nearest(val, ser)
+                new_st = _replace_field(new_st, path, r_val)
+            entries.append(ElementRounding(f"S{idx}.{path}", val, r_val, dev))
+        if isinstance(new_st, GainStage):
+            g_hw = float(_stage_poly(new_st)[0][0])
+            new_st = _dc_replace(new_st, g=g_hw)
+        new_stages.append(new_st)
+
+    rounded = ActiveCascade(
+        stages=new_stages,
+        poles=np.array(cascade.poles, copy=True),
+        zeros=np.array(cascade.zeros, copy=True),
+        gain=cascade.gain,
+        cap=cascade.cap,
+        stage_topology=getattr(cascade, "stage_topology", "auto"),
+    )
+
+    feats = [abs(v) for v in np.concatenate(
+        [np.abs(cascade.poles), np.abs(cascade.zeros)]) if abs(v) > 0]
+    w_lo = min(feats) * 0.05 if feats else 1.0
+    w_hi = max(feats) * 10.0 if feats else 100.0
+    w = np.geomspace(w_lo, w_hi, 1200)
+    h_nom = cascade.transfer(1j * w)
+    h_rnd = rounded.transfer(1j * w)
+    peak = float(np.max(np.abs(h_nom))) if h_nom.size else 1.0
+    mask = np.isfinite(h_nom) & np.isfinite(h_rnd) & (np.abs(h_nom) > 1e-3 * peak) & (np.abs(h_rnd) > 1e-12)
+    if np.any(mask):
+        delta_db = np.abs(20.0 * np.log10(np.abs(h_rnd[mask])) - 20.0 * np.log10(np.abs(h_nom[mask])))
+        max_mag_delta = float(np.max(delta_db))
+    else:
+        max_mag_delta = 0.0
+
+    pole_shifts: list[float] = []
+    for st_n, st_r in zip(cascade.stages, new_stages):
+        if hasattr(st_n, "omega0") and hasattr(st_r, "omega0"):
+            w_n = float(st_n.omega0)
+            w_r = float(st_r.omega0)
+            if w_n > 0.0 and math.isfinite(w_r):
+                pole_shifts.append(100.0 * abs(w_r - w_n) / w_n)
+    max_pole_shift = max(pole_shifts) if pole_shifts else 0.0
+    max_dev = max((abs(e.deviation_pct) for e in entries), default=0.0)
+
+    return rounded, ActiveRoundingReport(
+        series_r=sr,
+        series_c=sc,
+        elements=entries,
+        max_abs_deviation_pct=max_dev,
+        max_mag_delta_db=max_mag_delta,
+        max_pole_shift_pct=max_pole_shift,
     )

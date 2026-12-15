@@ -87,10 +87,16 @@ class SettingsDialog(QDialog):
             ("600 Ω (Audio / Telecom)", 600.0),
             ("1 kΩ (High-Z)", 1000.0),
         ])
+        self.cb_display_digits = self._make_combo([
+            ("3 Significant Digits (Compact)", 3),
+            ("4 Significant Digits (Default)", 4),
+            ("5 Significant Digits (High Precision)", 5),
+        ])
         self.sw_const_q = self._make_switch()
         self.sw_auto_synth = self._make_switch()
         self._add_section("Synthesis & Real-World Parts", [
             ("Default Reference Impedance R0", "Starting termination impedance when creating a New Project.", self.cb_default_r0),
+            ("Component Value Display Precision", "Number of significant digits shown on Schematic, BOM, and exported PDF reports.", self.cb_display_digits),
             ("Constant-Q RF Loss Model by Default", "Use frequency-dependent R_L(ω)=ωL/Q_L and G_C(ω)=ωC/Q_C instead of fixed-f0 ESR.", self.sw_const_q),
             ("Auto-Synthesize on Parameter Change", "Immediately re-synthesize schematic, BOM, and charts while editing controls instead of waiting for ▶.", self.sw_auto_synth),
         ])
@@ -154,7 +160,7 @@ class SettingsDialog(QDialog):
         self.load_from_settings(settings)
 
         # Wire live change signals
-        for cb in (self.cb_theme, self.cb_layout, self.cb_default_r0, self.cb_bode_view, self.cb_ring_band, self.cb_spice_grid):
+        for cb in (self.cb_theme, self.cb_layout, self.cb_default_r0, self.cb_display_digits, self.cb_bode_view, self.cb_ring_band, self.cb_spice_grid):
             cb.currentIndexChanged.connect(self._emit_changed)
         for sw in self._switches:
             sw.toggled.connect(self._emit_changed)
@@ -226,6 +232,7 @@ class SettingsDialog(QDialog):
                 (self.cb_theme, s.theme),
                 (self.cb_layout, s.default_layout),
                 (self.cb_default_r0, s.default_r0),
+                (self.cb_display_digits, s.display_digits),
                 (self.cb_bode_view, s.default_bode_view),
                 (self.cb_ring_band, s.ringing_settle_band),
                 (self.cb_spice_grid, s.spice_verify_points),
@@ -253,6 +260,7 @@ class SettingsDialog(QDialog):
             default_r0=float(self.cb_default_r0.currentData()),
             constant_q_default=bool(self.sw_const_q.isChecked()),
             auto_synthesize=bool(self.sw_auto_synth.isChecked()),
+            display_digits=int(self.cb_display_digits.currentData()),
             default_bode_view=str(self.cb_bode_view.currentData()),
             show_derived_points=bool(self.sw_points.isChecked()),
             show_base_overlay=bool(self.sw_base.isChecked()),

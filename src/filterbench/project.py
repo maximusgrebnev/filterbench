@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .active_cascade import ACTIVE_TOPOLOGIES
 from .core import Approximation, FilterType
 from .digital import DIGITAL_METHODS, WINDOWS
 
@@ -78,6 +79,9 @@ def default_params() -> dict[str, Any]:
         "esl_h": 0.5e-9,
         "zero_order": "",
         "cap_nf": 10.0,
+        "active_stage_topo": "auto",
+        "active_eseries_r": None,
+        "active_eseries_c": None,
         "notch_hz": "",
         "notch_q": 5.0,
         "fs_hz": 48000.0,
@@ -248,6 +252,21 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
         "esl_h": _as_finite_float(merged_p.get("esl_h", 0.5e-9), "params.esl_h", lo=0.0, hi=1.0),
         "zero_order": str(merged_p.get("zero_order", "") or ""),
         "cap_nf": _as_finite_float(merged_p["cap_nf"], "params.cap_nf", lo=1e-3, hi=1e7),
+        "active_stage_topo": _as_choice(
+            merged_p.get("active_stage_topo", "auto"),
+            "params.active_stage_topo",
+            ACTIVE_TOPOLOGIES,
+        ),
+        "active_eseries_r": _as_choice(
+            merged_p.get("active_eseries_r", None),
+            "params.active_eseries_r",
+            VALID_ESERIES,
+        ),
+        "active_eseries_c": _as_choice(
+            merged_p.get("active_eseries_c", None),
+            "params.active_eseries_c",
+            VALID_ESERIES,
+        ),
         "notch_hz": str(merged_p.get("notch_hz", "") or ""),
         "notch_q": _as_finite_float(merged_p.get("notch_q", 5.0), "params.notch_q", lo=0.25, hi=1e4),
         "fs_hz": _as_finite_float(merged_p["fs_hz"], "params.fs_hz", lo=1e-3, hi=1e12),

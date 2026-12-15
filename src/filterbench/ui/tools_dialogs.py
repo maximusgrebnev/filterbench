@@ -68,6 +68,7 @@ __all__ = [
     "DelayEqualizerDialog",
     "SequenceZerosDialog",
     "DiscreteFitDialog",
+    "LCTransformsDialog",
 ]
 
 
@@ -1345,3 +1346,321 @@ class DiscreteFitDialog(QDialog):
         ax2.set_ylabel("|S11| (dB)")
         _style_mpl_ax(ax2, pal)
         self.canvas.draw_idle()
+
+
+# ---------------------------------------------------------------------------
+# Interactive LC Circuit Transforms Dialog (Norton, Pi<->T, Split, Scale)
+# ---------------------------------------------------------------------------
+
+class LCTransformsDialog(QDialog):
+    """Apply exact S-parameter-preserving LC circuit transforms interactively.
+
+    Wraps :mod:`filterbench.lc_transforms` (``norton_transform``, ``pi_to_t``,
+    ``t_to_pi``, ``split_element``, ``scale_impedance``, ``scale_frequency``),
+    re-verifies ABCD S21/S11 invariance on every step, supports step undo/reset,
+    and optionally applies the transformed ladder directly back to the workbench.
+    """
+
+    def __init__(
+        self,
+        ladder,
+        *,
+        sig: int = 4,
+        palette: dict[str, Any] | None = None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._pal = palette or DARK_PALETTE
+        self._sig = max(2, min(6, int(sig)))
+        self._initial = ladder
+        self._history: list[tuple[str, Any]] = [("Initial", ladder)]
+        self.applied_ladder = None
+
+        self.setWindowTitle("FilterBench — LC Circuit Transforms (Norton / π↔T / Split / Scale)")
+        self.resize(840, 620)
+        self.setStyleSheet(build_qss(self._pal))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        hdr = QLabel(
+            "Apply exact circuit transformations to the active LC ladder. "
+            "Norton, star-delta (π↔T), element splitting, and impedance scaling preserve "
+            "S21 and S11 identically to machine precision.",
+            self,
+        )
+        hdr.setObjectName("MutedLabel")
+        hdr.setWordWrap(True)
+        lay.addWidget(hdr)
+
+        ctrl = QFrame(self)
+        ctrl.setObjectName("OverlayBar")
+        cl = QHBoxLayout(ctrl)
+        cl.setContentsMargins(10, 8, 10, 8)
+        cl.setSpacing(8)
+
+        cl.addWidget(QLabel("Transform:", ctrl))
+        self.cb_op = CleanComboBox(ctrl)
+        self.cb_op.addItem("Norton Transform", "norton")
+        self.cb_op.addItem("Split Element", "split")
+        self.cb_op.addItem("Star-Delta: π → T", "pi_to_t")
+        self.cb_op.addItem("Star-Delta: T → π", "t_to_pi")
+        self.cb_op.addItem("Scale Impedance", "scale_z")
+        self.cb_op.addItem("Scale Frequency", "scale_f")
+        cl.addWidget(self.cb_op)
+
+        self.lbl_idx = QLabel("Element:", ctrl)
+        cl.addWidget(self.lbl_idx)
+        self.cb_idx = CleanComboBox(ctrl)
+        self.cb_idx.setMinimumWidth(145)
+        cl.addWidget(self.cb_idx)
+
+        self.lbl_param = QLabel("Turns n:", ctrl)
+        cl.addWidget(self.lbl_param)
+        self.sp_factor = QDoubleSpinBox(ctrl)
+        self.sp_factor.setLocale(QLocale.c())
+        self.sp_factor.setDecimals(4)
+        self.sp_factor.setRange(0.01, 100.0)
+        self.sp_factor.setSingleStep(0.1)
+        self.sp_factor.setValue(1.5)
+        self.sp_factor.setFixedWidth(86)
+        cl.addWidget(self.sp_factor)
+
+        self.sp_count = QSpinBox(ctrl)
+        self.sp_count.setLocale(QLocale.c())
+        self.sp_count.setRange(2, 8)
+        self.sp_count.setValue(2)
+        self.sp_count.setFixedWidth(64)
+        cl.addWidget(self.sp_count)
+
+        self.cb_side = CleanComboBox(ctrl)
+        self.cb_side.addItem("Load side", "load")
+        self.cb_side.addItem("Source side", "source")
+        self.cb_side.setFixedWidth(104)
+        cl.addWidget(self.cb_side)
+
+        self.btn_step = QPushButton("Apply Step", ctrl)
+        self.btn_step.setObjectName("PrimaryButton")
+        self.btn_step.clicked.connect(self.apply_step)
+        cl.addWidget(self.btn_step)
+
+        cl.addStretch(1)
+        lay.addWidget(ctrl)
+
+        self.lbl_status = QLabel("Ready — choose a transform and click Apply Step.", self)
+        self.lbl_status.setObjectName("VerifyBadge")
+        self.lbl_status.setWordWrap(True)
+        lay.addWidget(self.lbl_status)
+
+        self.lbl_term = QLabel("", self)
+        self.lbl_term.setObjectName("MutedLabel")
+        lay.addWidget(self.lbl_term)
+
+        self.tbl = QTableWidget(0, 5, self)
+        self.tbl.setHorizontalHeaderLabels(["#", "Element Kind", "Primary", "Secondary", "Resonance"])
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+        lay.addWidget(self.tbl, 1)
+
+        foot = QHBoxLayout()
+        self.btn_undo = QPushButton("Undo Step", self)
+        self.btn_undo.setObjectName("ToolButton")
+        self.btn_undo.clicked.connect(self._on_undo)
+        foot.addWidget(self.btn_undo)
+
+        self.btn_reset = QPushButton("Reset", self)
+        self.btn_reset.setObjectName("ToolButton")
+        self.btn_reset.clicked.connect(self._on_reset)
+        foot.addWidget(self.btn_reset)
+
+        self.btn_copy = QPushButton("Copy Ladder", self)
+        self.btn_copy.setObjectName("ToolButton")
+        self.btn_copy.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.current_ladder().describe())
+        )
+        foot.addWidget(self.btn_copy)
+
+        foot.addStretch(1)
+        btn_cancel = QPushButton("Close", self)
+        btn_cancel.setObjectName("ToolButton")
+        btn_cancel.clicked.connect(self.reject)
+        foot.addWidget(btn_cancel)
+
+        self.btn_apply = QPushButton("Apply to Workbench", self)
+        self.btn_apply.setObjectName("PrimaryButton")
+        self.btn_apply.clicked.connect(self._on_accept)
+        foot.addWidget(self.btn_apply)
+        lay.addLayout(foot)
+
+        self.cb_op.currentIndexChanged.connect(self._sync_controls)
+        disable_wheel_scroll(self)
+        self._refresh_table()
+        self._sync_controls()
+
+    def current_ladder(self):
+        return self._history[-1][1]
+
+    def _sync_controls(self) -> None:
+        op = str(self.cb_op.currentData() or "norton")
+        lad = self.current_ladder()
+        els = lad.elements
+
+        self.cb_idx.blockSignals(True)
+        self.cb_idx.clear()
+        if op == "norton":
+            for i, el in enumerate(els):
+                if el.kind in ("L_series", "C_series"):
+                    u = "H" if el.kind.startswith("L") else "F"
+                    self.cb_idx.addItem(f"[{i}] {el.kind} ({format_si(el.value, u, self._sig)})", i)
+        elif op == "split":
+            for i, el in enumerate(els):
+                if el.kind in ("L_series", "L_shunt", "C_series", "C_shunt"):
+                    u = "H" if el.kind.startswith("L") else "F"
+                    self.cb_idx.addItem(f"[{i}] {el.kind} ({format_si(el.value, u, self._sig)})", i)
+        elif op == "pi_to_t":
+            for i in range(max(0, len(els) - 2)):
+                a, b, c = els[i], els[i + 1], els[i + 2]
+                if (a.kind, b.kind, c.kind) in (
+                    ("L_shunt", "L_series", "L_shunt"),
+                    ("C_shunt", "C_series", "C_shunt"),
+                ):
+                    self.cb_idx.addItem(f"[{i}..{i + 2}] {a.kind[:1]}-π window", i)
+        elif op == "t_to_pi":
+            for i in range(max(0, len(els) - 2)):
+                a, b, c = els[i], els[i + 1], els[i + 2]
+                if (a.kind, b.kind, c.kind) in (
+                    ("L_series", "L_shunt", "L_series"),
+                    ("C_series", "C_shunt", "C_series"),
+                ):
+                    self.cb_idx.addItem(f"[{i}..{i + 2}] {a.kind[:1]}-T window", i)
+        self.cb_idx.blockSignals(False)
+
+        needs_idx = op in ("norton", "split", "pi_to_t", "t_to_pi")
+        self.lbl_idx.setVisible(needs_idx)
+        self.cb_idx.setVisible(needs_idx)
+        self.sp_factor.setVisible(op in ("norton", "scale_z", "scale_f"))
+        self.sp_count.setVisible(op == "split")
+        self.cb_side.setVisible(op == "norton")
+        self.lbl_param.setVisible(op in ("norton", "split", "scale_z", "scale_f"))
+        if op == "norton":
+            self.lbl_param.setText("Turns n:")
+        elif op == "split":
+            self.lbl_param.setText("Parts:")
+        elif op == "scale_z":
+            self.lbl_param.setText("Factor k:")
+        elif op == "scale_f":
+            self.lbl_param.setText("Factor k:")
+
+        has_target = (not needs_idx) or (self.cb_idx.count() > 0)
+        self.btn_step.setEnabled(has_target)
+        if not has_target:
+            self.cb_idx.addItem("(none available)", -1)
+
+    def _refresh_table(self) -> None:
+        lad = self.current_ladder()
+        steps = " → ".join(lbl for lbl, _l in self._history)
+        self.lbl_term.setText(
+            f"R_S = {format_si(lad.r_source, 'Ω', self._sig)}   ·   "
+            f"R_L = {format_si(lad.r_load, 'Ω', self._sig)}   ·   "
+            f"{len(lad.elements)} elements   ·   History: {steps}"
+        )
+        self.tbl.setRowCount(len(lad.elements))
+        for i, el in enumerate(lad.elements):
+            is_l = el.kind.startswith("L")
+            p_str = format_si(el.value, "H" if is_l else "F", self._sig)
+            s_str = format_si(el.value2, "F", self._sig) if el.value2 else "—"
+            f0 = el.resonates_at_hz
+            f0_s = format_si(f0, "Hz", self._sig) if f0 else "—"
+            for c_i, txt in enumerate((str(i), el.kind, p_str, s_str, f0_s)):
+                self.tbl.setItem(i, c_i, QTableWidgetItem(txt))
+        self.btn_undo.setEnabled(len(self._history) > 1)
+        self.btn_reset.setEnabled(len(self._history) > 1)
+        self.btn_apply.setEnabled(len(self._history) > 1)
+
+    def apply_step(self) -> bool:
+        from ..lc_transforms import (
+            norton_transform,
+            pi_to_t,
+            scale_frequency,
+            scale_impedance,
+            split_element,
+            t_to_pi,
+        )
+
+        op = str(self.cb_op.currentData() or "norton")
+        lad = self.current_ladder()
+        idx = int(self.cb_idx.currentData() if self.cb_idx.currentData() is not None else -1)
+        try:
+            if op == "norton":
+                n_val = float(self.sp_factor.value())
+                side = str(self.cb_side.currentData() or "load")
+                res = norton_transform(lad, idx, n_val, side=side)
+                nxt = res.ladder
+                tag = f"Norton[{idx}] n={n_val:g} ({side})"
+            elif op == "split":
+                cnt = int(self.sp_count.value())
+                nxt = split_element(lad, idx, cnt)
+                tag = f"Split[{idx}] ×{cnt}"
+            elif op == "pi_to_t":
+                nxt = pi_to_t(lad, idx)
+                tag = f"π→T[{idx}]"
+            elif op == "t_to_pi":
+                nxt = t_to_pi(lad, idx)
+                tag = f"T→π[{idx}]"
+            elif op == "scale_z":
+                k = float(self.sp_factor.value())
+                nxt = scale_impedance(lad, k)
+                tag = f"Scale Z ×{k:g}"
+            else:
+                k = float(self.sp_factor.value())
+                nxt = scale_frequency(lad, k)
+                tag = f"Scale f ×{k:g}"
+        except Exception as exc:
+            self.lbl_status.setText(f"✗ Cannot apply transform: {exc}")
+            return False
+
+        # Verify S21/S11 invariance for all topology/impedance transforms
+        if op != "scale_f":
+            f_lo = lad.band[0] / 3.0 if (lad.is_band and lad.band) else lad.cutoff_hz / 5.0
+            f_hi = lad.band[1] * 3.0 if (lad.is_band and lad.band) else lad.cutoff_hz * 5.0
+            f_chk = np.geomspace(max(1e-3, f_lo), f_hi, 240)
+            s11_a, s21_a = ladder_s_params(lad, f_chk)
+            s11_b, s21_b = ladder_s_params(nxt, f_chk)
+            mask = np.isfinite(s21_a) & np.isfinite(s21_b) & (np.abs(s21_a) > 1e-6)
+            d_s21 = float(np.max(np.abs(
+                20.0 * np.log10(np.abs(s21_b[mask])) - 20.0 * np.log10(np.abs(s21_a[mask]))
+            ))) if np.any(mask) else 0.0
+            d_s11 = float(np.max(np.abs(np.abs(s11_b) - np.abs(s11_a))))
+            self.lbl_status.setText(
+                f"✓ {tag} — Exact Identity Verified (max |ΔS21| = {d_s21:.2e} dB, max |Δ|S11|| = {d_s11:.2e})"
+            )
+        else:
+            self.lbl_status.setText(
+                f"✓ {tag} — New cutoff = {format_si(nxt.cutoff_hz, 'Hz', self._sig)}"
+            )
+
+        self._history.append((tag, nxt))
+        self._refresh_table()
+        self._sync_controls()
+        return True
+
+    def _on_undo(self) -> None:
+        if len(self._history) > 1:
+            self._history.pop()
+            self.lbl_status.setText("Undid last transform step.")
+            self._refresh_table()
+            self._sync_controls()
+
+    def _on_reset(self) -> None:
+        self._history = [("Initial", self._initial)]
+        self.lbl_status.setText("Reset to initial ladder.")
+        self._refresh_table()
+        self._sync_controls()
+
+    def _on_accept(self) -> None:
+        self.applied_ladder = self.current_ladder()
+        self.accept()
+

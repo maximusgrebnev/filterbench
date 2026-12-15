@@ -493,23 +493,8 @@ def _emit_notch(st, k: int, vin: str, lines: list[str]) -> str:
     return o
 
 
-def _emit_mfb_tt(m, k: int, vin: str, lines: list[str]) -> str:
-    """MFB band-pass as its equivalent Tow-Thomas block (3 op-amps).
-
-    Block equations (identical to the Tow-Thomas nodal set, hence to the
-    MFB stage polynomial):
-        V1·(1/R3 + sC1) = −(Vin/R1 + V3/R2)     (A1, band-pass output V1)
-        V2 = −V1/(s·R4·C2)                       (A2)
-        V3 = −(R6/R5)·V2                         (A3, feedback sets w0)
-    Each summing node is a real node whose KCL *is* the equation (the G
-    sources inject the input currents; the shunt R/C set the admittance;
-    the unity E copies the node to the op-amp output).  Synthesis:
-    ``tow_thomas(w0, q, |centre_gain|, C, lp_gain=1)`` reproduces the MFB
-    slot's R1, bandwidth, w0² and centre gain exactly (verified <=2e-16).
-    """
-    from .topology import tow_thomas
-    tt = tow_thomas(m.omega0, m.q, bp_gain=abs(m.centre_gain),
-                    cap=m.C, lp_gain=1.0)
+def _emit_tow_thomas(tt, output: str, k: int, vin: str, lines: list[str]) -> str:
+    """Emit a physical Tow-Thomas 3-op-amp biquad returning the requested output node."""
     sa, sb, sc = f"sa{k}", f"sb{k}", f"sc{k}"
     v1, v2, v3 = f"v1{k}", f"v2{k}", f"v3{k}"
     lines += [
@@ -525,7 +510,82 @@ def _emit_mfb_tt(m, k: int, vin: str, lines: list[str]) -> str:
         f"Rt6{k} {sc} 0 {_v(tt.R6)}",
         f"Et3{k} {v3} 0 {sc} 0 1",
     ]
-    return v1
+    if output == "bp":
+        return v1
+    if output == "lp":
+        return v3
+    raise ValueError(f"Tow-Thomas SPICE emitter does not support output {output!r}")
+
+
+def _emit_akerberg_mossberg(am, output: str, k: int, vin: str, lines: list[str]) -> str:
+    """Emit a physical Akerberg-Mossberg 3-op-amp biquad (Raut & Swamy Fig. 8.29)."""
+    sa, sb, sc = f"sa{k}", f"sb{k}", f"sc{k}"
+    v1, v2, v3 = f"v1{k}", f"v2{k}", f"v3{k}"
+    lines += [
+        f"Gam1{k} {sa} 0 {vin} 0 {_v(1.0 / am.R)}",
+        f"Gam2{k} {sa} 0 {v3} 0 {_v(1.0 / am.R2)}",
+        f"Ram1{k} {sa} 0 {_v(am.R1)}",
+        f"Cam1{k} {sa} 0 {_v(am.C1)}",
+        f"Eam1{k} {v1} 0 {sa} 0 1",
+        f"Gamr{k} {sb} 0 {v1} 0 {_v(1.0 / am.r)}",
+        f"Cam2{k} {sb} 0 {_v(am.C2)}",
+        f"Eam2{k} {v2} 0 {sb} 0 1",
+        f"Gamr2{k} {sc} 0 {v2} 0 {_v(1.0 / am.r2)}",
+        f"Ramr1{k} {sc} 0 {_v(am.r1)}",
+        f"Eam3{k} {v3} 0 {sc} 0 1",
+    ]
+    if output == "bp":
+        return v1
+    if output == "lp":
+        return v3
+    raise ValueError(f"Akerberg-Mossberg SPICE emitter does not support output {output!r}")
+
+
+def _emit_svf(sv, output: str, k: int, vin: str, lines: list[str]) -> str:
+    """Emit a physical 3-op-amp State-Variable Filter (KHN) returning lp/bp/hp node.
+
+    Summer KCL at ``sh``: V_hp = -(Rf/Rin)·Vin + (Rf/Rq)·V_bp - (Rf/Rb)·V_lp,
+    Integrator 1: V_bp = -V_hp/(s·Rint·Cint), Integrator 2: V_lp = -V_bp/(s·Rint·Cint).
+    Reproduces ``LP = -a/D``, ``BP = +a·tau·s/D``, ``HP = -a·tau^2·s^2/D`` exactly.
+    """
+    sh, sb, sl = f"sh{k}", f"sb{k}", f"sl{k}"
+    vhp, vbp, vlp = f"vhp{k}", f"vbp{k}", f"vlp{k}"
+    lines += [
+        f"Gsvin{k} {sh} 0 {vin} 0 {_v(1.0 / sv.Rin)}",
+        f"Gsvq{k} {sh} 0 0 {vbp} {_v(1.0 / sv.Rq)}",
+        f"Gsvb{k} {sh} 0 {vlp} 0 {_v(1.0 / sv.Rb)}",
+        f"Rsvf{k} {sh} 0 {_v(sv.Rf)}",
+        f"Esvh{k} {vhp} 0 {sh} 0 1",
+        f"Gsvi1{k} {sb} 0 {vhp} 0 {_v(1.0 / sv.Rint)}",
+        f"Csv1{k} {sb} 0 {_v(sv.Cint)}",
+        f"Esvb{k} {vbp} 0 {sb} 0 1",
+        f"Gsvi2{k} {sl} 0 {vbp} 0 {_v(1.0 / sv.Rint)}",
+        f"Csv2{k} {sl} 0 {_v(sv.Cint)}",
+        f"Esvl{k} {vlp} 0 {sl} 0 1",
+    ]
+    if output == "lp":
+        return vlp
+    if output == "bp":
+        return vbp
+    if output == "hp":
+        return vhp
+    raise ValueError(f"SVF SPICE emitter does not support output {output!r}")
+
+
+def _emit_mfb_lp_tt(m, k: int, vin: str, lines: list[str]) -> str:
+    """MFB low-pass as its equivalent Tow-Thomas LP block (exact s-polynomial)."""
+    from .topology import tow_thomas
+    dc_gain = m.R2 / m.R1
+    tt = tow_thomas(m.omega0, m.q, bp_gain=m.q, lp_gain=dc_gain, cap=m.C1)
+    return _emit_tow_thomas(tt, "lp", k, vin, lines)
+
+
+def _emit_mfb_tt(m, k: int, vin: str, lines: list[str]) -> str:
+    """MFB band-pass as its equivalent Tow-Thomas block (3 op-amps)."""
+    from .topology import tow_thomas
+    tt = tow_thomas(m.omega0, m.q, bp_gain=abs(m.centre_gain),
+                    cap=m.C, lp_gain=1.0)
+    return _emit_tow_thomas(tt, "bp", k, vin, lines)
 
 
 def _emit_gain_stage(st, k: int, vin: str, lines: list[str]) -> str:
@@ -577,9 +637,10 @@ def active_spice_netlist(cascade, ac_decades: int = 100,
     ``.ac`` — both accept; the model disclosures live in
     :data:`_ACTIVE_MODEL_NOTES` and are written into the header.
     """
-    from .active_cascade import (FirstOrderHP, GainStage, NotchSection,
+    from .active_cascade import (BiquadStage, FirstOrderHP, GainStage, NotchSection,
                                  SallenKeyHP, SallenKeyLP)
-    from .topology import FirstOrderRC, MFBBP
+    from .topology import (AkerbergMossberg, FirstOrderRC, MFBBP, MFBLP,
+                           StateVariable, TowThomas)
 
     desc = [ln.strip() for ln in cascade.describe().splitlines()
             if ln.strip()]
@@ -600,7 +661,7 @@ def active_spice_netlist(cascade, ac_decades: int = 100,
     for k, st in enumerate(cascade.stages, start=1):
         note = stage_notes[k - 1] if k - 1 < len(stage_notes) \
             else type(st).__name__
-        if isinstance(st, MFBBP):
+        if isinstance(st, (MFBLP, MFBBP)):
             note += ("  [exported as equivalent Tow-Thomas block — see "
                      "header notes]")
         lines.append(f"* {note}")
@@ -610,8 +671,21 @@ def active_spice_netlist(cascade, ac_decades: int = 100,
             vin = _emit_sk_lp(st, k, vin, lines)
         elif isinstance(st, SallenKeyHP):
             vin = _emit_sk_hp(st, k, vin, lines)
+        elif isinstance(st, MFBLP):
+            vin = _emit_mfb_lp_tt(st, k, vin, lines)
         elif isinstance(st, MFBBP):
             vin = _emit_mfb_tt(st, k, vin, lines)
+        elif isinstance(st, BiquadStage):
+            if isinstance(st.biquad, TowThomas):
+                vin = _emit_tow_thomas(st.biquad, st.output, k, vin, lines)
+            elif isinstance(st.biquad, AkerbergMossberg):
+                vin = _emit_akerberg_mossberg(st.biquad, st.output, k, vin, lines)
+            elif isinstance(st.biquad, StateVariable):
+                vin = _emit_svf(st.biquad, st.output, k, vin, lines)
+            else:
+                raise ValueError(
+                    f"stage {k}: unknown biquad {type(st.biquad).__name__}"
+                )
         elif isinstance(st, FirstOrderHP):
             vin = _emit_first_order_hp(st, k, vin, lines)
         elif isinstance(st, FirstOrderRC):
