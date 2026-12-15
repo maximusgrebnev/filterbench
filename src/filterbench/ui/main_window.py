@@ -1,0 +1,4676 @@
+"""Modern RF/EDA PySide6 desktop workbench for FilterBench.
+
+Combines an IDE-style 3-pane layout (toggleable Left Inspector, Center
+Circuit/BOM/Logs + Charts workbench, toggleable Right Context Help sidebar),
+four calibrated themes (Dark Navy, Dark Gray, Light, Light Gray), grouped
+built-in and custom user presets, pending-synthesis change detection,
+interactive click-to-edit schematic & BOM components with live plot/panel
+sync, full-pane Bode sub-chart inspection, integrated tabbed documentation,
+and JSON project workspace persistence (.fbench.json).
+"""
+from __future__ import annotations
+
+import datetime
+import html
+import math
+import os
+import sys
+from dataclasses import replace as _dc_replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PySide6.QtCore import QEvent, QLocale, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+    QPainter,
+    QStandardItem,
+    QStandardItemModel,
+)
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import __version__
+from ..core import (
+    Approximation,
+    FilterSpec,
+    FilterType,
+    MaxOrderError,
+    RingingMetrics,
+    TimeResponse,
+    analyze,
+    analyze_ringing,
+    auto_order,
+    design_prototype,
+    impulse_response,
+    step_response,
+)
+from ..digital import DIGITAL_METHODS, WINDOWS, design_fir, design_iir
+from ..exports import timestamped_filename
+from ..pdf_report import PDFReportData, export_pdf_report
+from ..presets import (
+    all_presets,
+    delete_user_preset,
+    grouped_presets,
+    is_builtin_preset,
+    save_user_preset,
+)
+from ..project import (
+    PROJECT_EXTENSION,
+    FilterProject,
+    ProjectFileError,
+    default_project,
+    load_project,
+    save_project,
+)
+from ..schematic import (
+    BOMRow,
+    SchematicDocument,
+    Symbol,
+    format_si,
+    schematic_from_active_cascade,
+    schematic_from_lc_ladder,
+    schematic_from_st_ladder,
+)
+from ..settings import (
+    AppSettings,
+    default_settings,
+    default_settings_path,
+    load_settings,
+    save_settings,
+)
+from .branding import create_app_icon, render_logo_pixmap
+from .component_dialog import (
+    ComponentEditDialog,
+    ComponentEditResult,
+    ManagePresetsDialog,
+    SavePresetDialog,
+)
+from .controls import (
+    BlueCheckBox,
+    CleanComboBox,
+    ToastNotification,
+    ToggleSwitch,
+    make_gear_icon,
+    make_sidebar_icon,
+    make_undo_icon,
+)
+from .docs_dialog import DocsDialog
+from .plot_canvas import PlotCanvas
+from .schematic_widget import SchematicWidget
+from .settings_dialog import SettingsDialog
+from .theme import (
+    DARK_PALETTE,
+    LIGHT_PALETTE,
+    THEME_ORDER,
+    THEMES,
+    build_qss,
+    get_palette,
+)
+
+# Backwards-compatible alias
+HelpDialog = DocsDialog
+
+
+# ---------------------------------------------------------------------------
+# Contextual help texts (keys pinned by tests/test_gui.py)
+# ---------------------------------------------------------------------------
+
+HELP: dict[str, str] = {
+    "domain": (
+        "<b>Domain</b><br>"
+        "• <b>Analog</b>: continuous-time s-domain prototype with live Passive LC "
+        "ladder or Active Op-Amp cascade synthesis &amp; schematic.<br>"
+        "• <b>Digital IIR</b>: analog prototype mapped to the z-plane (bilinear "
+        "prewarped, impulse-invariant, step-invariant, or matched-z).<br>"
+        "• <b>Digital FIR</b>: linear-phase windowed-sinc FIR filter."
+    ),
+    "approx": (
+        "<b>Approximation family</b><br>"
+        "• <b>Butterworth</b>: maximally flat passband, −3.01 dB at cutoff.<br>"
+        "• <b>Chebyshev I</b>: equiripple passband (Rp dB), steeper roll-off.<br>"
+        "• <b>Chebyshev II</b>: flat passband, equiripple stopband (Rs dB).<br>"
+        "• <b>Elliptic (Cauer)</b>: sharpest transition; odd orders 3..11 "
+        "synthesize exact Classic LC Tank ladders via Darlington extraction.<br>"
+        "• <b>Bessel</b>: maximally flat group delay.<br>"
+        "• <b>Gaussian</b>: minimal step overshoot.<br>"
+        "• <b>Legendre (Optimum-L)</b>: steepest monotonic all-pole roll-off."
+    ),
+    "type": (
+        "<b>Response type</b>: Low-Pass, High-Pass, Band-Pass, or Band-Stop."
+    ),
+    "order": (
+        "<b>Order N</b>: prototype order (1..64). Check <b>Auto</b> to compute "
+        "the minimum order meeting Rp, Rs, and f_stop."
+    ),
+    "asym": (
+        "<b>Asymmetrical Band-Pass</b>: independent LP (order N) · HP "
+        "(order N_hi) cascade for unequal upper/lower skirts."
+    ),
+    "order_hi": (
+        "<b>HP-leg order</b>: high-pass leg order for an asymmetrical bandpass cascade."
+    ),
+    "cutoff": (
+        "<b>Cutoff / lower edge</b>: −3 dB (or −Rp / −Rs) corner frequency. "
+        "Choose SI units inline (<b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "cutoff2": (
+        "<b>Upper band edge</b>: upper passband or stopband edge for band filters "
+        "(<b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "rp": (
+        "<b>Passband ripple Rp (dB)</b>: ripple depth for Chebyshev I &amp; Elliptic."
+    ),
+    "rs": (
+        "<b>Stopband attenuation Rs (dB)</b>: stopband floor for Chebyshev II, "
+        "Elliptic, and auto-order calculations."
+    ),
+    "fstop": (
+        "<b>Stopband edge</b>: target stopband frequency used when Auto order is checked "
+        "(<b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "fs": (
+        "<b>Sample rate fs</b>: digital sampling frequency (Nyquist = fs/2; "
+        "selectable <b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "method": (
+        "<b>s-to-z transform</b>: bilinear (prewarped, exact edges), "
+        "impulse-invariant (T-scaled h_d[n]=T·h_a(nT)), step-invariant (ZOH), "
+        "or matched-z (gain matched at Nyquist-bounded peak anchor)."
+    ),
+    "taps": (
+        "<b>FIR taps</b>: impulse response length (odd required for HP / BS)."
+    ),
+    "window": (
+        "<b>FIR window</b>: rectangular, Hann, Hamming, Blackman, or Kaiser."
+    ),
+    "beta": (
+        "<b>Kaiser β</b>: sidelobe/mainlobe tradeoff parameter for the Kaiser window."
+    ),
+    "analog_mode": (
+        "<b>Analog Topology</b>: choose doubly-terminated Passive LC (Min-Inductor π or "
+        "Min-Capacitor T), Singly-Terminated LC (Load / Source / Current), or an Active Op-Amp Cascade."
+    ),
+    "r0": (
+        "<b>Reference Impedance R0</b>: source and load termination impedance for passive LC ladders "
+        "(selectable <b>mΩ, Ω, kΩ, MΩ</b> — typically 50 Ω RF, 75 Ω video, 600 Ω audio, or kΩ high-Z)."
+    ),
+    "ql": (
+        "<b>Inductor Quality Factor Q_L</b>: models finite coil winding/core loss. "
+        "Rounds passband corners and raises stopband notch floors."
+    ),
+    "qc": (
+        "<b>Capacitor Quality Factor Q_C</b>: models finite dielectric dissipation factor (tan δ = 1/Q_C)."
+    ),
+    "q_const": (
+        "<b>Constant-Q RF Model</b>: when checked, uses frequency-dependent R_L(ω)=ωL/Q_L and "
+        "G_C(ω)=ωC/Q_C across the sweep. Uncheck for fixed-f0 linear-AC SPICE ESR."
+    ),
+    "eseries_l": (
+        "<b>Inductor E-Series</b>: snap synthesized inductor values to IEC 60063 standard decades "
+        "(E6–E96) independently of capacitors."
+    ),
+    "eseries_c": (
+        "<b>Capacitor E-Series</b>: snap synthesized capacitor values to IEC 60063 standard decades "
+        "(E6–E96) independently of inductors."
+    ),
+    "cap_nf": (
+        "<b>Active Base Capacitance</b>: anchor capacitor value used to size resistors in "
+        "Sallen-Key, MFB, and Notch op-amp stages (selectable <b>pF, nF, µF, mF</b>)."
+    ),
+    "preset": (
+        "<b>Grouped Presets</b>: load from built-in RF, Active, IIR, and FIR designs grouped "
+        "by domain/type, click <b>+</b> to save your current configuration as a custom preset (marked ★), "
+        "or click <b>−</b> (or <b>File → Manage Custom Presets…</b>) to remove user-added presets. "
+        "Built-in presets are protected and always kept."
+    ),
+    "layout": (
+        "<b>Workbench Layout &amp; IDE Panes</b>: switch between Split (Circuit | Charts), Stack "
+        "(Circuit / Charts), Circuit Full, or Charts Full. Use the Left Sidebar (<b>Ctrl/Cmd+B</b>) "
+        "and Right Context Help (<b>Shift+F1</b>) toolbar buttons to toggle sidebars."
+    ),
+    "theme": (
+        "<b>Visual Theme</b>: switch between Dark (Navy), Dark Gray, Light, and Light Gray palettes "
+        "across all panels, schematics, charts, and documentation."
+    ),
+    "bode_view": (
+        "<b>Full-Pane Bode Control</b>: switch between stacked All view or expand Magnitude, "
+        "Phase, or Group Delay individually to 100% pane height."
+    ),
+    "edit_parts": (
+        "<b>Interactive Schematic &amp; BOM Editing</b>: click any inductor, capacitor, resistor, "
+        "or active stage directly on the schematic — or double-click any BOM row — to edit its "
+        "exact SI value, E-series snap, or Q factor with live Left Panel, BOM, and plot updates."
+    ),
+    "project": (
+        "<b>Project Workspaces (.fbench.json)</b>: save and restore complete workbench sessions "
+        "(specs, real-world parts, layout, theme, sidebars, and Bode mode) or reset with New."
+    ),
+    "logs": (
+        "<b>App Logs &amp; CLI Output</b>: shows timestamped synthesis reports, verification metrics, "
+        "component edits, Monte Carlo results, and the exact reproducible <code>filterbench</code> CLI command."
+    ),
+    "batch": (
+        "<b>Batch CLI &amp; Production Mode</b>: run FilterBench headlessly across hundreds of filter "
+        "specs using shell <code>xargs -P</code> or Python <code>ProcessPoolExecutor</code> with "
+        "<code>MPLBACKEND=Agg</code>, <code>OMP_NUM_THREADS=1</code>, and <code>--no-plot-file</code>, "
+        "enforcing ABCD, passivity, Monte Carlo, and MNA SPICE quality gates. "
+        "See <b>Docs → Batch &amp; Production</b> and <code>docs/BATCH_AND_PRODUCTION.md</code>."
+    ),
+    "export": (
+        "<b>SPICE Netlist Export (simulation-verified)</b><br>"
+        "Exports a linear-AC SPICE netlist (.cir) compatible with ngspice/LTspice "
+        "and verifies it by re-parsing and simulating through FilterBench's built-in "
+        "MNA AC solver before shipping. All GUI exports automatically include a "
+        "<code>YYYYMMDD_HHMMSS</code> date/time stamp in the default filename.<br><br>"
+        "<b>Active cascade model disclosures:</b><br>"
+        "• Ideal op-amps are emitted as VCVS (E sources); inverting gain blocks as G+E pairs.<br>"
+        "• Passive 1st-order RC/CR stages are isolated by unity buffers (E=1).<br>"
+        "• MFB band-pass sections export as their mathematically identical 3-op-amp "
+        "Tow-Thomas equivalent block.<br>"
+        "• Passive LC exports include explicit inductor R_s and capacitor ESR loss resistors."
+    ),
+    "ringing": (
+        "<b>Filter Ringing (Impulse Response)</b><br>"
+        "Filter ringing is the filter's damped oscillatory response <code>h(t)</code> to a unit "
+        "impulse signal. Open the <b>Time &amp; Ringing</b> chart tab to view the impulse waveform, "
+        "±2% settling band, 1st ringing lobe (% of peak), linear-phase FIR pre-ringing, ringing "
+        "frequency <code>f_ring</code>, and 2% settling time.<br><br>"
+        "• <b>Gaussian / 1st-order RC</b>: 0% ringing (aperiodic).<br>"
+        "• <b>Bessel</b>: minimal ringing (&lt; 3%), flat group delay.<br>"
+        "• <b>Butterworth</b>: moderate ringing (~15–20%).<br>"
+        "• <b>Chebyshev / Elliptic</b>: strong ringing traded for sharp stopband roll-off."
+    ),
+}
+
+HELP_TITLES: dict[str, str] = {
+    "domain": "Filter Domain",
+    "approx": "Approximation Family",
+    "type": "Response Type",
+    "order": "Filter Order (N)",
+    "asym": "Asymmetrical Cascade",
+    "order_hi": "HP-Leg Order",
+    "cutoff": "Cutoff / Lower Edge",
+    "cutoff2": "Upper Band Edge",
+    "rp": "Passband Ripple (Rp)",
+    "rs": "Stopband Attenuation (Rs)",
+    "fstop": "Stopband Edge (f_stop)",
+    "fs": "Sample Rate (f_s)",
+    "method": "IIR s-to-z Transform",
+    "taps": "FIR Tap Count",
+    "window": "FIR Window",
+    "beta": "Kaiser β Parameter",
+    "analog_mode": "Analog Circuit Topology",
+    "r0": "Impedance (R0)",
+    "ql": "Inductor Q_L",
+    "qc": "Capacitor Q_C",
+    "q_const": "Loss Model (Constant-Q vs ESR)",
+    "eseries_l": "Inductor E-Series",
+    "eseries_c": "Capacitor E-Series",
+    "cap_nf": "Active Base Capacitor",
+    "preset": "Grouped Presets",
+    "layout": "IDE Layout & Panes",
+    "theme": "Color Themes",
+    "bode_view": "Full-Pane Bode View",
+    "edit_parts": "Schematic & BOM Editing",
+    "project": "Project Workspace",
+    "logs": "App Logs & CLI Sync",
+    "batch": "Batch CLI & Production",
+    "export": "Verified SPICE & Exports",
+    "ringing": "Filter Ringing (Impulse)",
+}
+
+HELP_DOCS_TAB: dict[str, str] = {
+    "domain": "overview",
+    "approx": "math",
+    "type": "math",
+    "order": "math",
+    "asym": "math",
+    "order_hi": "math",
+    "cutoff": "overview",
+    "cutoff2": "overview",
+    "rp": "math",
+    "rs": "math",
+    "fstop": "math",
+    "fs": "overview",
+    "method": "cli_exports",
+    "taps": "examples",
+    "window": "examples",
+    "beta": "examples",
+    "analog_mode": "math",
+    "r0": "realworld",
+    "ql": "realworld",
+    "qc": "realworld",
+    "q_const": "realworld",
+    "eseries_l": "realworld",
+    "eseries_c": "realworld",
+    "cap_nf": "math",
+    "preset": "examples",
+    "layout": "overview",
+    "theme": "overview",
+    "bode_view": "realworld",
+    "edit_parts": "realworld",
+    "project": "overview",
+    "logs": "cli_exports",
+    "batch": "batch",
+    "export": "cli_exports",
+    "ringing": "realworld",
+}
+
+CHART_DESC = {
+    "bode": (
+        "S21 / |H(f)| transmission, S11 return loss, ideal Base overlay, and derived synthesis markers "
+        "(fc, notches, S11 min, peak delay). Hover inside any chart for live on-chart snap tracking."
+    ),
+    "smith": (
+        "Smith chart of input reflection coefficient S11 (normalized to R0) with exact "
+        "constant-r circles and constant-x circular arcs."
+    ),
+    "polar": (
+        "Polar trajectory of H(jω): radius = |H(jω)|, angle = phase. Cutoff frequency is marked."
+    ),
+    "pz": (
+        "s-plane (analog, ωc reference circle) or z-plane (digital IIR, unit circle) "
+        "pole-zero map, or FIR impulse response taps."
+    ),
+    "time": (
+        "Unit step response (overshoot, 10–90% rise time) and Impulse Response / Filter Ringing "
+        "(1st ringing lobe, FIR pre-ringing, ringing frequency, and ±2% decay settling band)."
+    ),
+}
+
+
+def default_documents_dir() -> Path:
+    """Return the user's Documents folder (e.g. ``~/Documents``), falling back to ``~``."""
+    loc = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+    if loc:
+        p = Path(loc)
+        if p.exists() and p.is_dir():
+            return p
+    fallback = Path.home() / "Documents"
+    if fallback.exists() and fallback.is_dir():
+        return fallback
+    return Path.home()
+
+
+def _default_spice_name(
+    spec: FilterSpec,
+    realized_order: int,
+    *,
+    timestamp: bool = False,
+    now: datetime.datetime | None = None,
+) -> str:
+    """Default SPICE export filename for an analog FilterSpec."""
+    if spec.asymmetric and spec.order_hi is not None:
+        ord_tag = f"{spec.order}x{spec.order_hi}"
+    else:
+        ord_tag = str(realized_order)
+    stem = f"filterbench_{spec.approx.value}_{spec.ftype.value}_{ord_tag}"
+    if timestamp:
+        return timestamped_filename(stem, ".cir", now=now)
+    return f"{stem}.cir"
+
+
+# ---------------------------------------------------------------------------
+# macOS-friendly non-truncating widgets
+# ---------------------------------------------------------------------------
+
+_PRESET_ROLE_IS_USER = Qt.UserRole + 1
+_PRESET_ROLE_LABEL = Qt.UserRole + 2
+_PRESET_ROLE_IS_ITEM = Qt.UserRole + 3
+
+
+def available_analog_topologies(
+    approx: Approximation,
+    ftype: FilterType,
+    *,
+    asymmetric: bool = False,
+) -> list[tuple[str, str]]:
+    """Return valid ``(label, mode_key)`` analog topologies for ``(approx, ftype, asymmetric)``.
+
+    Mirrors Commercial Filter CAD' dynamic topology list so only physically realizable,
+    supported topologies appear for the active Approximation × Band Class.
+    """
+    is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+    if asymmetric and ftype is FilterType.BANDPASS:
+        return [("Active Op-Amp Cascade", "active")]
+
+    if approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
+        if is_band:
+            return [
+                ("Classical LC (Min Inductor π)", "lc_pi"),
+                ("Classical LC (Min Capacitor T)", "lc_t"),
+                ("Active Op-Amp Cascade", "active"),
+            ]
+        return [
+            ("LC — Min Inductor (π)", "lc_pi"),
+            ("LC — Min Capacitor (T)", "lc_t"),
+            ("Active Op-Amp Cascade", "active"),
+        ]
+
+    if approx in (Approximation.BUTTERWORTH, Approximation.CHEBYSHEV1):
+        lc_label = "Classical LC Ladder" if is_band else "Classical LC Ladder (Series-1st)"
+        return [
+            (lc_label, "lc_pi"),
+            ("Singly-Term LC (Load)", "st_load"),
+            ("Singly-Term LC (Source)", "st_source"),
+            ("Singly-Term LC (Current)", "st_current"),
+            ("Active Op-Amp Cascade", "active"),
+        ]
+
+    # Bessel, Gaussian, Legendre: Singly-Terminated LC + Active Op-Amp Cascade
+    return [
+        ("Singly-Term LC (Load)", "st_load"),
+        ("Singly-Term LC (Source)", "st_source"),
+        ("Singly-Term LC (Current)", "st_current"),
+        ("Active Op-Amp Cascade", "active"),
+    ]
+
+
+class _PresetItemDelegate(QStyledItemDelegate):
+    """Aligns all preset names vertically in the popup and shifts custom ★ to the right."""
+
+    def __init__(self, parent: QWidget | None = None, palette: dict[str, Any] | None = None):
+        super().__init__(parent)
+        self._pal: dict[str, Any] = palette or DARK_PALETTE
+
+    def set_palette(self, palette: dict[str, Any]) -> None:
+        self._pal = palette
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        is_item = bool(index.data(_PRESET_ROLE_IS_ITEM))
+        is_user = bool(index.data(_PRESET_ROLE_IS_USER))
+        if not is_item:
+            super().paint(painter, option, index)
+            return
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        clean_label = str(index.data(_PRESET_ROLE_LABEL) or opt.text)
+        # Render every preset item (built-in AND custom) at the exact same popup indent
+        opt.text = f"  {clean_label}"
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+
+        if is_user:
+            # Paint the favorite star cleanly shifted to the right edge of the row
+            painter.save()
+            selected = bool(opt.state & (QStyle.State_Selected | QStyle.State_MouseOver))
+            star_color = (
+                QColor("#FFFFFF")
+                if selected
+                else QColor("#FF9F0A" if self._pal.get("is_dark", True) else "#D97706")
+            )
+            painter.setPen(star_color)
+            painter.setFont(opt.font)
+            star_rect = opt.rect.adjusted(0, 0, -12, 0)
+            painter.drawText(star_rect, Qt.AlignRight | Qt.AlignVCenter, "★")
+            painter.restore()
+
+
+class _AutoPopupComboBox(CleanComboBox):
+    """CleanComboBox that expands across form columns and never clips its popup items."""
+
+    def __init__(self, parent: QWidget | None = None, *, min_chars: int = 8):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(min_chars)
+        self.setMinimumWidth(110)
+
+    def required_popup_width(self) -> int:
+        fm = QFontMetrics(self.view().font())
+        max_w = 0
+        for i in range(self.count()):
+            max_w = max(max_w, fm.horizontalAdvance(self.itemText(i)))
+        return max(self.width(), max_w + 56)
+
+
+class _CleanDoubleSpinBox(QDoubleSpinBox):
+    """QDoubleSpinBox with C-locale decimals and trimmed trailing zeros."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setLocale(QLocale.c())
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(78)
+
+    def textFromValue(self, value: float) -> str:
+        text = f"{value:.{self.decimals()}f}"
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return text
+
+
+FREQ_UNITS: tuple[tuple[str, float], ...] = (
+    ("mHz", 1e-3),
+    ("Hz", 1.0),
+    ("kHz", 1e3),
+    ("MHz", 1e6),
+    ("GHz", 1e9),
+)
+OHM_UNITS: tuple[tuple[str, float], ...] = (
+    ("mΩ", 1e-3),
+    ("Ω", 1.0),
+    ("kΩ", 1e3),
+    ("MΩ", 1e6),
+)
+# Base unit is nF so .value() / .setValue() match the canonical cap_nf parameter schema.
+CAP_NF_UNITS: tuple[tuple[str, float], ...] = (
+    ("pF", 1e-3),
+    ("nF", 1.0),
+    ("µF", 1e3),
+    ("mF", 1e6),
+)
+
+
+class _UnitSpinBox(QWidget):
+    """Numeric spinbox paired with an inline SI unit selector (Hz/kHz/MHz/GHz, mΩ/Ω/kΩ/MΩ, pF/nF/µF/mF).
+
+    - ``value()`` always returns the physical quantity in the widget's canonical
+      base unit (Hz for frequencies, Ω for impedance, nF for active base cap).
+    - ``setValue(base_val)`` accepts canonical base units and auto-selects the
+      most readable SI unit (e.g. ``58e6`` -> ``58`` ``[MHz]``, ``48000`` -> ``48`` ``[kHz]``).
+    - Changing the unit dropdown interactively multiplies the displayed number by
+      the selected unit and emits ``valueChanged(base_value)``.
+    - Programmatic ``set_unit(label, preserve_value=True)`` rescales the displayed
+      number without changing the physical quantity.
+    """
+
+    valueChanged = Signal(float)
+
+    def __init__(
+        self,
+        units: tuple[tuple[str, float], ...],
+        *,
+        min_base: float,
+        max_base: float,
+        default_base: float,
+        decimals: int = 6,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("RowWrap")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        self._units = list(units)
+        self._min_base = float(min_base)
+        self._max_base = float(max_base)
+        self._internal = False
+        self._last_base = float(default_base)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        self.spin = _CleanDoubleSpinBox(self)
+        self.spin.setDecimals(decimals)
+        self.spin.setStepType(QAbstractSpinBox.AdaptiveDecimalStepType)
+        self.spin.setMinimumWidth(74)
+
+        self.unit_combo = CleanComboBox(self, min_popup_width=78)
+        self.unit_combo.setObjectName("UnitCombo")
+        self.unit_combo.setFixedWidth(70)
+        for lbl, scale in self._units:
+            self.unit_combo.addItem(lbl, float(scale))
+
+        lay.addWidget(self.spin, 1)
+        lay.addWidget(self.unit_combo, 0)
+        self.setFocusProxy(self.spin)
+
+        self.spin.valueChanged.connect(self._on_spin_changed)
+        self.unit_combo.currentIndexChanged.connect(self._on_unit_changed)
+
+        self.setValue(default_base)
+
+    def _best_unit_index(self, base_val: float) -> int:
+        av = abs(base_val)
+        best = 0
+        for idx, (_lbl, sc) in enumerate(self._units):
+            if av >= sc * (1.0 - 1e-12):
+                best = idx
+        return best
+
+    def _update_spin_range(self, scale: float) -> None:
+        self.spin.setRange(self._min_base / scale, self._max_base / scale)
+
+    def unit(self) -> str:
+        """Currently selected SI unit label (e.g. 'MHz', 'kΩ', 'nF')."""
+        return str(self.unit_combo.currentText())
+
+    def unit_scale(self) -> float:
+        """Multiplier from displayed spin value to canonical base unit."""
+        data = self.unit_combo.currentData()
+        return float(data) if data is not None else 1.0
+
+    def available_units(self) -> list[str]:
+        """All selectable SI unit labels for this control."""
+        return [lbl for lbl, _sc in self._units]
+
+    def display_value(self) -> float:
+        """Displayed numeric value in the currently selected SI unit."""
+        return float(self.spin.value())
+
+    def value(self) -> float:
+        """Physical quantity in canonical base units (Hz, Ω, or nF)."""
+        return float(self.spin.value()) * self.unit_scale()
+
+    def setValue(self, base_value: float, *, auto_unit: bool = True) -> None:
+        """Set physical value in canonical base units, auto-picking a clean SI unit."""
+        clamped = max(self._min_base, min(self._max_base, float(base_value)))
+        prev = self._last_base
+        idx = self._best_unit_index(clamped) if auto_unit else self.unit_combo.currentIndex()
+        scale = self._units[idx][1]
+        self._internal = True
+        try:
+            self.unit_combo.setCurrentIndex(idx)
+            self._update_spin_range(scale)
+            self.spin.setValue(clamped / scale)
+            self._last_base = self.value()
+        finally:
+            self._internal = False
+        if abs(self._last_base - prev) > 1e-15 * max(1.0, abs(prev), abs(self._last_base)):
+            self.valueChanged.emit(self._last_base)
+
+    def set_unit(self, label: str, *, preserve_value: bool = False) -> bool:
+        """Select a unit by label (e.g. 'MHz', 'kΩ', 'pF').
+
+        When ``preserve_value`` is False (default, matching interactive selection),
+        the displayed number is retained and multiplied by the new unit scale,
+        emitting ``valueChanged``. When True, the displayed number is converted
+        so the physical base value stays unchanged.
+        """
+        idx = self.unit_combo.findText(label)
+        if idx < 0:
+            return False
+        if not preserve_value:
+            self.unit_combo.setCurrentIndex(idx)
+            return True
+        raw = self.value()
+        scale = self._units[idx][1]
+        self._internal = True
+        try:
+            self.unit_combo.setCurrentIndex(idx)
+            self._update_spin_range(scale)
+            self.spin.setValue(raw / scale)
+            self._last_base = self.value()
+        finally:
+            self._internal = False
+        return True
+
+    def textFromValue(self, value: float) -> str:
+        """Delegate clean number formatting to the inner _CleanDoubleSpinBox."""
+        return self.spin.textFromValue(value)
+
+    def _on_spin_changed(self, _val: float) -> None:
+        if self._internal:
+            return
+        cur = self.value()
+        self._last_base = cur
+        self.valueChanged.emit(cur)
+
+    def _on_unit_changed(self, _idx: int) -> None:
+        if self._internal:
+            return
+        disp = self.spin.value()
+        scale = self.unit_scale()
+        self._internal = True
+        try:
+            self._update_spin_range(scale)
+            clamped_disp = max(self.spin.minimum(), min(self.spin.maximum(), disp))
+            self.spin.setValue(clamped_disp)
+            cur = self.value()
+            prev = self._last_base
+            self._last_base = cur
+        finally:
+            self._internal = False
+        if abs(cur - prev) > 1e-15 * max(1.0, abs(prev), abs(cur)):
+            self.valueChanged.emit(cur)
+
+
+# ---------------------------------------------------------------------------
+# Main Workbench Window
+# ---------------------------------------------------------------------------
+
+class FilterBenchWindow(QMainWindow):
+    """Modern FilterBench RF & Analog/Digital Filter Design Workbench."""
+
+    def __init__(
+        self,
+        *,
+        user_presets_path: str | Path | None = None,
+        settings_path: str | Path | None = None,
+        prompt_on_close: bool | None = None,
+    ):
+        super().__init__()
+        self.setWindowIcon(create_app_icon())
+        self.resize(1440, 900)
+
+        self._settings_path: Path | None = Path(settings_path) if settings_path is not None else None
+        self._settings: AppSettings = (
+            load_settings(self._settings_path) if self._settings_path is not None else default_settings()
+        )
+        self._pal: dict[str, Any] = get_palette(self._settings.theme)
+        self._user_presets_path: Path | None = Path(user_presets_path) if user_presets_path is not None else None
+        self._presets_by_key: dict[str, dict[str, Any]] = {}
+        self._themed_toggles: list[BlueCheckBox | ToggleSwitch] = []
+        self._prompt_on_close: bool = (
+            bool(prompt_on_close)
+            if prompt_on_close is not None
+            else (os.environ.get("PYTEST_CURRENT_TEST") is None)
+        )
+        self._undo_stack: list[dict[str, Any]] = []
+        self._redo_stack: list[dict[str, Any]] = []
+        self._current_snapshot: dict[str, Any] | None = None
+        self._restoring_history: bool = False
+
+        self._last_state: dict[str, Any] | None = None
+        self._last_lc_ideal = None
+        self._last_lc_real = None
+        self._last_st = None
+        self._last_cascade = None
+        self._last_proto = None
+        self._last_spec: FilterSpec | None = None
+        self._last_resp = None
+        self._last_dig = None
+        self._last_doc: SchematicDocument | None = None
+        self._last_ringing: RingingMetrics | None = None
+        self._last_approx_label: str = "Butterworth"
+        self._last_plot_data: dict[str, Any] = {}
+
+        self._layout_mode: str = "side_by_side"
+        self._prev_split_layout: str = "side_by_side"
+        self._bode_view: str = "all"
+        self._context_topic: str = "domain"
+
+        self._project_path: Path | None = None
+        self._project_name: str = "Untitled Project"
+        self._project_notes: str = ""
+        self._project_dirty: bool = False
+        self._pending_synthesis: bool = False
+        self._loading_state: bool = False
+        self._log_entries: int = 0
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(700)
+        self._autosave_timer.timeout.connect(self._perform_autosave)
+
+        self.rows: dict[str, QWidget] = {}
+        self._row_forms: dict[str, tuple[QFormLayout, QWidget]] = {}
+        self._help_widgets: dict[QWidget, str] = {}
+        self._docs_dialog: DocsDialog | None = None
+        self._settings_dialog: SettingsDialog | None = None
+
+        self._build_menu_bar()
+        self._build_ui()
+        self._populate_presets_combo()
+        self._apply_initial_settings()
+        self._sync_visibility()
+        self.show_context_help("domain")
+        self._update_window_title()
+        self.on_design()
+        self._project_dirty = False
+        self._set_pending_synthesis(False)
+        self._current_snapshot = self._capture_snapshot("Initial Design")
+        self._sync_undo_ui()
+        self._update_window_title()
+
+    def _apply_initial_settings(self) -> None:
+        s = self._settings
+        self._loading_state = True
+        try:
+            self.sp_r0.setValue(s.default_r0)
+            self.ck_q_const.setChecked(s.constant_q_default)
+            self.ck_markers.setChecked(s.show_derived_points)
+            self.ck_base.setChecked(s.show_base_overlay)
+            self.btn_toggle_left.setChecked(s.show_left_pane)
+            self.btn_context_help.setChecked(s.show_right_pane)
+            self._apply_theme(get_palette(s.theme))
+            self._set_layout_mode(s.default_layout, mark_dirty=False)
+            self._set_bode_view(s.default_bode_view, redraw=False, mark_dirty=False)
+            self._sync_settings_menu_checks()
+        finally:
+            self._loading_state = False
+
+    # ------------------------------------------------------------------
+    # Menu Bar (Native Shortcuts for Project, Presets, Theme, IDE Panes, Help)
+    # ------------------------------------------------------------------
+
+    def _build_menu_bar(self) -> None:
+        mb = self.menuBar()
+
+        # File Menu
+        m_file = mb.addMenu("&File")
+        act_new = QAction("&New Project", self)
+        act_new.setShortcut(QKeySequence.New)
+        act_new.triggered.connect(self.new_project)
+        m_file.addAction(act_new)
+
+        act_open = QAction("&Open Project…", self)
+        act_open.setShortcut(QKeySequence.Open)
+        act_open.triggered.connect(lambda: self.open_project())
+        m_file.addAction(act_open)
+
+        act_save = QAction("&Save Project", self)
+        act_save.setShortcut(QKeySequence.Save)
+        act_save.triggered.connect(lambda: self.save_project_file())
+        m_file.addAction(act_save)
+
+        act_save_as = QAction("Save Project &As…", self)
+        act_save_as.setShortcut(QKeySequence.SaveAs)
+        act_save_as.triggered.connect(self.save_project_as)
+        m_file.addAction(act_save_as)
+
+        m_file.addSeparator()
+        act_save_pre = QAction("Save Current as Custom &Preset…", self)
+        act_save_pre.triggered.connect(self._on_add_preset)
+        m_file.addAction(act_save_pre)
+
+        self.act_del_preset = QAction("Remove Selected Custom Preset…", self)
+        self.act_del_preset.setEnabled(False)
+        self.act_del_preset.triggered.connect(self._on_delete_current_preset)
+        m_file.addAction(self.act_del_preset)
+
+        act_manage_pre = QAction("Manage Custom Presets…", self)
+        act_manage_pre.triggered.connect(self._on_manage_presets)
+        m_file.addAction(act_manage_pre)
+
+        m_file.addSeparator()
+        act_synth = QAction("Synthesize && Analyze", self)
+        act_synth.setShortcut(QKeySequence("Ctrl+Return"))
+        act_synth.triggered.connect(self.on_design)
+        m_file.addAction(act_synth)
+
+        m_file.addSeparator()
+        act_pdf = QAction("Export Printable &PDF Report (.pdf)…", self)
+        act_pdf.setShortcut(QKeySequence.Print)
+        act_pdf.triggered.connect(self._on_export_pdf)
+        m_file.addAction(act_pdf)
+        act_sp = QAction("Export Verified Active SPICE (.cir)…", self)
+        act_sp.triggered.connect(self._on_export_spice)
+        m_file.addAction(act_sp)
+        act_lc = QAction("Export Passive LC SPICE (.cir)…", self)
+        act_lc.triggered.connect(self._on_export_lc_spice)
+        m_file.addAction(act_lc)
+        act_s2p = QAction("Export Touchstone (.s2p)…", self)
+        act_s2p.triggered.connect(self._on_export_s2p)
+        m_file.addAction(act_s2p)
+        act_csv = QAction("Export Frequency Response (.csv)…", self)
+        act_csv.triggered.connect(self._on_export_csv)
+        m_file.addAction(act_csv)
+        act_svg = QAction("Export Schematic (.svg)…", self)
+        act_svg.triggered.connect(self._on_export_svg)
+        m_file.addAction(act_svg)
+        act_png = QAction("Export Schematic (.png)…", self)
+        act_png.triggered.connect(self._on_export_png)
+        m_file.addAction(act_png)
+
+        m_file.addSeparator()
+        act_prefs = QAction("Settings…", self)
+        act_prefs.setShortcut(QKeySequence.Preferences)
+        act_prefs.setMenuRole(QAction.PreferencesRole)
+        act_prefs.triggered.connect(self.open_settings)
+        m_file.addAction(act_prefs)
+
+        act_quit = QAction("&Quit", self)
+        act_quit.setShortcut(QKeySequence.Quit)
+        act_quit.setMenuRole(QAction.QuitRole)
+        act_quit.triggered.connect(self.close)
+        m_file.addAction(act_quit)
+
+        # Edit Menu (Undo / Revert & Redo)
+        m_edit = mb.addMenu("&Edit")
+        self.act_undo = QAction("&Undo / Revert", self)
+        self.act_undo.setShortcut(QKeySequence.Undo)
+        self.act_undo.setEnabled(False)
+        self.act_undo.triggered.connect(self.undo)
+        m_edit.addAction(self.act_undo)
+
+        self.act_redo = QAction("&Redo", self)
+        self.act_redo.setShortcut(QKeySequence.Redo)
+        self.act_redo.setEnabled(False)
+        self.act_redo.triggered.connect(self.redo)
+        m_edit.addAction(self.act_redo)
+
+        # View Menu
+        m_view = mb.addMenu("&View")
+
+        act_left = QAction("Toggle Left Inspector Pane", self)
+        act_left.setShortcut(QKeySequence("Ctrl+B"))
+        act_left.triggered.connect(self._toggle_left_pane)
+        m_view.addAction(act_left)
+
+        act_ctx = QAction("Toggle Right Context Help Pane", self)
+        act_ctx.setShortcut(QKeySequence("Shift+F1"))
+        act_ctx.triggered.connect(self._toggle_context_help)
+        m_view.addAction(act_ctx)
+
+        m_view.addSeparator()
+        for key, label in (
+            ("side_by_side", "Layout: Side-by-Side (Circuit | Charts)"),
+            ("stacked", "Layout: Stacked (Circuit / Charts)"),
+            ("circuit_only", "Layout: Circuit / Logs Full"),
+            ("charts_only", "Layout: Charts Full"),
+        ):
+            act = QAction(label, self)
+            act.triggered.connect(lambda _c=False, k=key: self._set_layout_mode(k))
+            m_view.addAction(act)
+
+        m_view.addSeparator()
+        for key, label in (
+            ("all", "Bode View: All (Split)"),
+            ("mag", "Bode View: Magnitude Full-Pane"),
+            ("phase", "Bode View: Phase Full-Pane"),
+            ("gd", "Bode View: Group Delay Full-Pane"),
+        ):
+            act = QAction(label, self)
+            act.triggered.connect(lambda _c=False, k=key: self._set_bode_view(k))
+            m_view.addAction(act)
+
+        m_view.addSeparator()
+        m_theme = m_view.addMenu("Theme")
+        for tkey in THEME_ORDER:
+            act_t = QAction(THEMES[tkey]["label"], self)
+            act_t.triggered.connect(lambda _c=False, k=tkey: self.set_theme(k))
+            m_theme.addAction(act_t)
+
+        # Settings Menu (always accessible in top menu bar alongside native macOS Settings… ⌘,)
+        self.menu_settings = mb.addMenu("&Settings")
+        self.act_open_settings = QAction("Preferences / Settings…", self)
+        self.act_open_settings.setShortcut(QKeySequence("Ctrl+,"))
+        self.act_open_settings.setMenuRole(QAction.NoRole)
+        self.act_open_settings.triggered.connect(self.open_settings)
+        self.menu_settings.addAction(self.act_open_settings)
+        self.menu_settings.addSeparator()
+
+        self.act_auto_synth = QAction("Auto-Synthesize on Parameter Change", self)
+        self.act_auto_synth.setCheckable(True)
+        self.act_auto_synth.toggled.connect(self._on_menu_auto_synth_toggled)
+        self.menu_settings.addAction(self.act_auto_synth)
+
+        self.act_auto_save = QAction("Auto-Save Project After First Save", self)
+        self.act_auto_save.setCheckable(True)
+        self.act_auto_save.toggled.connect(self._on_menu_auto_save_toggled)
+        self.menu_settings.addAction(self.act_auto_save)
+
+        self.act_ts_names = QAction("Append Date && Time to Export Filenames", self)
+        self.act_ts_names.setCheckable(True)
+        self.act_ts_names.setChecked(True)
+        self.act_ts_names.toggled.connect(self._on_menu_timestamp_toggled)
+        self.menu_settings.addAction(self.act_ts_names)
+
+        m_ring = self.menu_settings.addMenu("Ringing Settling Band")
+        self._ring_band_actions: dict[float, QAction] = {}
+        for bval, blbl in ((0.01, "±1% of Peak (Strict)"), (0.02, "±2% of Peak (Standard)"), (0.05, "±5% of Peak (Fast)")):
+            act_rb = QAction(blbl, self)
+            act_rb.setCheckable(True)
+            act_rb.triggered.connect(lambda _c=False, b=bval: self._set_ringing_band(b))
+            m_ring.addAction(act_rb)
+            self._ring_band_actions[bval] = act_rb
+
+        # Help Menu
+        m_help = mb.addMenu("&Help")
+        act_about = QAction("About FilterBench", self)
+        act_about.setMenuRole(QAction.AboutRole)
+        act_about.triggered.connect(self._show_about)
+        m_help.addAction(act_about)
+
+        act_docs = QAction("Documentation && Quick Start", self)
+        act_docs.setShortcut(QKeySequence.HelpContents)
+        act_docs.triggered.connect(lambda: self._show_docs("overview"))
+        m_help.addAction(act_docs)
+
+        act_ex = QAction("Worked Examples…", self)
+        act_ex.triggered.connect(lambda: self._show_docs("examples"))
+        m_help.addAction(act_ex)
+
+        act_spice_doc = QAction("CLI && SPICE Model Disclosures…", self)
+        act_spice_doc.triggered.connect(lambda: self._show_docs("cli_exports"))
+        m_help.addAction(act_spice_doc)
+
+        act_batch_doc = QAction("Batch CLI && Production Guide…", self)
+        act_batch_doc.triggered.connect(lambda: self._show_docs("batch"))
+        m_help.addAction(act_batch_doc)
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+
+    def _configure_form(self, form: QFormLayout) -> None:
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.DontWrapRows)
+        form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        form.setContentsMargins(6, 4, 6, 4)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(6)
+
+    def _build_ui(self) -> None:
+        root = QWidget(self)
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # --- Top Unified Xcode 27 Toolbar -----------------------------------
+        header = QFrame(self)
+        header.setObjectName("HeaderBar")
+        header.setFixedHeight(48)
+        hlay = QHBoxLayout(header)
+        hlay.setContentsMargins(10, 6, 10, 6)
+        hlay.setSpacing(6)
+
+        # Xcode-style Left Sidebar Toggle at far-left edge (crisp vector icon)
+        self.btn_toggle_left = QPushButton("", header)
+        self.btn_toggle_left.setObjectName("ToolButton")
+        self.btn_toggle_left.setCheckable(True)
+        self.btn_toggle_left.setChecked(True)
+        self.btn_toggle_left.setFixedSize(28, 28)
+        self.btn_toggle_left.setIconSize(QSize(16, 16))
+        self.btn_toggle_left.setToolTip("Show / Hide Left Inspector Pane (Ctrl+B)")
+        self.btn_toggle_left.toggled.connect(self._on_left_pane_toggled)
+        self._register_help(self.btn_toggle_left, "layout")
+        hlay.addWidget(self.btn_toggle_left)
+
+        self.lbl_logo = QLabel(header)
+        self.lbl_logo.setPixmap(render_logo_pixmap(26, dpr=2.0))
+        self.lbl_logo.setFixedSize(26, 26)
+        self.lbl_logo.setScaledContents(True)
+        self.lbl_logo.setToolTip(f"FilterBench v{__version__}")
+        hlay.addWidget(self.lbl_logo)
+
+        lbl_brand = QLabel("FilterBench", header)
+        lbl_brand.setObjectName("BrandTitle")
+        hlay.addWidget(lbl_brand)
+
+        # Xcode-style Play / Synthesize trigger right in the toolbar
+        self.btn_run_toolbar = QPushButton("▶", header)
+        self.btn_run_toolbar.setObjectName("RunButton")
+        self.btn_run_toolbar.setFixedSize(30, 26)
+        self.btn_run_toolbar.setToolTip("Synthesize & Analyze (Ctrl+Return)")
+        self.btn_run_toolbar.clicked.connect(self.on_design)
+        hlay.addWidget(self.btn_run_toolbar)
+
+        # Project workspace buttons
+        hlay.addSpacing(2)
+        self.btn_new_proj = QPushButton("New", header)
+        self.btn_new_proj.setObjectName("ToolButton")
+        self.btn_new_proj.setFixedHeight(26)
+        self.btn_new_proj.clicked.connect(self.new_project)
+        self._register_help(self.btn_new_proj, "project")
+        hlay.addWidget(self.btn_new_proj)
+
+        self.btn_open_proj = QPushButton("Open", header)
+        self.btn_open_proj.setObjectName("ToolButton")
+        self.btn_open_proj.setFixedHeight(26)
+        self.btn_open_proj.clicked.connect(lambda: self.open_project())
+        self._register_help(self.btn_open_proj, "project")
+        hlay.addWidget(self.btn_open_proj)
+
+        self.btn_save_proj = QPushButton("Save", header)
+        self.btn_save_proj.setObjectName("ToolButton")
+        self.btn_save_proj.setFixedHeight(26)
+        self.btn_save_proj.clicked.connect(lambda: self.save_project_file())
+        self._register_help(self.btn_save_proj, "project")
+        hlay.addWidget(self.btn_save_proj)
+
+        # Undo / Revert & Redo buttons
+        hlay.addSpacing(2)
+        self.btn_undo = QPushButton("", header)
+        self.btn_undo.setObjectName("ToolButton")
+        self.btn_undo.setFixedSize(28, 26)
+        self.btn_undo.setIconSize(QSize(15, 15))
+        self.btn_undo.setEnabled(False)
+        self.btn_undo.setToolTip("Undo / Revert Last Change (Cmd/Ctrl+Z)")
+        self.btn_undo.clicked.connect(self.undo)
+        hlay.addWidget(self.btn_undo)
+
+        self.btn_redo = QPushButton("", header)
+        self.btn_redo.setObjectName("ToolButton")
+        self.btn_redo.setFixedSize(28, 26)
+        self.btn_redo.setIconSize(QSize(15, 15))
+        self.btn_redo.setEnabled(False)
+        self.btn_redo.setToolTip("Redo (Cmd/Ctrl+Shift+Z)")
+        self.btn_redo.clicked.connect(self.redo)
+        hlay.addWidget(self.btn_redo)
+
+        # Grouped Scheme / Presets selector + Add / Remove Custom Preset buttons
+        hlay.addSpacing(2)
+        self.cb_preset = _AutoPopupComboBox(header, min_chars=24)
+        self.cb_preset.setMinimumWidth(245)
+        self.cb_preset.setMaximumWidth(295)
+        self.cb_preset.setFixedHeight(26)
+        self._preset_delegate = _PresetItemDelegate(self.cb_preset.view(), palette=self._pal)
+        self.cb_preset.view().setItemDelegate(self._preset_delegate)
+        self.cb_preset.currentIndexChanged.connect(self._apply_preset)
+        self._register_help(self.cb_preset, "preset")
+        hlay.addWidget(self.cb_preset)
+
+        self.btn_add_preset = QPushButton("+", header)
+        self.btn_add_preset.setObjectName("ToolButton")
+        self.btn_add_preset.setFixedSize(26, 26)
+        self.btn_add_preset.setToolTip("Save current design as a new custom preset")
+        self.btn_add_preset.clicked.connect(self._on_add_preset)
+        self._register_help(self.btn_add_preset, "preset")
+        hlay.addWidget(self.btn_add_preset)
+
+        self.btn_del_preset = QPushButton("−", header)
+        self.btn_del_preset.setObjectName("ToolButton")
+        self.btn_del_preset.setFixedSize(26, 26)
+        self.btn_del_preset.setEnabled(False)
+        self.btn_del_preset.setToolTip(
+            "Select a custom user preset to remove (built-in presets are protected)"
+        )
+        self.btn_del_preset.clicked.connect(self._on_delete_current_preset)
+        self._register_help(self.btn_del_preset, "preset")
+        hlay.addWidget(self.btn_del_preset)
+
+        # Center Xcode Activity / Build-Status Pill
+        self.activity_pill = QFrame(header)
+        self.activity_pill.setObjectName("ActivityPill")
+        self.activity_pill.setFixedHeight(28)
+        self.activity_pill.setMinimumWidth(140)
+        act_lay = QHBoxLayout(self.activity_pill)
+        act_lay.setContentsMargins(10, 2, 10, 2)
+        act_lay.setSpacing(6)
+        self.lbl_activity = QLabel(f"FilterBench v{__version__} · Ready", self.activity_pill)
+        self.lbl_activity.setObjectName("ActivityText")
+        self.lbl_activity.setAlignment(Qt.AlignCenter)
+        act_lay.addWidget(self.lbl_activity, 1)
+        hlay.addWidget(self.activity_pill, 1)
+
+        # Layout switcher pills inside Xcode recessed SegTrack
+        seg_lay_track = QFrame(header)
+        seg_lay_track.setObjectName("SegTrack")
+        seg_lay_track.setFixedHeight(28)
+        slt = QHBoxLayout(seg_lay_track)
+        slt.setContentsMargins(2, 2, 2, 2)
+        slt.setSpacing(2)
+
+        self._layout_group = QButtonGroup(self)
+        self._layout_group.setExclusive(True)
+        self._layout_buttons: dict[str, QPushButton] = {}
+        for key, label, tip in (
+            ("side_by_side", "Split", "Side-by-Side: Circuit/BOM/Logs | Charts"),
+            ("stacked", "Stack", "Stacked: Wide Circuit/BOM/Logs above Charts"),
+            ("circuit_only", "Circuit", "Maximize Circuit Schematic / BOM / App Logs"),
+            ("charts_only", "Charts", "Maximize Charts panel"),
+        ):
+            btn = QPushButton(label, seg_lay_track)
+            btn.setObjectName("SegButton")
+            btn.setCheckable(True)
+            btn.setFixedHeight(22)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _c=False, k=key: self._set_layout_mode(k))
+            self._register_help(btn, "layout")
+            self._layout_group.addButton(btn)
+            self._layout_buttons[key] = btn
+            slt.addWidget(btn)
+        hlay.addWidget(seg_lay_track)
+
+        self.btn_help = QPushButton("Docs", header)
+        self.btn_help.setObjectName("ToolButton")
+        self.btn_help.setFixedHeight(26)
+        self.btn_help.setToolTip("Open integrated Documentation & Worked Examples (F1)")
+        self.btn_help.clicked.connect(self._show_help)
+        hlay.addWidget(self.btn_help)
+
+        self.btn_settings = QPushButton("", header)
+        self.btn_settings.setObjectName("ToolButton")
+        self.btn_settings.setFixedSize(28, 28)
+        self.btn_settings.setIconSize(QSize(15, 15))
+        self.btn_settings.setToolTip("Open FilterBench Settings (Cmd/Ctrl+,)")
+        self.btn_settings.clicked.connect(self.open_settings)
+        hlay.addWidget(self.btn_settings)
+
+        # Xcode-style Right Inspector / Context Help Sidebar Toggle at far-right edge (crisp vector icon)
+        self.btn_context_help = QPushButton("", header)
+        self.btn_context_help.setObjectName("ToolButton")
+        self.btn_context_help.setCheckable(True)
+        self.btn_context_help.setChecked(True)
+        self.btn_context_help.setFixedSize(28, 28)
+        self.btn_context_help.setIconSize(QSize(16, 16))
+        self.btn_context_help.setToolTip("Show / Hide Right Context Help Pane (Shift+F1)")
+        self.btn_context_help.toggled.connect(self._on_context_help_toggled)
+        self._register_help(self.btn_context_help, "layout")
+        self.btn_toggle_right = self.btn_context_help
+        hlay.addWidget(self.btn_context_help)
+
+        outer.addWidget(header)
+
+        # --- Calm Pending-Synthesis Status Strip (hidden when synced) -------
+        self.pending_banner = QFrame(self)
+        self.pending_banner.setObjectName("PendingBanner")
+        pblay = QHBoxLayout(self.pending_banner)
+        pblay.setContentsMargins(12, 4, 12, 4)
+        pblay.setSpacing(6)
+        self.lbl_pending = QLabel(
+            "● Parameters changed — press ▶ or Synthesize & Analyze (Ctrl+Return) to update schematic, BOM & charts.",
+            self.pending_banner,
+        )
+        self.lbl_pending.setObjectName("PendingLabel")
+        pblay.addWidget(self.lbl_pending, 1)
+        self.pending_banner.setVisible(False)
+        outer.addWidget(self.pending_banner)
+
+        # --- Main 3-Pane IDE Horizontal Splitter ----------------------------
+        # Pane 0: Left Inspector | Pane 1: Center Workbench | Pane 2: Right Context Help
+        body_wrap = QWidget(self)
+        body_lay = QVBoxLayout(body_wrap)
+        body_lay.setContentsMargins(8, 8, 8, 6)
+        body_lay.setSpacing(0)
+        outer.addWidget(body_wrap, 1)
+
+        self.main_splitter = QSplitter(Qt.Horizontal, body_wrap)
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.setHandleWidth(6)
+        body_lay.addWidget(self.main_splitter, 1)
+
+        # ---- Pane 0: Resizable Left Inspector ----
+        self.left_pane = QWidget(self.main_splitter)
+        self.left_pane.setMinimumWidth(332)
+        lp_lay = QVBoxLayout(self.left_pane)
+        lp_lay.setContentsMargins(0, 0, 2, 0)
+        lp_lay.setSpacing(0)
+
+        self.inspector_scroll = QScrollArea(self.left_pane)
+        self.inspector_scroll.setWidgetResizable(True)
+        self.inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sidebar = QWidget()
+        sidebar.setObjectName("SidebarInner")
+        slay = QVBoxLayout(sidebar)
+        slay.setContentsMargins(2, 0, 8, 6)
+        slay.setSpacing(8)
+        self.inspector_scroll.setWidget(sidebar)
+        lp_lay.addWidget(self.inspector_scroll, 1)
+
+        # Card 1: Filter Specification
+        gb_spec = QGroupBox("FILTER SPECIFICATION", sidebar)
+        form_spec = QFormLayout(gb_spec)
+        self._configure_form(form_spec)
+
+        self.cb_domain = _AutoPopupComboBox()
+        self.cb_domain.addItem("Analog (LC / Active)", "analog")
+        self.cb_domain.addItem("Digital IIR", "iir")
+        self.cb_domain.addItem("Digital FIR (Windowed-Sinc)", "fir")
+        self._add_row(form_spec, "domain", "Domain", self.cb_domain)
+
+        _approx_labels = {
+            Approximation.BUTTERWORTH: "Butterworth",
+            Approximation.CHEBYSHEV1: "Chebyshev I",
+            Approximation.CHEBYSHEV2: "Chebyshev II",
+            Approximation.ELLIPTIC: "Elliptic (Cauer)",
+            Approximation.BESSEL: "Bessel",
+            Approximation.GAUSSIAN: "Gaussian",
+            Approximation.LEGENDRE: "Legendre",
+        }
+        self.cb_approx = _AutoPopupComboBox()
+        for a in Approximation:
+            self.cb_approx.addItem(_approx_labels.get(a, a.value.title()), a)
+        self._add_row(form_spec, "approx", "Approx", self.cb_approx)
+
+        self.cb_type = _AutoPopupComboBox()
+        for ft in FilterType:
+            self.cb_type.addItem(ft.value.title(), ft)
+        self._add_row(form_spec, "type", "Response", self.cb_type)
+
+        ord_row = QWidget()
+        ord_row.setObjectName("RowWrap")
+        ord_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        oh = QHBoxLayout(ord_row)
+        oh.setContentsMargins(0, 0, 0, 0)
+        oh.setSpacing(8)
+        self.sp_order = QSpinBox()
+        self.sp_order.setLocale(QLocale.c())
+        self.sp_order.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.sp_order.setMinimumWidth(78)
+        self.sp_order.setRange(1, 64)
+        self.sp_order.setValue(4)
+        self.ck_auto_order = ToggleSwitch("Auto", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_auto_order)
+        oh.addWidget(self.sp_order, 1)
+        oh.addWidget(self.ck_auto_order)
+        self._add_row(form_spec, "order", "Order (N)", ord_row)
+        self._register_help(self.sp_order, "order")
+        self._register_help(self.ck_auto_order, "order")
+
+        self.ck_asym = ToggleSwitch("Asym LP·HP cascade", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_asym)
+        self._add_row(form_spec, "asym", "Cascade", self.ck_asym)
+
+        self.sp_order_hi = QSpinBox()
+        self.sp_order_hi.setLocale(QLocale.c())
+        self.sp_order_hi.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.sp_order_hi.setMinimumWidth(78)
+        self.sp_order_hi.setRange(1, 32)
+        self.sp_order_hi.setValue(4)
+        self._add_row(form_spec, "order_hi", "HP Order", self.sp_order_hi)
+
+        self.sp_cutoff = self._freq_spin(1000.0)
+        self._add_row(form_spec, "cutoff", "Cutoff f_c", self.sp_cutoff)
+
+        self.sp_cutoff2 = self._freq_spin(3000.0)
+        self._add_row(form_spec, "cutoff2", "Upper f_2", self.sp_cutoff2)
+
+        self.sp_rp = _CleanDoubleSpinBox()
+        self.sp_rp.setRange(0.001, 20.0)
+        self.sp_rp.setDecimals(3)
+        self.sp_rp.setSingleStep(0.05)
+        self.sp_rp.setValue(0.5)
+        self.sp_rp.setSuffix(" dB")
+        self._add_row(form_spec, "rp", "Ripple Rp", self.sp_rp)
+
+        self.sp_rs = _CleanDoubleSpinBox()
+        self.sp_rs.setRange(1.0, 200.0)
+        self.sp_rs.setDecimals(2)
+        self.sp_rs.setSingleStep(5.0)
+        self.sp_rs.setValue(40.0)
+        self.sp_rs.setSuffix(" dB")
+        self._add_row(form_spec, "rs", "Stop Rs", self.sp_rs)
+
+        self.sp_fstop = self._freq_spin(2500.0)
+        self._add_row(form_spec, "fstop", "Stop f_stop", self.sp_fstop)
+
+        slay.addWidget(gb_spec)
+
+        # Card 2: Analog Realization & Real-World Components
+        self.gb_analog = QGroupBox("ANALOG CIRCUIT && REAL-WORLD PARTS", sidebar)
+        form_an = QFormLayout(self.gb_analog)
+        self._configure_form(form_an)
+        self._form_an = form_an
+
+        self.cb_analog_mode = _AutoPopupComboBox()
+        self.cb_analog_mode.addItem("LC — Min Inductor (π)", "lc_pi")
+        self.cb_analog_mode.addItem("LC — Min Capacitor (T)", "lc_t")
+        self.cb_analog_mode.addItem("Singly-Term LC (Load)", "st_load")
+        self.cb_analog_mode.addItem("Singly-Term LC (Source)", "st_source")
+        self.cb_analog_mode.addItem("Singly-Term LC (Current)", "st_current")
+        self.cb_analog_mode.addItem("Active Op-Amp Cascade", "active")
+        form_an.addRow("Topology", self.cb_analog_mode)
+        self._register_help(self.cb_analog_mode, "analog_mode")
+
+        self.sp_r0 = _UnitSpinBox(
+            OHM_UNITS, min_base=0.01, max_base=1e7, default_base=50.0, decimals=6
+        )
+        self._r0_row = self.sp_r0
+        form_an.addRow("Impedance", self.sp_r0)
+        self._register_help(self.sp_r0, "r0")
+
+        # Inductor Q_L (transparent RowWrap + fixed checkbox prevents overlap on macOS)
+        ql_box = QWidget()
+        ql_box.setObjectName("RowWrap")
+        ql_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        qll = QHBoxLayout(ql_box)
+        qll.setContentsMargins(0, 0, 0, 0)
+        qll.setSpacing(8)
+        self.ck_ql = ToggleSwitch("Finite", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_ql)
+        self.sp_ql = _CleanDoubleSpinBox()
+        self.sp_ql.setRange(1.0, 100000.0)
+        self.sp_ql.setDecimals(1)
+        self.sp_ql.setValue(130.0)
+        self.sp_ql.setEnabled(False)
+        qll.addWidget(self.ck_ql)
+        qll.addWidget(self.sp_ql, 1)
+        self._ql_row = ql_box
+        form_an.addRow("Inductor Q", ql_box)
+        self._register_help(self.ck_ql, "ql")
+        self._register_help(self.sp_ql, "ql")
+
+        # Capacitor Q_C
+        qc_box = QWidget()
+        qc_box.setObjectName("RowWrap")
+        qc_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        qcl = QHBoxLayout(qc_box)
+        qcl.setContentsMargins(0, 0, 0, 0)
+        qcl.setSpacing(8)
+        self.ck_qc = ToggleSwitch("Finite", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_qc)
+        self.sp_qc = _CleanDoubleSpinBox()
+        self.sp_qc.setRange(1.0, 100000.0)
+        self.sp_qc.setDecimals(1)
+        self.sp_qc.setValue(300.0)
+        self.sp_qc.setEnabled(False)
+        qcl.addWidget(self.ck_qc)
+        qcl.addWidget(self.sp_qc, 1)
+        self._qc_row = qc_box
+        form_an.addRow("Cap Q", qc_box)
+        self._register_help(self.ck_qc, "qc")
+        self._register_help(self.sp_qc, "qc")
+
+        self.ck_q_const = ToggleSwitch("Constant-Q RF model", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_q_const)
+        self.ck_q_const.setChecked(True)
+        form_an.addRow("", self.ck_q_const)
+        self._register_help(self.ck_q_const, "q_const")
+
+        self.cb_eseries_l = _AutoPopupComboBox()
+        self.cb_eseries_c = _AutoPopupComboBox()
+        for cb in (self.cb_eseries_l, self.cb_eseries_c):
+            cb.addItem("Exact (Ideal)", None)
+            for ser in ("E6", "E12", "E24", "E48", "E96"):
+                cb.addItem(ser, ser)
+        form_an.addRow("Inds E-Ser", self.cb_eseries_l)
+        form_an.addRow("Caps E-Ser", self.cb_eseries_c)
+        self._register_help(self.cb_eseries_l, "eseries_l")
+        self._register_help(self.cb_eseries_c, "eseries_c")
+
+        self.sp_cap_nf = _UnitSpinBox(
+            CAP_NF_UNITS, min_base=1e-3, max_base=1e7, default_base=10.0, decimals=6
+        )
+        form_an.addRow("Base Cap", self.sp_cap_nf)
+        self._register_help(self.sp_cap_nf, "cap_nf")
+
+        slay.addWidget(self.gb_analog)
+
+        # Card 3: Digital Settings
+        self.gb_digital = QGroupBox("DIGITAL PARAMETERS", sidebar)
+        form_dig = QFormLayout(self.gb_digital)
+        self._configure_form(form_dig)
+
+        self.sp_fs = self._freq_spin(48000.0)
+        self._add_row(form_dig, "fs", "Sample f_s", self.sp_fs)
+
+        self.cb_method = _AutoPopupComboBox()
+        for m in DIGITAL_METHODS:
+            self.cb_method.addItem(m, m)
+        self._add_row(form_dig, "method", "Transform", self.cb_method)
+
+        self.sp_taps = QSpinBox()
+        self.sp_taps.setLocale(QLocale.c())
+        self.sp_taps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.sp_taps.setMinimumWidth(78)
+        self.sp_taps.setRange(3, 2001)
+        self.sp_taps.setValue(65)
+        self._add_row(form_dig, "taps", "FIR Taps", self.sp_taps)
+
+        self.cb_window = _AutoPopupComboBox()
+        for w in WINDOWS:
+            self.cb_window.addItem(w.title(), w)
+        self.cb_window.setCurrentIndex(list(WINDOWS).index("hamming"))
+        self._add_row(form_dig, "window", "Window", self.cb_window)
+
+        self.sp_beta = _CleanDoubleSpinBox()
+        self.sp_beta.setRange(0.0, 30.0)
+        self.sp_beta.setDecimals(2)
+        self.sp_beta.setValue(5.0)
+        self._add_row(form_dig, "beta", "Kaiser β", self.sp_beta)
+
+        slay.addWidget(self.gb_digital)
+
+        # Card 4: Actions & Export
+        act_card = QGroupBox("ACTIONS && EXPORT", sidebar)
+        av = QVBoxLayout(act_card)
+        av.setSpacing(7)
+
+        self.btn_design = QPushButton("Synthesize && Analyze")
+        self.btn_design.setObjectName("PrimaryButton")
+        self.btn_design.clicked.connect(self.on_design)
+        av.addWidget(self.btn_design)
+
+        row_exports = QHBoxLayout()
+        row_exports.setSpacing(6)
+        self.btn_pdf_panel = QPushButton("Export PDF…")
+        self.btn_pdf_panel.setToolTip("Export complete printable PDF report with Schematic, BOM, Charts & Logs (Cmd/Ctrl+P)")
+        self._register_help(self.btn_pdf_panel, "export")
+        self.btn_pdf_panel.clicked.connect(self._on_export_pdf)
+        row_exports.addWidget(self.btn_pdf_panel)
+
+        self.btn_spice = QPushButton("Export SPICE…")
+        self._register_help(self.btn_spice, "export")
+        self.btn_spice.clicked.connect(self._on_export_spice)
+        row_exports.addWidget(self.btn_spice)
+        av.addLayout(row_exports)
+
+        row_tools = QHBoxLayout()
+        row_tools.setSpacing(6)
+        self.btn_mc = QPushButton("Monte Carlo")
+        self.btn_mc.clicked.connect(self._on_monte_carlo)
+        row_tools.addWidget(self.btn_mc)
+
+        self.btn_export_more = QPushButton("More Exports…")
+        exp_menu = QMenu(self)
+        act_pdf_m = QAction("Printable PDF Engineering Report (.pdf)…", self)
+        act_pdf_m.triggered.connect(self._on_export_pdf)
+        exp_menu.addAction(act_pdf_m)
+        exp_menu.addSeparator()
+        act_lc_cir = QAction("Passive LC SPICE Netlist (.cir)…", self)
+        act_lc_cir.triggered.connect(self._on_export_lc_spice)
+        exp_menu.addAction(act_lc_cir)
+        act_s2p = QAction("Touchstone S-Parameters (.s2p)…", self)
+        act_s2p.triggered.connect(self._on_export_s2p)
+        exp_menu.addAction(act_s2p)
+        act_csv = QAction("Frequency Response (.csv)…", self)
+        act_csv.triggered.connect(self._on_export_csv)
+        exp_menu.addAction(act_csv)
+        exp_menu.addSeparator()
+        act_svg = QAction("Schematic Vector (.svg)…", self)
+        act_svg.triggered.connect(self._on_export_svg)
+        exp_menu.addAction(act_svg)
+        act_png = QAction("Schematic Image (.png)…", self)
+        act_png.triggered.connect(self._on_export_png)
+        exp_menu.addAction(act_png)
+        self.btn_export_more.setMenu(exp_menu)
+        self._register_help(self.btn_export_more, "export")
+        row_tools.addWidget(self.btn_export_more)
+        av.addLayout(row_tools)
+
+        slay.addWidget(act_card)
+        slay.addStretch(1)
+        self.main_splitter.addWidget(self.left_pane)
+
+        # ---- Pane 1: Center Workbench Splitter (Circuit/BOM/Logs | Charts) ----
+        self.work_splitter = QSplitter(Qt.Horizontal, self.main_splitter)
+        self.work_splitter.setChildrenCollapsible(False)
+        self.work_splitter.setHandleWidth(6)
+        self.splitter = self.work_splitter  # backwards-compatible alias
+
+        # Panel A: Schematic / BOM / App Logs
+        self.circuit_panel = QFrame(self.work_splitter)
+        self.circuit_panel.setObjectName("WorkPane")
+        self.circuit_panel.setMinimumWidth(260)
+        self.top_pane = self.circuit_panel  # backwards-compatible alias
+        tlay = QVBoxLayout(self.circuit_panel)
+        tlay.setContentsMargins(8, 6, 8, 8)
+        tlay.setSpacing(6)
+
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(2, 0, 2, 0)
+        top_bar.setSpacing(6)
+        lbl_circ = QLabel("CIRCUIT", self.circuit_panel)
+        lbl_circ.setObjectName("PaneTitle")
+        top_bar.addWidget(lbl_circ)
+
+        self.lbl_verify = QLabel("Ready", self.circuit_panel)
+        self.lbl_verify.setObjectName("VerifyBadge")
+        top_bar.addWidget(self.lbl_verify)
+        top_bar.addStretch(1)
+
+        # Schematic-only controls (hidden automatically when BOM or Logs tab is active)
+        self.schematic_toolbar = QWidget(self.circuit_panel)
+        self.schematic_toolbar.setObjectName("RowWrap")
+        st_lay = QHBoxLayout(self.schematic_toolbar)
+        st_lay.setContentsMargins(0, 0, 0, 0)
+        st_lay.setSpacing(4)
+
+        self.btn_zoom_out = QPushButton("−", self.schematic_toolbar)
+        self.btn_zoom_out.setObjectName("ToolButton")
+        self.btn_zoom_out.setFixedSize(24, 24)
+        self.btn_zoom_out.setStyleSheet("padding: 0px;")
+        self.btn_zoom_out.setToolTip("Zoom out schematic")
+        self.btn_zoom_out.clicked.connect(lambda: self.schematic_view.zoom_out())
+        st_lay.addWidget(self.btn_zoom_out)
+
+        self.btn_zoom_in = QPushButton("+", self.schematic_toolbar)
+        self.btn_zoom_in.setObjectName("ToolButton")
+        self.btn_zoom_in.setFixedSize(24, 24)
+        self.btn_zoom_in.setStyleSheet("padding: 0px;")
+        self.btn_zoom_in.setToolTip("Zoom in schematic")
+        self.btn_zoom_in.clicked.connect(lambda: self.schematic_view.zoom_in())
+        st_lay.addWidget(self.btn_zoom_in)
+
+        self.btn_fit = QPushButton("Fit", self.schematic_toolbar)
+        self.btn_fit.setObjectName("ToolButton")
+        self.btn_fit.setMinimumWidth(34)
+        self.btn_fit.setFixedHeight(24)
+        self.btn_fit.setStyleSheet("padding: 2px 6px;")
+        self.btn_fit.setToolTip("Reset schematic zoom to fit (100%)")
+        self.btn_fit.clicked.connect(lambda: self.schematic_view.reset_zoom())
+        st_lay.addWidget(self.btn_fit)
+
+        self.btn_svg_quick = QPushButton("SVG", self.schematic_toolbar)
+        self.btn_svg_quick.setObjectName("ToolButton")
+        self.btn_svg_quick.setMinimumWidth(38)
+        self.btn_svg_quick.setFixedHeight(24)
+        self.btn_svg_quick.setStyleSheet("padding: 2px 6px;")
+        self.btn_svg_quick.setToolTip("Export schematic as vector SVG")
+        self.btn_svg_quick.clicked.connect(self._on_export_svg)
+        st_lay.addWidget(self.btn_svg_quick)
+
+        top_bar.addWidget(self.schematic_toolbar)
+
+        self.btn_max_circuit = QPushButton("⤢", self.circuit_panel)
+        self.btn_max_circuit.setObjectName("ToolButton")
+        self.btn_max_circuit.setFixedSize(26, 24)
+        self.btn_max_circuit.setStyleSheet("padding: 0px;")
+        self.btn_max_circuit.setToolTip("Expand / restore Circuit & Logs panel")
+        self.btn_max_circuit.clicked.connect(lambda: self._toggle_panel_maximize("circuit_only"))
+        top_bar.addWidget(self.btn_max_circuit)
+        tlay.addLayout(top_bar)
+
+        self.circuit_tabs = QTabWidget(self.circuit_panel)
+        self.circuit_tabs.currentChanged.connect(self._update_circuit_tab_controls)
+        self.schematic_view = SchematicWidget(self._pal, self.circuit_tabs)
+        self.schematic_view.symbol_clicked.connect(self._on_schematic_symbol_clicked)
+        self._register_help(self.schematic_view, "edit_parts")
+        self.circuit_tabs.addTab(self.schematic_view, "Schematic")
+
+        # Tab 2: Editable Components (BOM) with Edit Selected toolbar
+        bom_tab = QWidget(self.circuit_tabs)
+        bom_lay = QVBoxLayout(bom_tab)
+        bom_lay.setContentsMargins(6, 6, 6, 6)
+        bom_lay.setSpacing(6)
+
+        bom_bar = QHBoxLayout()
+        bom_bar.setSpacing(6)
+        lbl_bhint = QLabel("Double-click any row to edit value / Q (syncs schematic, plots & left panel)", bom_tab)
+        lbl_bhint.setObjectName("MutedLabel")
+        lbl_bhint.setWordWrap(True)
+        bom_bar.addWidget(lbl_bhint, 1)
+
+        self.btn_edit_bom = QPushButton("Edit Selected…", bom_tab)
+        self.btn_edit_bom.setObjectName("ToolButton")
+        self.btn_edit_bom.setFixedHeight(24)
+        self.btn_edit_bom.clicked.connect(self._on_edit_selected_bom)
+        bom_bar.addWidget(self.btn_edit_bom)
+        bom_lay.addLayout(bom_bar)
+
+        self.bom_table = QTableWidget(0, 5, bom_tab)
+        self.bom_table.setHorizontalHeaderLabels(
+            ["RefDes", "Element", "Value", "Q / Loss", "Resonance"]
+        )
+        self.bom_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.bom_table.verticalHeader().setVisible(False)
+        self.bom_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.bom_table.setSelectionMode(QTableWidget.SingleSelection)
+        self.bom_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.bom_table.cellDoubleClicked.connect(self._on_bom_row_activated)
+        self._register_help(self.bom_table, "edit_parts")
+        bom_lay.addWidget(self.bom_table, 1)
+        self.circuit_tabs.addTab(bom_tab, "BOM")
+
+        # Tab 3: App Logs & Equivalent CLI Output
+        self.logs_tab = QWidget(self.circuit_tabs)
+        log_lay = QVBoxLayout(self.logs_tab)
+        log_lay.setContentsMargins(8, 8, 8, 8)
+        log_lay.setSpacing(6)
+
+        cli_row = QHBoxLayout()
+        cli_row.setSpacing(6)
+        lbl_cli = QLabel("CLI:", self.logs_tab)
+        lbl_cli.setObjectName("MutedLabel")
+        cli_row.addWidget(lbl_cli)
+
+        self.cli_cmd_edit = QLineEdit(self.logs_tab)
+        self.cli_cmd_edit.setObjectName("CliBar")
+        self.cli_cmd_edit.setReadOnly(True)
+        self.cli_cmd_edit.setPlaceholderText("Equivalent filterbench CLI command")
+        self._register_help(self.cli_cmd_edit, "logs")
+        cli_row.addWidget(self.cli_cmd_edit, 1)
+
+        btn_copy_cli = QPushButton("Copy CLI", self.logs_tab)
+        btn_copy_cli.setObjectName("ToolButton")
+        btn_copy_cli.setFixedHeight(24)
+        btn_copy_cli.clicked.connect(self._copy_cli_command)
+        cli_row.addWidget(btn_copy_cli)
+        log_lay.addLayout(cli_row)
+
+        log_bar = QHBoxLayout()
+        log_bar.setSpacing(6)
+        self.lbl_log_count = QLabel("0 entries", self.logs_tab)
+        self.lbl_log_count.setObjectName("MutedLabel")
+        log_bar.addWidget(self.lbl_log_count)
+        log_bar.addStretch(1)
+
+        btn_copy_log = QPushButton("Copy Log", self.logs_tab)
+        btn_copy_log.setObjectName("ToolButton")
+        btn_copy_log.setFixedHeight(24)
+        btn_copy_log.clicked.connect(self._copy_logs)
+        log_bar.addWidget(btn_copy_log)
+
+        btn_save_log = QPushButton("Save Log…", self.logs_tab)
+        btn_save_log.setObjectName("ToolButton")
+        btn_save_log.setFixedHeight(24)
+        btn_save_log.clicked.connect(self._save_logs)
+        log_bar.addWidget(btn_save_log)
+
+        btn_clear_log = QPushButton("Clear", self.logs_tab)
+        btn_clear_log.setObjectName("ToolButton")
+        btn_clear_log.setFixedHeight(24)
+        btn_clear_log.clicked.connect(self._clear_logs)
+        log_bar.addWidget(btn_clear_log)
+        log_lay.addLayout(log_bar)
+
+        self.log_view = QPlainTextEdit(self.logs_tab)
+        self.log_view.setObjectName("LogConsole")
+        self.log_view.setReadOnly(True)
+        self.log_view.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self._register_help(self.log_view, "logs")
+        log_lay.addWidget(self.log_view, 1)
+
+        self.circuit_tabs.addTab(self.logs_tab, "Logs")
+        tlay.addWidget(self.circuit_tabs, 1)
+
+        self.work_splitter.addWidget(self.circuit_panel)
+
+        # Panel B: Dedicated Charts Panel
+        self.chart_panel = QFrame(self.work_splitter)
+        self.chart_panel.setObjectName("WorkPane")
+        self.chart_panel.setMinimumWidth(310)
+        blay = QVBoxLayout(self.chart_panel)
+        blay.setContentsMargins(8, 6, 8, 8)
+        blay.setSpacing(6)
+
+        chart_head = QHBoxLayout()
+        chart_head.setContentsMargins(2, 0, 2, 0)
+        chart_head.setSpacing(6)
+        lbl_ch = QLabel("CHARTS & ANALYSIS", self.chart_panel)
+        lbl_ch.setObjectName("PaneTitle")
+        chart_head.addWidget(lbl_ch)
+        chart_head.addStretch(1)
+
+        self.btn_max_charts = QPushButton("⤢", self.chart_panel)
+        self.btn_max_charts.setObjectName("ToolButton")
+        self.btn_max_charts.setFixedSize(26, 24)
+        self.btn_max_charts.setToolTip("Expand / restore Charts panel")
+        self.btn_max_charts.clicked.connect(lambda: self._toggle_panel_maximize("charts_only"))
+        chart_head.addWidget(self.btn_max_charts)
+        blay.addLayout(chart_head)
+
+        overlay_bar = QFrame(self.chart_panel)
+        overlay_bar.setObjectName("OverlayBar")
+        olay = QHBoxLayout(overlay_bar)
+        olay.setContentsMargins(8, 4, 8, 4)
+        olay.setSpacing(8)
+
+        self.ck_base = BlueCheckBox("Base", palette=self._pal)
+        self.ck_base.setToolTip("Show ideal lossless Base reference overlay")
+        self.ck_base.setChecked(True)
+        self.ck_s21 = BlueCheckBox("S21", palette=self._pal)
+        self.ck_s21.setToolTip("Show S21 / |H(f)| transmission curve")
+        self.ck_s21.setChecked(True)
+        self.ck_s11 = BlueCheckBox("S11", palette=self._pal)
+        self.ck_s11.setToolTip("Show S11 input return loss curve")
+        self.ck_s11.setChecked(True)
+        self.ck_lin_freq = BlueCheckBox("Lin Freq", palette=self._pal)
+        self.ck_lin_freq.setToolTip("Switch frequency axis between logarithmic and linear")
+        self.ck_lin_freq.setChecked(False)
+        self.ck_gd = BlueCheckBox("Delay", palette=self._pal)
+        self.ck_gd.setToolTip("Include Group Delay subplot in All (Split) Bode view")
+        self.ck_gd.setChecked(True)
+        self.ck_markers = BlueCheckBox("Points", palette=self._pal)
+        self.ck_markers.setToolTip("Show derived synthesis & analysis special points on charts")
+        self.ck_markers.setChecked(True)
+        for ck in (self.ck_base, self.ck_s21, self.ck_s11, self.ck_lin_freq, self.ck_gd, self.ck_markers):
+            self._themed_toggles.append(ck)
+            ck.toggled.connect(self._on_overlay_toggled)
+            olay.addWidget(ck)
+        olay.addStretch(1)
+        blay.addWidget(overlay_bar)
+
+        self.lbl_info = QLabel("Ready.")
+        self.lbl_info.setWordWrap(True)
+        self.lbl_info.setTextFormat(Qt.RichText)
+        blay.addWidget(self.lbl_info)
+
+        self.tabs = QTabWidget(self.chart_panel)
+        self.canvases: dict[str, PlotCanvas] = {
+            "bode": PlotCanvas(self._pal),
+            "smith": PlotCanvas(self._pal),
+            "polar": PlotCanvas(self._pal),
+            "pz": PlotCanvas(self._pal),
+            "time": PlotCanvas(self._pal),
+        }
+
+        bode_tab = QWidget(self.tabs)
+        bode_lay = QVBoxLayout(bode_tab)
+        bode_lay.setContentsMargins(6, 6, 6, 6)
+        bode_lay.setSpacing(6)
+
+        bode_bar = QFrame(bode_tab)
+        bode_bar.setObjectName("BodeViewBar")
+        bv_lay = QHBoxLayout(bode_bar)
+        bv_lay.setContentsMargins(8, 3, 8, 3)
+        bv_lay.setSpacing(6)
+
+        lbl_bv = QLabel("Bode:", bode_bar)
+        lbl_bv.setObjectName("MutedLabel")
+        bv_lay.addWidget(lbl_bv)
+
+        bode_seg = QFrame(bode_bar)
+        bode_seg.setObjectName("SegTrack")
+        bs_lay = QHBoxLayout(bode_seg)
+        bs_lay.setContentsMargins(2, 2, 2, 2)
+        bs_lay.setSpacing(2)
+
+        self._bode_group = QButtonGroup(self)
+        self._bode_group.setExclusive(True)
+        self._bode_buttons: dict[str, QPushButton] = {}
+        for key, label, tip in (
+            ("all", "All", "Show Magnitude, Phase, and Group Delay stacked together"),
+            ("mag", "Mag", "Show Magnitude (S21 / S11 / Base) at full pane height"),
+            ("phase", "Phase", "Show unwrapped Phase at full pane height"),
+            ("gd", "Delay", "Show Group Delay at full pane height"),
+        ):
+            btn = QPushButton(label, bode_seg)
+            btn.setObjectName("SegButton")
+            btn.setCheckable(True)
+            btn.setFixedHeight(22)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _c=False, k=key: self._set_bode_view(k))
+            self._register_help(btn, "bode_view")
+            self._bode_group.addButton(btn)
+            self._bode_buttons[key] = btn
+            bs_lay.addWidget(btn)
+
+        bv_lay.addWidget(bode_seg)
+        bv_lay.addStretch(1)
+        bode_lay.addWidget(bode_bar)
+        bode_lay.addWidget(self.canvases["bode"], 1)
+
+        self.tabs.addTab(bode_tab, "Bode")
+        self.tabs.addTab(self.canvases["smith"], "Smith")
+        self.tabs.addTab(self.canvases["polar"], "Polar")
+        self.tabs.addTab(self.canvases["pz"], "P-Z / Taps")
+        self.tabs.addTab(self.canvases["time"], "Time && Ringing")
+        # Live cursor tracking renders directly inside each chart window (not bottom status bar)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        blay.addWidget(self.tabs, 1)
+
+        self.lbl_chart_desc = QLabel(CHART_DESC["bode"])
+        self.lbl_chart_desc.setObjectName("MutedLabel")
+        self.lbl_chart_desc.setWordWrap(True)
+        blay.addWidget(self.lbl_chart_desc)
+
+        self.work_splitter.addWidget(self.chart_panel)
+        self.main_splitter.addWidget(self.work_splitter)
+
+        # ---- Pane 2: Right-Side IDE Context Help Sidebar ----
+        self.right_pane = QFrame(self.main_splitter)
+        self.right_pane.setObjectName("RightSidePane")
+        self.right_pane.setMinimumWidth(220)
+        rp_lay = QVBoxLayout(self.right_pane)
+        rp_lay.setContentsMargins(8, 8, 8, 8)
+        rp_lay.setSpacing(8)
+
+        rp_head = QHBoxLayout()
+        rp_head.setSpacing(6)
+        lbl_rp = QLabel("CONTEXT HELP", self.right_pane)
+        lbl_rp.setObjectName("PaneTitle")
+        rp_head.addWidget(lbl_rp, 1)
+
+        btn_rp_hide = QPushButton("×", self.right_pane)
+        btn_rp_hide.setObjectName("ToolButton")
+        btn_rp_hide.setFixedSize(22, 22)
+        btn_rp_hide.setToolTip("Hide Right Context Help Pane (Shift+F1)")
+        btn_rp_hide.clicked.connect(lambda: self.btn_context_help.setChecked(False))
+        rp_head.addWidget(btn_rp_hide)
+        rp_lay.addLayout(rp_head)
+
+        self.context_help_card = QFrame(self.right_pane)
+        self.context_help_card.setObjectName("ContextHelpCard")
+        ch_lay = QVBoxLayout(self.context_help_card)
+        ch_lay.setContentsMargins(10, 10, 10, 10)
+        ch_lay.setSpacing(8)
+
+        self.lbl_ctx_title = QLabel("CONTEXT HELP · Filter Domain", self.context_help_card)
+        self.lbl_ctx_title.setObjectName("PaneTitle")
+        self.lbl_ctx_title.setWordWrap(True)
+        ch_lay.addWidget(self.lbl_ctx_title)
+
+        ctx_scroll = QScrollArea(self.context_help_card)
+        ctx_scroll.setWidgetResizable(True)
+        ctx_scroll.setFrameShape(QFrame.NoFrame)
+        self.lbl_context_help = QLabel(self.context_help_card)
+        self.lbl_context_help.setWordWrap(True)
+        self.lbl_context_help.setTextFormat(Qt.RichText)
+        self.lbl_context_help.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        ctx_scroll.setWidget(self.lbl_context_help)
+        ch_lay.addWidget(ctx_scroll, 1)
+
+        self.btn_ctx_docs = QPushButton("Open in Documentation →", self.context_help_card)
+        self.btn_ctx_docs.setObjectName("ToolButton")
+        self.btn_ctx_docs.setFixedHeight(26)
+        self.btn_ctx_docs.clicked.connect(self._open_context_in_docs)
+        ch_lay.addWidget(self.btn_ctx_docs)
+        rp_lay.addWidget(self.context_help_card, 1)
+
+        # Quick-topic reference pills in right sidebar
+        topics_box = QGroupBox("QUICK TOPICS", self.right_pane)
+        tgrid = QGridLayout(topics_box)
+        tgrid.setContentsMargins(6, 6, 6, 6)
+        tgrid.setSpacing(5)
+        quick_topics = [
+            ("analog_mode", "Topologies"),
+            ("ringing", "Ringing"),
+            ("ql", "Coil Q_L"),
+            ("qc", "Cap Q_C"),
+            ("eseries_l", "E-Series"),
+            ("edit_parts", "Edit Parts"),
+            ("bode_view", "Bode Views"),
+            ("batch", "Batch CLI"),
+            ("r0", "SI Units"),
+            ("export", "SPICE / PDF"),
+        ]
+        for idx, (tkey, tlabel) in enumerate(quick_topics):
+            tb = QPushButton(tlabel, topics_box)
+            tb.setObjectName("ToolButton")
+            tb.setFixedHeight(24)
+            tb.clicked.connect(lambda _c=False, k=tkey: self.show_context_help(k))
+            tgrid.addWidget(tb, idx // 2, idx % 2)
+        rp_lay.addWidget(topics_box)
+
+        tip_box = QFrame(self.right_pane)
+        tip_box.setObjectName("OverlayBar")
+        tip_lay = QVBoxLayout(tip_box)
+        tip_lay.setContentsMargins(8, 8, 8, 8)
+        lbl_tip = QLabel(
+            "<b>Tips:</b><br>"
+            "• Hover or focus any control to update this panel.<br>"
+            "• Click any element on the schematic or double-click a BOM row to tune values live.<br>"
+            "• Open <b>Settings</b> (<b>Cmd/Ctrl+,</b>) to customize theme, ringing band &amp; defaults.",
+            tip_box,
+        )
+        lbl_tip.setObjectName("MutedLabel")
+        lbl_tip.setWordWrap(True)
+        lbl_tip.setTextFormat(Qt.RichText)
+        tip_lay.addWidget(lbl_tip)
+        rp_lay.addWidget(tip_box)
+
+        self.main_splitter.addWidget(self.right_pane)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 0)
+        self.main_splitter.setSizes([340, 855, 225])
+        self.work_splitter.setSizes([390, 465])
+
+        # Status bar (stays empty at startup; updated on cursor/export/project I/O)
+        self.statusBar().showMessage("")
+
+        # Floating auto-hiding toast confirmation pill (for Save / PDF Export / etc.)
+        self.toast = ToastNotification(self, palette=self._pal)
+
+        # Visibility signals
+        self.cb_domain.currentIndexChanged.connect(self._sync_visibility)
+        self.cb_approx.currentIndexChanged.connect(self._sync_visibility)
+        self.cb_type.currentIndexChanged.connect(self._sync_visibility)
+        self.cb_window.currentIndexChanged.connect(self._sync_visibility)
+        self.cb_analog_mode.currentIndexChanged.connect(self._sync_visibility)
+        self.ck_auto_order.toggled.connect(self._sync_visibility)
+        self.ck_asym.toggled.connect(self._sync_visibility)
+        self.ck_ql.toggled.connect(lambda on: self.sp_ql.setEnabled(on))
+        self.ck_qc.toggled.connect(lambda on: self.sp_qc.setEnabled(on))
+
+        # Parameter-change tracking (marks project dirty AND flags Pending Synthesis!)
+        for cb in (
+            self.cb_domain, self.cb_approx, self.cb_type, self.cb_analog_mode,
+            self.cb_eseries_l, self.cb_eseries_c, self.cb_method, self.cb_window,
+        ):
+            cb.currentIndexChanged.connect(self._on_param_edited)
+        for sp in (
+            self.sp_order, self.sp_order_hi, self.sp_cutoff, self.sp_cutoff2,
+            self.sp_rp, self.sp_rs, self.sp_fstop, self.sp_r0, self.sp_ql,
+            self.sp_qc, self.sp_cap_nf, self.sp_fs, self.sp_taps, self.sp_beta,
+        ):
+            sp.valueChanged.connect(self._on_param_edited)
+        for ck in (
+            self.ck_auto_order, self.ck_asym, self.ck_ql, self.ck_qc, self.ck_q_const,
+        ):
+            ck.toggled.connect(self._on_param_edited)
+
+    def _freq_spin(self, default: float) -> _UnitSpinBox:
+        return _UnitSpinBox(
+            FREQ_UNITS, min_base=1e-3, max_base=1e12, default_base=default, decimals=6
+        )
+
+    def _register_help(self, widget: QWidget, key: str) -> None:
+        tip = HELP.get(key, "")
+        targets: list[QWidget] = [widget]
+        if isinstance(widget, _UnitSpinBox):
+            targets.extend([widget.spin, widget.unit_combo])
+            le = widget.spin.lineEdit()
+            if le is not None:
+                targets.append(le)
+        elif hasattr(widget, "lineEdit") and callable(widget.lineEdit):
+            le = widget.lineEdit()
+            if le is not None:
+                targets.append(le)
+        for t in targets:
+            if tip:
+                t.setToolTip(tip)
+                t.setWhatsThis(tip)
+            self._help_widgets[t] = key
+            t.installEventFilter(self)
+
+    def _add_row(self, form: QFormLayout, key: str, label: str, widget: QWidget) -> None:
+        self._register_help(widget, key)
+        form.addRow(label, widget)
+        self.rows[key] = widget
+        self._row_forms[key] = (form, widget)
+
+    def _set_row_visible(self, key: str, visible: bool) -> None:
+        form, widget = self._row_forms[key]
+        form.setRowVisible(widget, visible)
+
+    # ------------------------------------------------------------------
+    # Pending-Synthesis Change Detection
+    # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Undo / Revert & Redo History Stack
+    # ------------------------------------------------------------------
+
+    def _capture_snapshot(self, label: str = "Edit") -> dict[str, Any]:
+        is_manual_lc = (
+            self._last_lc_real is not None
+            and self.lbl_verify.text().startswith("✎")
+        )
+        is_manual_st = (
+            self._last_st is not None
+            and self.lbl_verify.text().startswith("✎")
+        )
+        return {
+            "label": label,
+            "params": dict(self.export_project().params),
+            "manual_lc": (
+                _dc_replace(self._last_lc_real, elements=list(self._last_lc_real.elements))
+                if is_manual_lc
+                else None
+            ),
+            "manual_st": (
+                _dc_replace(self._last_st, elements=list(self._last_st.elements))
+                if is_manual_st
+                else None
+            ),
+        }
+
+    def _record_undo_step(self, label: str = "Edit") -> None:
+        if self._restoring_history or self._current_snapshot is None:
+            return
+        new_snap = self._capture_snapshot(label)
+        cur = self._current_snapshot
+        same = (
+            new_snap["params"] == cur["params"]
+            and new_snap["manual_lc"] == cur["manual_lc"]
+            and new_snap["manual_st"] == cur["manual_st"]
+        )
+        if same:
+            return
+        self._undo_stack.append(cur)
+        if len(self._undo_stack) > 50:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._current_snapshot = new_snap
+        self._sync_undo_ui()
+
+    def _sync_undo_ui(self) -> None:
+        can_undo = bool(self._undo_stack)
+        can_redo = bool(self._redo_stack)
+        self.btn_undo.setEnabled(can_undo)
+        self.btn_redo.setEnabled(can_redo)
+        self.act_undo.setEnabled(can_undo)
+        self.act_redo.setEnabled(can_redo)
+        if can_undo:
+            last_lbl = self._current_snapshot["label"] if self._current_snapshot else "Last Change"
+            self.act_undo.setText(f"&Undo {last_lbl}")
+            self.btn_undo.setToolTip(f"Undo / Revert: {last_lbl} (Cmd/Ctrl+Z)")
+        else:
+            self.act_undo.setText("&Undo / Revert")
+            self.btn_undo.setToolTip("Undo / Revert Last Change (Cmd/Ctrl+Z)")
+        if can_redo:
+            nxt_lbl = self._redo_stack[-1]["label"]
+            self.act_redo.setText(f"&Redo {nxt_lbl}")
+            self.btn_redo.setToolTip(f"Redo: {nxt_lbl} (Cmd/Ctrl+Shift+Z)")
+        else:
+            self.act_redo.setText("&Redo")
+            self.btn_redo.setToolTip("Redo (Cmd/Ctrl+Shift+Z)")
+        self._refresh_chrome_icons()
+
+    def _restore_snapshot(self, snap: dict[str, Any]) -> None:
+        self._restoring_history = True
+        self._loading_state = True
+        try:
+            self._apply_params_dict(snap["params"])
+            self.cb_preset.blockSignals(True)
+            self.cb_preset.setCurrentIndex(0)
+            self.cb_preset.blockSignals(False)
+            self._update_preset_actions()
+            self._sync_visibility()
+        finally:
+            self._loading_state = False
+
+        try:
+            self.on_design()
+            if snap.get("manual_lc") is not None and self._last_lc_real is not None:
+                self._last_lc_real = _dc_replace(
+                    snap["manual_lc"], elements=list(snap["manual_lc"].elements)
+                )
+                badge = "✎ Manual Tune"
+                spec = self._last_spec
+                doc = schematic_from_lc_ladder(
+                    self._last_lc_real,
+                    approx_label=self._last_approx_label,
+                    rp_db=spec.rp_db if spec else None,
+                    rs_db=spec.rs_db if spec else None,
+                    badge=badge,
+                )
+                self._last_doc = doc
+                self.schematic_view.set_document(doc)
+                self._populate_bom(doc)
+                self.lbl_verify.setText(badge)
+                self._update_activity_pill()
+                self._update_info_label_analog()
+                self._redraw_plots()
+            elif snap.get("manual_st") is not None and self._last_st is not None:
+                self._last_st = _dc_replace(
+                    snap["manual_st"], elements=list(snap["manual_st"].elements)
+                )
+                badge = "✎ Manual Tune (ST)"
+                doc = schematic_from_st_ladder(self._last_st, badge=badge)
+                self._last_doc = doc
+                self.schematic_view.set_document(doc)
+                self._populate_bom(doc)
+                self.lbl_verify.setText(badge)
+            self._set_pending_synthesis(False)
+            self._current_snapshot = self._capture_snapshot(snap.get("label", "Edit"))
+        finally:
+            self._restoring_history = False
+        self._sync_undo_ui()
+
+    def undo(self) -> bool:
+        """Revert to the previous design state (parameters, preset, or tuned component)."""
+        if not self._undo_stack:
+            return False
+        reverted_lbl = self._current_snapshot["label"] if self._current_snapshot else "Edit"
+        if self._current_snapshot is not None:
+            self._redo_stack.append(self._current_snapshot)
+        prev = self._undo_stack.pop()
+        self._restore_snapshot(prev)
+        self._mark_dirty()
+        self._append_log("UNDO", f"Reverted '{reverted_lbl}'")
+        return True
+
+    def redo(self) -> bool:
+        """Re-apply the most recently undone design state."""
+        if not self._redo_stack:
+            return False
+        if self._current_snapshot is not None:
+            self._undo_stack.append(self._current_snapshot)
+        nxt = self._redo_stack.pop()
+        self._restore_snapshot(nxt)
+        self._mark_dirty()
+        self._append_log("REDO", f"Re-applied '{nxt.get('label', 'Edit')}'")
+        return True
+
+    def _on_param_edited(self) -> None:
+        if self._loading_state or self._restoring_history:
+            return
+        self._mark_dirty()
+        if self._settings.auto_synthesize:
+            self.on_design()
+        else:
+            self._set_pending_synthesis(True)
+        self._record_undo_step("Parameter Change")
+
+    def _set_pending_synthesis(self, pending: bool) -> None:
+        self._pending_synthesis = pending
+        self.pending_banner.setVisible(pending)
+        self.btn_design.setText("Synthesize && Analyze ●" if pending else "Synthesize && Analyze")
+        for w in (self.btn_design, self.btn_run_toolbar, self.lbl_verify, self.activity_pill):
+            w.setProperty("pending", "true" if pending else "false")
+            w.style().unpolish(w)
+            w.style().polish(w)
+        if pending:
+            self.lbl_verify.setText("● Pending")
+            self.lbl_activity.setText("● Parameters modified · Press ▶ to synthesize")
+        else:
+            self._update_activity_pill()
+
+    def _update_activity_pill(self) -> None:
+        badge = self.lbl_verify.text()
+        if self._last_spec is not None:
+            fc = format_si(self._last_spec.cutoff_hz, "Hz", 3)
+            tag = f"{self._last_spec.approx.value.title()} {self._last_spec.ftype.value.upper()} N={self._last_spec.order} · {fc}"
+        elif self._last_dig is not None:
+            tag = self._last_dig.describe()[:44]
+        else:
+            tag = f"FilterBench v{__version__}"
+        self.lbl_activity.setText(f"{tag}   ·   {badge}")
+
+    # ------------------------------------------------------------------
+    # IDE Sidebar Toggles & Interactive Context Help
+    # ------------------------------------------------------------------
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj in self._help_widgets and event.type() in (QEvent.FocusIn, QEvent.Enter):
+            self.show_context_help(self._help_widgets[obj])
+        return super().eventFilter(obj, event)
+
+    def show_context_help(self, key: str) -> None:
+        """Update the Right Context Help sidebar to explain parameter/feature ``key``."""
+        if key not in HELP:
+            return
+        self._context_topic = key
+        title = HELP_TITLES.get(key, key.title())
+        self.lbl_ctx_title.setText(f"CONTEXT HELP · {title}")
+        self.lbl_context_help.setText(HELP[key])
+
+    def _refresh_chrome_icons(self) -> None:
+        left_col = self._pal["accent_fg"] if self.btn_toggle_left.isChecked() else self._pal["text"]
+        right_col = self._pal["accent_fg"] if self.btn_context_help.isChecked() else self._pal["text"]
+        undo_col = self._pal["text"] if self.btn_undo.isEnabled() else self._pal["muted"]
+        redo_col = self._pal["text"] if self.btn_redo.isEnabled() else self._pal["muted"]
+        self.btn_toggle_left.setIcon(make_sidebar_icon("left", left_col, 16))
+        self.btn_context_help.setIcon(make_sidebar_icon("right", right_col, 16))
+        self.btn_settings.setIcon(make_gear_icon(self._pal["text"], 15))
+        self.btn_undo.setIcon(make_undo_icon(undo_col, 15, redo=False))
+        self.btn_redo.setIcon(make_undo_icon(redo_col, 15, redo=True))
+
+    def _on_left_pane_toggled(self, visible: bool) -> None:
+        self.left_pane.setVisible(visible)
+        self._refresh_chrome_icons()
+        self._mark_dirty()
+
+    def _toggle_left_pane(self) -> None:
+        self.btn_toggle_left.setChecked(not self.btn_toggle_left.isChecked())
+
+    def _on_context_help_toggled(self, visible: bool) -> None:
+        self.right_pane.setVisible(visible)
+        self.context_help_card.setVisible(visible)
+        self._refresh_chrome_icons()
+        self._mark_dirty()
+
+    def _toggle_context_help(self) -> None:
+        self.btn_context_help.setChecked(not self.btn_context_help.isChecked())
+
+    def _open_context_in_docs(self) -> None:
+        tab_key = HELP_DOCS_TAB.get(self._context_topic, "overview")
+        self._show_docs(tab_key)
+
+    # ------------------------------------------------------------------
+    # Grouped Presets & Custom User Presets
+    # ------------------------------------------------------------------
+
+    def _populate_presets_combo(self, select_key: str | None = None) -> None:
+        """Populate ``cb_preset`` with non-selectable category headers + grouped presets."""
+        self.cb_preset.blockSignals(True)
+        try:
+            model = QStandardItemModel(self.cb_preset)
+            first = QStandardItem("Custom / Manual")
+            first.setData(None, Qt.UserRole)
+            model.appendRow(first)
+
+            self._presets_by_key = {}
+            hdr_font = QFont()
+            hdr_font.setBold(True)
+            hdr_color = QColor(self._pal["accent"])
+
+            for grp_name, items in grouped_presets(self._user_presets_path):
+                hdr = QStandardItem(f"── {grp_name} ──")
+                hdr.setFlags(Qt.NoItemFlags)
+                hdr.setFont(hdr_font)
+                hdr.setForeground(hdr_color)
+                hdr.setData(None, Qt.UserRole)
+                model.appendRow(hdr)
+                for ex in items:
+                    self._presets_by_key[ex["key"]] = ex
+                    is_user = bool(ex.get("is_user"))
+                    clean_label = str(ex.get("preset_label", ex["title"]))
+                    # Keep closed combobox text flush-left (zero wasted indent);
+                    # _PresetItemDelegate applies uniform left indent + right-aligned ★ in the popup.
+                    display_text = f"{clean_label} ★" if is_user else clean_label
+                    it = QStandardItem(display_text)
+                    it.setData(ex["key"], Qt.UserRole)
+                    it.setData(is_user, _PRESET_ROLE_IS_USER)
+                    it.setData(clean_label, _PRESET_ROLE_LABEL)
+                    it.setData(True, _PRESET_ROLE_IS_ITEM)
+                    role_note = (
+                        "Custom user preset — click − to remove"
+                        if is_user
+                        else "Built-in preset (protected)"
+                    )
+                    it.setToolTip(f"{ex.get('title', '')} ({role_note})")
+                    model.appendRow(it)
+
+            self.cb_preset.setModel(model)
+            if select_key is not None:
+                idx = self.cb_preset.findData(select_key)
+                self.cb_preset.setCurrentIndex(max(0, idx))
+            else:
+                self.cb_preset.setCurrentIndex(0)
+        finally:
+            self.cb_preset.blockSignals(False)
+        self._update_preset_actions()
+
+    def _update_preset_actions(self) -> None:
+        """Enable preset removal controls only when a user-added preset is selected."""
+        key = self.cb_preset.currentData()
+        ex = self._presets_by_key.get(key) if key else None
+        is_user = bool(ex and ex.get("is_user") and not is_builtin_preset(str(key)))
+        if hasattr(self, "btn_del_preset"):
+            self.btn_del_preset.setEnabled(is_user)
+            if is_user and ex is not None:
+                self.btn_del_preset.setToolTip(f"Remove custom preset '{ex['title']}'")
+            elif ex is not None:
+                self.btn_del_preset.setToolTip(
+                    "Built-in presets are protected and cannot be removed"
+                )
+            else:
+                self.btn_del_preset.setToolTip(
+                    "Select a custom user preset to remove (built-in presets are protected)"
+                )
+        if hasattr(self, "act_del_preset"):
+            self.act_del_preset.setEnabled(is_user)
+
+    def _infer_preset_group(self) -> str:
+        domain = self.cb_domain.currentData()
+        if domain == "fir":
+            return "Digital · FIR"
+        if domain == "iir":
+            return "Digital · IIR"
+        if self.cb_analog_mode.currentData() == "active":
+            return "Analog · Active Op-Amp"
+        if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
+            return "Analog · Passive LC (BP / BS)"
+        return "Analog · Passive LC (LP / HP)"
+
+    def add_custom_preset(self, name: str, group: str, notes: str = "") -> dict[str, Any]:
+        """Save the current workbench parameters as a custom user preset."""
+        proj = self.export_project()
+        cli = self.build_cli_command()
+        spec_summary = (
+            self._last_spec.describe()
+            if self._last_spec is not None
+            else (self._last_dig.describe() if self._last_dig is not None else "")
+        )
+        entry = save_user_preset(
+            name=name,
+            group=group,
+            params=proj.params,
+            summary=notes,
+            specs=spec_summary,
+            cli=cli,
+            path=self._user_presets_path,
+        )
+        self._populate_presets_combo(select_key=entry["key"])
+        if self._docs_dialog is not None:
+            self._docs_dialog.refresh_examples()
+        self._append_log("PRESET", f"Saved custom preset '{entry['title']}' in [{entry['group']}]")
+        self.statusBar().showMessage(f"Saved preset '{entry['title']}'")
+        self.show_toast(f"Preset saved · {entry['title']}")
+        return entry
+
+    def _on_add_preset(self) -> None:
+        default_name = (
+            f"{self._current_approx().value.title()} N={self.sp_order.value()} "
+            f"{format_si(self.sp_cutoff.value(), 'Hz', 3)}"
+            if self.cb_domain.currentData() != "fir"
+            else f"FIR {self.sp_taps.value()}-Tap {self._current_ftype().value.title()}"
+        )
+        dlg = SavePresetDialog(
+            default_name=default_name,
+            default_group=self._infer_preset_group(),
+            palette=self._pal,
+            parent=self,
+        )
+        if dlg.exec() == SavePresetDialog.Accepted:
+            name, grp, notes = dlg.values()
+            try:
+                self.add_custom_preset(name, grp, notes)
+            except ValueError as exc:
+                self._set_error(str(exc))
+
+    def remove_custom_preset(self, key: str) -> bool:
+        """Remove a user-added preset by key without touching built-in presets."""
+        if not key or is_builtin_preset(key):
+            return False
+        ex = self._presets_by_key.get(key)
+        if ex is None or not ex.get("is_user"):
+            return False
+        if not delete_user_preset(key, path=self._user_presets_path):
+            return False
+        cur_key = self.cb_preset.currentData()
+        keep_key = None if cur_key == key else cur_key
+        self._populate_presets_combo(select_key=keep_key)
+        if self._docs_dialog is not None:
+            self._docs_dialog.refresh_examples()
+        self._append_log("PRESET", f"Removed custom preset '{ex['title']}'")
+        self.statusBar().showMessage(f"Removed custom preset '{ex['title']}'")
+        self.show_toast(f"Preset removed · {ex['title']}")
+        return True
+
+    def _confirm_and_remove_preset(self, key: str | None) -> bool:
+        ex = self._presets_by_key.get(str(key)) if key else None
+        if not ex or not ex.get("is_user") or is_builtin_preset(str(key)):
+            QMessageBox.information(
+                self,
+                "Remove Custom Preset",
+                "Select a custom user-saved preset first. Built-in presets are protected and cannot be removed.",
+            )
+            return False
+        box = QMessageBox(self)
+        box.setWindowTitle("Remove Custom Preset")
+        box.setIcon(QMessageBox.Question)
+        box.setText(f"Remove custom preset “{ex['title']}”?")
+        box.setInformativeText(
+            "Built-in FilterBench presets are always kept. This only removes your saved custom preset."
+        )
+        btn_remove = box.addButton("Remove", QMessageBox.DestructiveRole)
+        btn_cancel = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        if box.clickedButton() is not btn_remove:
+            return False
+        return self.remove_custom_preset(str(key))
+
+    def _on_delete_current_preset(self) -> None:
+        self._confirm_and_remove_preset(self.cb_preset.currentData())
+
+    def _on_manage_presets(self) -> None:
+        dlg = ManagePresetsDialog(
+            user_presets_path=self._user_presets_path,
+            palette=self._pal,
+            parent=self,
+        )
+
+        def _handle_remove(key: str) -> None:
+            if self._confirm_and_remove_preset(key):
+                dlg.refresh()
+
+        dlg.remove_requested.connect(_handle_remove)
+        dlg.exec()
+
+    # ------------------------------------------------------------------
+    # Interactive Schematic & BOM Component Editing (Full Workbench Sync)
+    # ------------------------------------------------------------------
+
+    def _on_schematic_symbol_clicked(self, sym: Symbol) -> None:
+        self.show_context_help("edit_parts")
+        self.edit_component_by_refdes(sym.refdes)
+
+    def _on_bom_row_activated(self, row: int, _col: int) -> None:
+        item = self.bom_table.item(row, 0)
+        if item is not None:
+            self.show_context_help("edit_parts")
+            self.edit_component_by_refdes(item.text())
+
+    def _on_edit_selected_bom(self) -> None:
+        row = self.bom_table.currentRow()
+        if row < 0 and self.bom_table.rowCount() > 0:
+            row = 0
+        if row >= 0:
+            self._on_bom_row_activated(row, 0)
+
+    def _find_bom_row(self, refdes: str) -> BOMRow | None:
+        if self._last_doc is None:
+            return None
+        for b in self._last_doc.bom:
+            if b.refdes == refdes:
+                return b
+        # Also allow matching schematic opamp block labels (e.g., "S1: SK Low-Pass" -> U1/RC1)
+        for sym in self._last_doc.symbols:
+            if sym.refdes == refdes and sym.element_index is not None:
+                for b in self._last_doc.bom:
+                    if b.element_index == sym.element_index and b.sub_part == sym.sub_part:
+                        return b
+        return None
+
+    def _ideal_value_for_bom(self, row: BOMRow) -> float | None:
+        lad = self._last_lc_ideal
+        if lad is None:
+            return None
+        if row.sub_part == "r_source":
+            return float(lad.r_source)
+        if row.sub_part == "r_load":
+            return float(lad.r_load)
+        if row.element_index is not None and 0 <= row.element_index < len(lad.elements):
+            el = lad.elements[row.element_index]
+            if row.sub_part == "tank_c":
+                return float(el.value2)
+            return float(el.value)
+        return None
+
+    def edit_component_by_refdes(self, refdes: str) -> bool:
+        """Open the ComponentEditDialog for ``refdes`` and apply changes if accepted."""
+        row = self._find_bom_row(refdes)
+        if row is None or not row.editable or row.raw_value is None:
+            return False
+
+        is_lc = self._last_lc_real is not None
+        is_st = self._last_st is not None
+        is_active = self._last_cascade is not None
+
+        allow_q = is_lc and row.sub_part in ("primary", "tank_l", "tank_c")
+        allow_sync_r0 = (is_lc or is_st) and row.sub_part in ("r_source", "r_load")
+        default_sync = False
+        if is_lc and self._last_lc_real is not None:
+            default_sync = abs(self._last_lc_real.r_source - self._last_lc_real.r_load) <= 1e-9
+        elif is_st:
+            default_sync = True
+
+        extra_hint = ""
+        if is_active and row.sub_part == "active_cap":
+            extra_hint = (
+                "Editing the stage capacitor updates Active Base Cap in the Left Panel and "
+                "re-scales all stage resistors while preserving exact prototype poles & zeros."
+            )
+            kind_lbl = f"{row.kind} — Base Capacitor"
+        else:
+            kind_lbl = row.kind
+
+        q_lbl = "Inductor Q_L" if row.unit == "H" else "Capacitor Q_C"
+        dlg = ComponentEditDialog(
+            refdes=row.refdes,
+            kind_label=kind_lbl,
+            current_value=row.raw_value,
+            unit=row.unit,
+            ideal_value=self._ideal_value_for_bom(row),
+            allow_q=allow_q,
+            current_q=row.q_value,
+            q_label=q_lbl,
+            allow_apply_all_q=allow_q,
+            allow_sync_r0=allow_sync_r0,
+            default_sync_r0=default_sync,
+            extra_hint=extra_hint,
+            palette=self._pal,
+            parent=self,
+        )
+        if dlg.exec() != ComponentEditDialog.Accepted:
+            return False
+        return self.apply_component_edit(row.refdes, dlg.result_data())
+
+    def apply_component_edit(self, refdes: str, edit: ComponentEditResult) -> bool:
+        """Apply a :class:`ComponentEditResult` to the active circuit, syncing Schematic, BOM, Left Panel & Plots."""
+        row = self._find_bom_row(refdes)
+        if row is None or not row.editable or edit.value <= 0.0 or not math.isfinite(edit.value):
+            return False
+
+        # --- Case 1: Active Op-Amp Cascade (sync Active Base C on Left Panel) ---
+        if self._last_cascade is not None and row.sub_part == "active_cap":
+            old_val = row.raw_value or (self.sp_cap_nf.value() * 1e-9)
+            self._loading_state = True
+            try:
+                self.sp_cap_nf.setValue(edit.value * 1e9)
+            finally:
+                self._loading_state = False
+            self.on_design()
+            self._mark_dirty()
+            self._append_log(
+                "EDIT",
+                f"{row.refdes} Base C: {format_si(old_val, 'F', 4)} -> {format_si(edit.value, 'F', 4)} (synced Left Panel & BOM)",
+            )
+            self._record_undo_step(f"Edit {row.refdes}")
+            return True
+
+        # --- Case 2: Doubly-Terminated Passive LC Ladder ---
+        if self._last_lc_real is not None:
+            lad = self._last_lc_real
+            old_str = format_si(row.raw_value or edit.value, row.unit, 4)
+            new_str = format_si(edit.value, row.unit, 4)
+            w0 = 2.0 * math.pi * lad.cutoff_hz
+            q_const = self.ck_q_const.isChecked()
+            new_els = list(lad.elements)
+            r_s = lad.r_source
+            r_l = lad.r_load
+
+            def _update_el_q(el, *, set_ql=..., set_qc=...):
+                ql = el.q_coil if set_ql is ... else set_ql
+                qc = el.q_cap if set_qc is ... else set_qc
+                has_l = el.kind.startswith("L")
+                has_c = el.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+                c_val = el.value2 if el.kind in ("LpCp_series", "LsCs_shunt") else el.value
+                rs_el = 0.0
+                esr_el = 0.0
+                if has_l and ql is not None and not q_const:
+                    rs_el = (w0 * el.value) / ql
+                if has_c and qc is not None and not q_const:
+                    esr_el = 1.0 / (w0 * c_val * qc)
+                return _dc_replace(
+                    el,
+                    q_coil=ql if has_l else None,
+                    q_cap=qc if has_c else None,
+                    r_series=rs_el,
+                    r_esr=esr_el,
+                    q_freq_dependent=q_const if ((ql is not None) or (qc is not None)) else False,
+                )
+
+            self._loading_state = True
+            try:
+                if row.sub_part == "r_source":
+                    r_s = edit.value
+                    if edit.sync_r0:
+                        r_l = edit.value
+                        self.sp_r0.setValue(edit.value)
+                elif row.sub_part == "r_load":
+                    r_l = edit.value
+                    if edit.sync_r0:
+                        r_s = edit.value
+                        self.sp_r0.setValue(edit.value)
+                elif row.element_index is not None and 0 <= row.element_index < len(new_els):
+                    el = new_els[row.element_index]
+                    if row.sub_part == "tank_c":
+                        el = _dc_replace(el, value2=edit.value)
+                        el = _update_el_q(el, set_qc=edit.q_value)
+                    elif row.sub_part == "tank_l":
+                        el = _dc_replace(el, value=edit.value)
+                        el = _update_el_q(el, set_ql=edit.q_value)
+                    else:
+                        el = _dc_replace(el, value=edit.value)
+                        if row.unit == "H":
+                            el = _update_el_q(el, set_ql=edit.q_value)
+                        else:
+                            el = _update_el_q(el, set_qc=edit.q_value)
+                    new_els[row.element_index] = el
+
+                    # Sync Left Panel E-series (clear E-series lock when hand-tuned)
+                    if row.unit == "H" and self.cb_eseries_l.currentData() is not None:
+                        self.cb_eseries_l.setCurrentIndex(0)
+                    elif row.unit == "F" and self.cb_eseries_c.currentData() is not None:
+                        self.cb_eseries_c.setCurrentIndex(0)
+
+                    # Optional Apply-Q-to-all & sync Left Panel Q_L / Q_C
+                    if edit.apply_all_q:
+                        if row.unit == "H":
+                            new_els = [_update_el_q(e, set_ql=edit.q_value) for e in new_els]
+                            self.ck_ql.setChecked(edit.q_value is not None)
+                            self.sp_ql.setEnabled(edit.q_value is not None)
+                            if edit.q_value is not None:
+                                self.sp_ql.setValue(edit.q_value)
+                        elif row.unit == "F":
+                            new_els = [_update_el_q(e, set_qc=edit.q_value) for e in new_els]
+                            self.ck_qc.setChecked(edit.q_value is not None)
+                            self.sp_qc.setEnabled(edit.q_value is not None)
+                            if edit.q_value is not None:
+                                self.sp_qc.setValue(edit.q_value)
+            finally:
+                self._loading_state = False
+
+            self._last_lc_real = _dc_replace(lad, elements=new_els, r_source=r_s, r_load=r_l)
+            badge = "✎ Manual Tune"
+            spec = self._last_spec
+            doc = schematic_from_lc_ladder(
+                self._last_lc_real,
+                approx_label=self._last_approx_label,
+                rp_db=spec.rp_db if spec else None,
+                rs_db=spec.rs_db if spec else None,
+                badge=badge,
+            )
+            self._last_doc = doc
+            self.schematic_view.set_document(doc)
+            self._populate_bom(doc)
+            self._set_pending_synthesis(False)
+            self.lbl_verify.setText(badge)
+            self._update_activity_pill()
+            self._update_info_label_analog()
+            self._redraw_plots()
+            self._mark_dirty()
+
+            q_msg = f" (Q={edit.q_value:g})" if edit.q_value is not None else ""
+            self._append_log(
+                "EDIT",
+                f"{row.refdes}: {old_str} -> {new_str}{q_msg} — Schematic, BOM, Left Panel & Plots updated",
+            )
+            self._record_undo_step(f"Edit {row.refdes}")
+            return True
+
+        # --- Case 3: Singly-Terminated LC Ladder ---
+        if self._last_st is not None:
+            st = self._last_st
+            old_str = format_si(row.raw_value or edit.value, row.unit, 4)
+            new_str = format_si(edit.value, row.unit, 4)
+            new_els = list(st.elements)
+            new_r0 = st.r0
+
+            self._loading_state = True
+            try:
+                if row.sub_part in ("r_source", "r_load"):
+                    new_r0 = edit.value
+                    if edit.sync_r0:
+                        self.sp_r0.setValue(edit.value)
+                elif row.element_index is not None and 0 <= row.element_index < len(new_els):
+                    el = new_els[row.element_index]
+                    if row.sub_part == "tank_c":
+                        new_els[row.element_index] = _dc_replace(el, value2=edit.value)
+                    else:
+                        new_els[row.element_index] = _dc_replace(el, value=edit.value)
+            finally:
+                self._loading_state = False
+
+            self._last_st = _dc_replace(st, elements=new_els, r0=new_r0)
+            badge = "✎ Manual Tune (ST)"
+            doc = schematic_from_st_ladder(self._last_st, badge=badge)
+            self._last_doc = doc
+            self.schematic_view.set_document(doc)
+            self._populate_bom(doc)
+            self._set_pending_synthesis(False)
+            self.lbl_verify.setText(badge)
+            self._mark_dirty()
+            self._append_log("EDIT", f"{row.refdes}: {old_str} -> {new_str} (Singly-Terminated LC updated)")
+            self._record_undo_step(f"Edit {row.refdes}")
+            return True
+
+        return False
+
+    # ------------------------------------------------------------------
+    # Layout & Bode Full-Pane View Controls
+    # ------------------------------------------------------------------
+
+    def _set_layout_mode(self, mode: str, *, mark_dirty: bool = True) -> None:
+        if mode not in ("side_by_side", "stacked", "circuit_only", "charts_only"):
+            mode = "side_by_side"
+        self._layout_mode = mode
+        if mode in ("side_by_side", "stacked"):
+            self._prev_split_layout = mode
+
+        if mode in self._layout_buttons:
+            self._layout_buttons[mode].setChecked(True)
+
+        if mode == "side_by_side":
+            self.work_splitter.setOrientation(Qt.Horizontal)
+            self.circuit_panel.setVisible(True)
+            self.chart_panel.setVisible(True)
+            self.work_splitter.setSizes([410, 460])
+        elif mode == "stacked":
+            self.work_splitter.setOrientation(Qt.Vertical)
+            self.circuit_panel.setVisible(True)
+            self.chart_panel.setVisible(True)
+            self.work_splitter.setSizes([310, 500])
+        elif mode == "circuit_only":
+            self.circuit_panel.setVisible(True)
+            self.chart_panel.setVisible(False)
+        elif mode == "charts_only":
+            self.circuit_panel.setVisible(False)
+            self.chart_panel.setVisible(True)
+
+        self.btn_max_circuit.setText("↙" if mode == "circuit_only" else "⤢")
+        self.btn_max_charts.setText("↙" if mode == "charts_only" else "⤢")
+        if mark_dirty:
+            self._mark_dirty()
+
+    def _toggle_panel_maximize(self, target_mode: str) -> None:
+        if self._layout_mode == target_mode:
+            self._set_layout_mode(self._prev_split_layout)
+        else:
+            self._set_layout_mode(target_mode)
+
+    def _set_bode_view(self, view_mode: str, *, redraw: bool = True, mark_dirty: bool = True) -> None:
+        if view_mode not in ("all", "mag", "phase", "gd"):
+            view_mode = "all"
+        self._bode_view = view_mode
+        if view_mode in self._bode_buttons:
+            self._bode_buttons[view_mode].setChecked(True)
+        if mark_dirty:
+            self._mark_dirty()
+        if redraw and self._last_state is not None:
+            self._redraw_plots()
+
+    def _on_overlay_toggled(self) -> None:
+        self._mark_dirty()
+        self._redraw_plots()
+
+    # ------------------------------------------------------------------
+    # App Logs & Reproducible CLI Generator
+    # ------------------------------------------------------------------
+
+    def build_cli_command(self) -> str:
+        """Build the equivalent runnable ``filterbench`` CLI command for current controls."""
+        domain = self.cb_domain.currentData()
+        ftype = self._current_ftype().value
+        fc = f"{self.sp_cutoff.value():g}"
+        f2 = f"{self.sp_cutoff2.value():g}"
+        is_band = ftype in ("bandpass", "bandstop")
+
+        if domain == "fir":
+            parts = [
+                "filterbench", "fir",
+                "--type", ftype,
+                "--taps", str(self.sp_taps.value()),
+                "--cutoff", fc,
+            ]
+            if is_band:
+                parts += ["--cutoff2", f2]
+            parts += ["--fs", f"{self.sp_fs.value():g}", "--window", str(self.cb_window.currentData())]
+            if self.cb_window.currentData() == "kaiser":
+                parts += ["--beta", f"{self.sp_beta.value():g}"]
+            return " ".join(parts)
+
+        approx = self._current_approx().value
+        asym = (ftype == "bandpass") and self.ck_asym.isChecked()
+        auto = (not asym) and self.ck_auto_order.isChecked()
+        cmd = "iir" if domain == "iir" else "design"
+        parts = ["filterbench", cmd, "--approx", approx, "--type", ftype]
+        if asym:
+            parts += ["--asym", "--order", str(self.sp_order.value()), "--order-hi", str(self.sp_order_hi.value())]
+        elif auto:
+            parts += ["--order", "auto", "--fstop", f"{self.sp_fstop.value():g}"]
+        else:
+            parts += ["--order", str(self.sp_order.value())]
+        parts += ["--cutoff", fc]
+        if is_band:
+            parts += ["--cutoff2", f2]
+        if approx in ("chebyshev1", "elliptic"):
+            parts += ["--rp", f"{self.sp_rp.value():g}"]
+        if approx in ("chebyshev2", "elliptic") or auto:
+            parts += ["--rs", f"{self.sp_rs.value():g}"]
+
+        if domain == "iir":
+            parts += ["--fs", f"{self.sp_fs.value():g}", "--method", str(self.cb_method.currentData())]
+            return " ".join(parts)
+
+        mode = self.cb_analog_mode.currentData()
+        if mode == "active":
+            parts += ["--components", "--cap", f"{self.sp_cap_nf.value() * 1e-9:g}"]
+        elif isinstance(mode, str) and mode.startswith("st_"):
+            parts += ["--lc", "--st", mode.split("_", 1)[1], "--r0", f"{self.sp_r0.value():g}"]
+        else:
+            parts += ["--lc", "--r0", f"{self.sp_r0.value():g}"]
+            if self.ck_ql.isChecked():
+                parts += ["--lc-q", f"{self.sp_ql.value():g}"]
+            if self.ck_qc.isChecked():
+                parts += ["--lc-q-cap", f"{self.sp_qc.value():g}"]
+            if (self.ck_ql.isChecked() or self.ck_qc.isChecked()) and self.ck_q_const.isChecked():
+                parts += ["--lc-q-const"]
+            ser_l = self.cb_eseries_l.currentData()
+            ser_c = self.cb_eseries_c.currentData()
+            if ser_l is not None and ser_l == ser_c:
+                parts += ["--lc-eseries", str(ser_l)]
+            elif ser_l is not None or ser_c is not None:
+                parts += ["--lc-eseries", str(ser_l or ser_c)]
+        return " ".join(parts)
+
+    def _append_log(self, category: str, summary: str, details: str | None = None) -> None:
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        lines = [f"[{ts}] [{category}] {summary}"]
+        if details:
+            for ln in details.rstrip().splitlines():
+                lines.append(f"    {ln}")
+        lines.append("")
+        self.log_view.appendPlainText("\n".join(lines))
+        self._log_entries += 1
+        noun = "entry" if self._log_entries == 1 else "entries"
+        self.lbl_log_count.setText(f"{self._log_entries} {noun}")
+
+    def _copy_cli_command(self) -> None:
+        QApplication.clipboard().setText(self.cli_cmd_edit.text())
+        self.statusBar().showMessage("Copied CLI command to clipboard.")
+
+    def _copy_logs(self) -> None:
+        QApplication.clipboard().setText(self.log_view.toPlainText())
+        self.statusBar().showMessage("Copied App Logs to clipboard.")
+
+    def _current_export_stem(self, suffix: str = "") -> str:
+        """Build a descriptive filename stem for the active design."""
+        if self._last_spec is not None:
+            s = self._last_spec
+            if s.asymmetric and s.order_hi is not None:
+                ord_tag = f"{s.order}x{s.order_hi}"
+            else:
+                ord_tag = str(len(self._last_proto.poles) if self._last_proto is not None else s.order)
+            base = f"filterbench_{s.approx.value}_{s.ftype.value}_{ord_tag}"
+        elif self._last_dig is not None:
+            base = f"filterbench_{self._last_dig.kind}"
+        else:
+            base = "filterbench"
+        return f"{base}_{suffix}" if suffix else base
+
+    def _default_export_filename(
+        self,
+        ext: str,
+        *,
+        suffix: str = "",
+        now: datetime.datetime | None = None,
+    ) -> str:
+        """Default date/time-stamped export filename ``<stem>_YYYYMMDD_HHMMSS<ext>``."""
+        stem = self._current_export_stem(suffix)
+        if self._settings.timestamp_filenames:
+            return timestamped_filename(stem, ext, now=now)
+        clean_ext = ext if (not ext or ext.startswith(".")) else f".{ext}"
+        return f"{stem}{clean_ext}"
+
+    def _default_save_dir(self) -> Path:
+        """Default directory suggested by Open/Save/Export dialogs (project folder or Documents)."""
+        if self._project_path is not None and self._project_path.parent.is_dir():
+            return self._project_path.parent
+        return default_documents_dir()
+
+    def _default_export_path(
+        self,
+        ext: str,
+        *,
+        suffix: str = "",
+        filename: str | None = None,
+        now: datetime.datetime | None = None,
+    ) -> str:
+        """Default full save path ``<default_save_dir>/<filename>`` for Save/Export dialogs."""
+        fname = (
+            filename
+            if filename is not None
+            else self._default_export_filename(ext, suffix=suffix, now=now)
+        )
+        return str(self._default_save_dir() / fname)
+
+    def _save_logs(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Save App Logs", self._default_export_path(".txt", suffix="log"),
+            "Text Logs (*.txt *.log);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = Path(chosen)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(self.log_view.toPlainText(), encoding="utf-8")
+            self.statusBar().showMessage(f"Saved App Logs -> {dest}")
+            self.show_toast(f"Logs saved · {dest.name}")
+        except OSError as exc:
+            self._set_error(f"Failed to save logs: {exc}")
+            self._append_log("ERROR", f"Failed to save logs: {exc}")
+
+    def _clear_logs(self) -> None:
+        self.log_view.clear()
+        self._log_entries = 0
+        self.lbl_log_count.setText("0 entries")
+
+    # ------------------------------------------------------------------
+    # Project Workspace Persistence (New / Open / Save / Save As)
+    # ------------------------------------------------------------------
+
+    def _mark_dirty(self) -> None:
+        if self._loading_state:
+            return
+        if not self._project_dirty:
+            self._project_dirty = True
+            self._update_window_title()
+        if self._settings.auto_save_project and self._project_path is not None:
+            self._autosave_timer.start()
+
+    def _perform_autosave(self) -> bool:
+        """Silently auto-save the current workspace if Auto-Save is on and a project file exists."""
+        self._autosave_timer.stop()
+        if (
+            not self._settings.auto_save_project
+            or self._project_path is None
+            or not self._project_dirty
+        ):
+            return False
+        proj = self.export_project()
+        try:
+            saved = save_project(proj, self._project_path)
+        except (ProjectFileError, OSError) as exc:
+            self._append_log("ERROR", f"Auto-save failed for {self._project_path}: {exc}")
+            return False
+        self._project_path = saved
+        self._project_dirty = False
+        self._update_window_title()
+        self._append_log("AUTO-SAVE", f"Auto-saved workspace '{proj.name}' -> {saved}")
+        self.statusBar().showMessage(f"Auto-saved · {saved.name}")
+        return True
+
+    def _update_circuit_tab_controls(self, _index: int = -1) -> None:
+        """Show schematic zoom/Fit/SVG buttons only when the Schematic tab is active."""
+        if hasattr(self, "schematic_toolbar") and hasattr(self, "circuit_tabs"):
+            is_schematic = self.circuit_tabs.currentWidget() is self.schematic_view
+            self.schematic_toolbar.setVisible(is_schematic)
+
+    def _update_window_title(self) -> None:
+        star = "*" if self._project_dirty else ""
+        label = self._project_path.name if self._project_path else self._project_name
+        self.setWindowTitle(f"FilterBench v{__version__} — {label}{star}")
+
+    def export_project(self) -> FilterProject:
+        """Capture the full current GUI workspace into a FilterProject instance."""
+        return FilterProject(
+            name=self._project_name,
+            notes=self._project_notes,
+            params={
+                "domain": str(self.cb_domain.currentData()),
+                "approx": self._current_approx().value,
+                "ftype": self._current_ftype().value,
+                "order": int(self.sp_order.value()),
+                "auto_order": bool(self.ck_auto_order.isChecked()),
+                "asymmetric": bool(self.ck_asym.isChecked()),
+                "order_hi": int(self.sp_order_hi.value()),
+                "cutoff_hz": float(self.sp_cutoff.value()),
+                "cutoff2_hz": float(self.sp_cutoff2.value()),
+                "rp_db": float(self.sp_rp.value()),
+                "rs_db": float(self.sp_rs.value()),
+                "fstop_hz": float(self.sp_fstop.value()),
+                "analog_mode": str(self.cb_analog_mode.currentData()),
+                "r0": float(self.sp_r0.value()),
+                "use_ql": bool(self.ck_ql.isChecked()),
+                "ql": float(self.sp_ql.value()),
+                "use_qc": bool(self.ck_qc.isChecked()),
+                "qc": float(self.sp_qc.value()),
+                "q_const": bool(self.ck_q_const.isChecked()),
+                "eseries_l": self.cb_eseries_l.currentData(),
+                "eseries_c": self.cb_eseries_c.currentData(),
+                "cap_nf": float(self.sp_cap_nf.value()),
+                "fs_hz": float(self.sp_fs.value()),
+                "iir_method": str(self.cb_method.currentData()),
+                "fir_taps": int(self.sp_taps.value()),
+                "fir_window": str(self.cb_window.currentData()),
+                "kaiser_beta": float(self.sp_beta.value()),
+            },
+            ui_state={
+                "theme": self._pal["name"],
+                "layout": self._layout_mode,
+                "bode_view": self._bode_view,
+                "show_base": bool(self.ck_base.isChecked()),
+                "show_s21": bool(self.ck_s21.isChecked()),
+                "show_s11": bool(self.ck_s11.isChecked()),
+                "lin_freq": bool(self.ck_lin_freq.isChecked()),
+                "show_gd": bool(self.ck_gd.isChecked()),
+                "show_markers": bool(self.ck_markers.isChecked()),
+                "active_chart_tab": int(self.tabs.currentIndex()),
+                "active_circuit_tab": int(self.circuit_tabs.currentIndex()),
+                "left_pane_visible": bool(self.btn_toggle_left.isChecked()),
+                "context_help_visible": bool(self.btn_context_help.isChecked()),
+            },
+        )
+
+    def _apply_params_dict(self, p: dict[str, Any]) -> None:
+        if "domain" in p:
+            idx = self.cb_domain.findData(p["domain"])
+            if idx >= 0:
+                self.cb_domain.setCurrentIndex(idx)
+        if "approx" in p:
+            idx = self.cb_approx.findData(Approximation(p["approx"]))
+            if idx >= 0:
+                self.cb_approx.setCurrentIndex(idx)
+        if "ftype" in p:
+            idx = list(FilterType).index(FilterType(p["ftype"]))
+            self.cb_type.setCurrentIndex(idx)
+        if "auto_order" in p:
+            self.ck_auto_order.setChecked(bool(p["auto_order"]))
+        if "asymmetric" in p:
+            self.ck_asym.setChecked(bool(p["asymmetric"]))
+        if "order" in p:
+            self.sp_order.setValue(int(p["order"]))
+        if "order_hi" in p:
+            self.sp_order_hi.setValue(int(p["order_hi"]))
+        if "cutoff_hz" in p:
+            self.sp_cutoff.setValue(float(p["cutoff_hz"]))
+        if "cutoff2_hz" in p:
+            self.sp_cutoff2.setValue(float(p["cutoff2_hz"]))
+        if "rp_db" in p:
+            self.sp_rp.setValue(float(p["rp_db"]))
+        if "rs_db" in p:
+            self.sp_rs.setValue(float(p["rs_db"]))
+        if "fstop_hz" in p:
+            self.sp_fstop.setValue(float(p["fstop_hz"]))
+        self._refresh_topology_options(preferred_mode=p.get("analog_mode"))
+        if "analog_mode" in p:
+            idx = self.cb_analog_mode.findData(p["analog_mode"])
+            if idx >= 0:
+                self.cb_analog_mode.setCurrentIndex(idx)
+        if "r0" in p:
+            self.sp_r0.setValue(float(p["r0"]))
+        if "use_ql" in p:
+            self.ck_ql.setChecked(bool(p["use_ql"]))
+        if "ql" in p:
+            self.sp_ql.setValue(float(p["ql"]))
+        if "use_qc" in p:
+            self.ck_qc.setChecked(bool(p["use_qc"]))
+        if "qc" in p:
+            self.sp_qc.setValue(float(p["qc"]))
+        if "q_const" in p:
+            self.ck_q_const.setChecked(bool(p["q_const"]))
+        if "eseries_l" in p:
+            idx = self.cb_eseries_l.findData(p["eseries_l"])
+            self.cb_eseries_l.setCurrentIndex(max(0, idx))
+        if "eseries_c" in p:
+            idx = self.cb_eseries_c.findData(p["eseries_c"])
+            self.cb_eseries_c.setCurrentIndex(max(0, idx))
+        if "cap_nf" in p:
+            self.sp_cap_nf.setValue(float(p["cap_nf"]))
+        if "fs_hz" in p:
+            self.sp_fs.setValue(float(p["fs_hz"]))
+        if "iir_method" in p:
+            idx = self.cb_method.findData(p["iir_method"])
+            if idx >= 0:
+                self.cb_method.setCurrentIndex(idx)
+        if "fir_taps" in p:
+            self.sp_taps.setValue(int(p["fir_taps"]))
+        if "fir_window" in p:
+            idx = self.cb_window.findData(p["fir_window"])
+            if idx >= 0:
+                self.cb_window.setCurrentIndex(idx)
+        if "kaiser_beta" in p:
+            self.sp_beta.setValue(float(p["kaiser_beta"]))
+
+    def apply_project(self, project: FilterProject, *, path: Path | None = None) -> None:
+        """Restore a complete FilterProject into the GUI and synthesize."""
+        self._autosave_timer.stop()
+        self._loading_state = True
+        try:
+            self._project_name = project.name
+            self._project_notes = project.notes
+            self._project_path = path
+
+            self.cb_preset.blockSignals(True)
+            self.cb_preset.setCurrentIndex(0)
+            self.cb_preset.blockSignals(False)
+            self._update_preset_actions()
+
+            self._apply_params_dict(project.params)
+
+            ui = project.ui_state
+            self.ck_base.setChecked(bool(ui.get("show_base", True)))
+            self.ck_s21.setChecked(bool(ui.get("show_s21", True)))
+            self.ck_s11.setChecked(bool(ui.get("show_s11", True)))
+            self.ck_lin_freq.setChecked(bool(ui.get("lin_freq", False)))
+            self.ck_gd.setChecked(bool(ui.get("show_gd", True)))
+            self.ck_markers.setChecked(bool(ui.get("show_markers", True)))
+            self._set_bode_view(str(ui.get("bode_view", "all")), redraw=False, mark_dirty=False)
+            self._set_layout_mode(str(ui.get("layout", "side_by_side")), mark_dirty=False)
+            self.btn_toggle_left.setChecked(bool(ui.get("left_pane_visible", True)))
+            self.btn_context_help.setChecked(bool(ui.get("context_help_visible", True)))
+            self.tabs.setCurrentIndex(int(ui.get("active_chart_tab", 0)))
+            self.circuit_tabs.setCurrentIndex(int(ui.get("active_circuit_tab", 0)))
+
+            target_pal = get_palette(str(ui.get("theme", "dark")))
+            if target_pal["name"] != self._pal["name"]:
+                self._apply_theme(target_pal)
+
+            self._sync_visibility()
+        finally:
+            self._loading_state = False
+
+        self._project_dirty = False
+        self._update_window_title()
+        self.on_design()
+
+    def new_project(self) -> None:
+        """Reset workspace to a clean default project."""
+        proj = default_project()
+        proj.params["r0"] = self._settings.default_r0
+        proj.params["q_const"] = self._settings.constant_q_default
+        proj.ui_state["theme"] = self._pal["name"]
+        proj.ui_state["layout"] = self._layout_mode
+        proj.ui_state["left_pane_visible"] = self.btn_toggle_left.isChecked()
+        proj.ui_state["context_help_visible"] = self.btn_context_help.isChecked()
+        self.apply_project(proj, path=None)
+        self._record_undo_step("New Project")
+        self._append_log("PROJECT", "Created new project workspace (default Butterworth N=4 LP).")
+
+    def open_project(self, path: str | Path | None = None) -> bool:
+        """Load a saved .fbench.json workspace from disk."""
+        if path is None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Open FilterBench Project",
+                str(self._default_save_dir()),
+                f"FilterBench Projects (*{PROJECT_EXTENSION} *.json);;All Files (*)",
+            )
+            if not chosen:
+                return False
+            path = Path(chosen)
+        else:
+            path = Path(path)
+
+        try:
+            proj = load_project(path)
+        except ProjectFileError as exc:
+            self._set_error(f"Project load failed: {exc}")
+            self._append_log("ERROR", f"Failed to open project {path}: {exc}")
+            return False
+
+        self.apply_project(proj, path=path)
+        self._record_undo_step(f"Open {proj.name}")
+        self._append_log("PROJECT", f"Opened workspace '{proj.name}' from {path}")
+        self.statusBar().showMessage(f"Opened project -> {path}")
+        return True
+
+    def save_project_file(self, path: str | Path | None = None) -> Path | None:
+        """Save the current workspace to ``path`` or current project path."""
+        target = Path(path) if path is not None else self._project_path
+        if target is None:
+            return self.save_project_as()
+        proj = self.export_project()
+        if proj.name == "Untitled Project":
+            stem = target.name
+            if stem.endswith(PROJECT_EXTENSION):
+                stem = stem[: -len(PROJECT_EXTENSION)]
+            elif target.suffix == ".json":
+                stem = target.stem
+            proj.name = stem or "FilterBench Project"
+            self._project_name = proj.name
+        try:
+            saved = save_project(proj, target)
+        except (ProjectFileError, OSError) as exc:
+            self._set_error(f"Project save failed: {exc}")
+            self._append_log("ERROR", f"Failed to save project {target}: {exc}")
+            return None
+
+        self._autosave_timer.stop()
+        self._project_path = saved
+        self._project_dirty = False
+        self._update_window_title()
+        self._append_log("PROJECT", f"Saved workspace '{proj.name}' -> {saved}")
+        self.statusBar().showMessage(f"Saved project -> {saved}")
+        self.show_toast(f"Project saved · {saved.name}")
+        return saved
+
+    def save_project_as(self) -> Path | None:
+        """Prompt for a destination filename (with date/time stamp) and save the workspace."""
+        if self._project_path is not None:
+            raw_stem = self._project_path.name
+            if raw_stem.endswith(PROJECT_EXTENSION):
+                raw_stem = raw_stem[: -len(PROJECT_EXTENSION)]
+            else:
+                raw_stem = self._project_path.stem
+            fname = (
+                timestamped_filename(raw_stem, PROJECT_EXTENSION)
+                if self._settings.timestamp_filenames
+                else f"{raw_stem}{PROJECT_EXTENSION}"
+            )
+            default_name = str(self._project_path.parent / fname)
+        else:
+            default_name = self._default_export_path(PROJECT_EXTENSION, suffix="project")
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save FilterBench Project As",
+            default_name,
+            f"FilterBench Projects (*{PROJECT_EXTENSION});;JSON Files (*.json);;All Files (*)",
+        )
+        if not chosen:
+            return None
+        dest = Path(chosen)
+        if not dest.name.endswith((".json", PROJECT_EXTENSION)):
+            dest = dest.with_name(dest.name + PROJECT_EXTENSION)
+        return self.save_project_file(dest)
+
+    # ------------------------------------------------------------------
+    # Theme Switching (Dark Navy / Dark Gray / Light / Light Gray) & Docs
+    # ------------------------------------------------------------------
+
+    def _apply_theme(self, pal: dict[str, Any]) -> None:
+        self._pal = pal
+        self.setStyleSheet(build_qss(pal))
+        self.schematic_view.set_palette(pal)
+        for c in self.canvases.values():
+            c.set_palette(pal)
+        for tog in self._themed_toggles:
+            tog.set_palette(pal)
+        self.toast.set_palette(pal)
+        if hasattr(self, "_preset_delegate"):
+            self._preset_delegate.set_palette(pal)
+        self._refresh_chrome_icons()
+        if self._docs_dialog is not None:
+            self._docs_dialog.apply_palette(pal)
+        if self._settings_dialog is not None:
+            self._settings_dialog.apply_palette(pal)
+        # Refresh preset group header accent colors
+        cur_pre = self.cb_preset.currentData()
+        self._populate_presets_combo(select_key=cur_pre)
+        if self._last_state is not None:
+            self._redraw_plots()
+
+    # ------------------------------------------------------------------
+    # Application Settings (Xcode-Style Dialog + Persistent Preferences)
+    # ------------------------------------------------------------------
+
+    def _sync_settings_menu_checks(self) -> None:
+        self.act_auto_synth.blockSignals(True)
+        self.act_auto_synth.setChecked(self._settings.auto_synthesize)
+        self.act_auto_synth.blockSignals(False)
+        self.act_auto_save.blockSignals(True)
+        self.act_auto_save.setChecked(self._settings.auto_save_project)
+        self.act_auto_save.blockSignals(False)
+        self.act_ts_names.blockSignals(True)
+        self.act_ts_names.setChecked(self._settings.timestamp_filenames)
+        self.act_ts_names.blockSignals(False)
+        for bval, act in self._ring_band_actions.items():
+            act.blockSignals(True)
+            act.setChecked(abs(self._settings.ringing_settle_band - bval) < 1e-9)
+            act.blockSignals(False)
+
+    def apply_settings(self, settings: AppSettings, *, persist: bool = True) -> None:
+        """Apply updated :class:`AppSettings` live to the workbench and optionally save to disk."""
+        prev = self._settings
+        s = settings.normalized()
+        self._settings = s
+        if persist and self._settings_path is not None:
+            try:
+                save_settings(s, self._settings_path)
+            except OSError:
+                pass
+
+        self._loading_state = True
+        need_redraw = False
+        try:
+            if s.theme != self._pal["name"]:
+                self._apply_theme(get_palette(s.theme))
+            if s.default_layout != prev.default_layout and s.default_layout != self._layout_mode:
+                self._set_layout_mode(s.default_layout, mark_dirty=False)
+            if s.default_bode_view != prev.default_bode_view and s.default_bode_view != self._bode_view:
+                self._set_bode_view(s.default_bode_view, redraw=False, mark_dirty=False)
+                need_redraw = True
+            if s.show_left_pane != prev.show_left_pane:
+                self.btn_toggle_left.setChecked(s.show_left_pane)
+            if s.show_right_pane != prev.show_right_pane:
+                self.btn_context_help.setChecked(s.show_right_pane)
+            if s.show_derived_points != prev.show_derived_points:
+                self.ck_markers.setChecked(s.show_derived_points)
+                need_redraw = True
+            if s.show_base_overlay != prev.show_base_overlay:
+                self.ck_base.setChecked(s.show_base_overlay)
+                need_redraw = True
+            if abs(s.ringing_settle_band - prev.ringing_settle_band) > 1e-9:
+                need_redraw = True
+            self._sync_settings_menu_checks()
+        finally:
+            self._loading_state = False
+
+        if self._settings_dialog is not None and not self._settings_dialog._loading:
+            self._settings_dialog.load_from_settings(s)
+        if s.auto_save_project:
+            if self._project_path is not None and self._project_dirty:
+                self._perform_autosave()
+        else:
+            self._autosave_timer.stop()
+        if need_redraw and self._last_state is not None:
+            self._redraw_plots()
+
+    def open_settings(self) -> None:
+        """Open the Xcode-style FilterBench Settings dialog."""
+        if self._settings_dialog is None:
+            self._settings_dialog = SettingsDialog(self._settings, self._pal, self)
+            self._settings_dialog.settings_changed.connect(self.apply_settings)
+        else:
+            self._settings_dialog.apply_palette(self._pal)
+            self._settings_dialog.load_from_settings(self._settings)
+        self._settings_dialog.exec()
+
+    def _on_menu_auto_synth_toggled(self, enabled: bool) -> None:
+        self.apply_settings(_dc_replace(self._settings, auto_synthesize=enabled))
+
+    def _on_menu_auto_save_toggled(self, enabled: bool) -> None:
+        self.apply_settings(_dc_replace(self._settings, auto_save_project=enabled))
+
+    def _on_menu_timestamp_toggled(self, enabled: bool) -> None:
+        self.apply_settings(_dc_replace(self._settings, timestamp_filenames=enabled))
+
+    def _set_ringing_band(self, band: float) -> None:
+        self.apply_settings(_dc_replace(self._settings, ringing_settle_band=band))
+
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            "About FilterBench",
+            f"<b>FilterBench v{__version__}</b><br><br>"
+            "Verification-first RF, Analog &amp; Digital Filter Design Workbench.<br>"
+            "Darlington LC Synthesis · Active Op-Amp Cascades · Linear-AC SPICE MNA · "
+            "Digital IIR/FIR · Printable Vector PDF Dossiers.<br><br>"
+            "Licensed under Apache-2.0.",
+        )
+
+    def set_theme(self, theme_name: str) -> None:
+        """Switch to any of the four supported themes ('dark', 'dark_gray', 'light', 'light_gray')."""
+        pal = get_palette(theme_name)
+        self._apply_theme(pal)
+        self._settings = _dc_replace(self._settings, theme=pal["name"])
+        if self._settings_path is not None:
+            try:
+                save_settings(self._settings, self._settings_path)
+            except OSError:
+                pass
+        self._mark_dirty()
+
+    def _toggle_theme(self) -> None:
+        """Toggle between dark and light polarity (preserving existing tests & quick toggle)."""
+        cur = self._pal["name"]
+        nxt = {"dark": "light", "light": "dark", "dark_gray": "light_gray", "light_gray": "dark_gray"}.get(cur, "light")
+        self.set_theme(nxt)
+
+    def _load_example(self, key: str) -> None:
+        """Load any built-in or user preset by key into the live workbench."""
+        ex = self._presets_by_key.get(key)
+        if ex is None:
+            for item in all_presets(self._user_presets_path):
+                if item["key"] == key:
+                    ex = item
+                    break
+        if ex is None:
+            return
+        self._loading_state = True
+        try:
+            self._apply_params_dict(ex["params"])
+            self.cb_preset.blockSignals(True)
+            idx = self.cb_preset.findData(key)
+            if idx >= 0:
+                self.cb_preset.setCurrentIndex(idx)
+            self.cb_preset.blockSignals(False)
+            self._update_preset_actions()
+            self._sync_visibility()
+        finally:
+            self._loading_state = False
+        self._mark_dirty()
+        self._append_log("PRESET", f"Loaded preset: {ex['title']}")
+        self.on_design()
+        self._record_undo_step(f"Preset: {ex['title']}")
+
+    def _apply_preset(self) -> None:
+        if self._loading_state:
+            return
+        key = self.cb_preset.currentData()
+        if key is None:
+            self._update_preset_actions()
+            return
+        self._load_example(str(key))
+
+    def _show_docs(self, tab_key: str = "overview") -> None:
+        if self._docs_dialog is None:
+            self._docs_dialog = DocsDialog(
+                self._pal, self, user_presets_path=self._user_presets_path
+            )
+            self._docs_dialog.example_requested.connect(self._load_example)
+            self._docs_dialog.preset_delete_requested.connect(self._confirm_and_remove_preset)
+        else:
+            self._docs_dialog.apply_palette(self._pal)
+            self._docs_dialog.refresh_examples()
+        self._docs_dialog.show_tab(tab_key)
+        self._docs_dialog.exec()
+
+    def _show_help(self) -> None:
+        self._show_docs("overview")
+
+    # ------------------------------------------------------------------
+    # Visibility Management (zero orphan labels via QFormLayout.setRowVisible)
+    # ------------------------------------------------------------------
+
+    def _current_approx(self) -> Approximation:
+        return Approximation(self.cb_approx.currentData())
+
+    def _current_ftype(self) -> FilterType:
+        return FilterType(self.cb_type.currentData())
+
+    def _refresh_topology_options(self, *, preferred_mode: str | None = None) -> None:
+        """Dynamically populate ``cb_analog_mode`` with valid topologies for the current spec."""
+        approx = self._current_approx()
+        ftype = self._current_ftype()
+        asym = (ftype is FilterType.BANDPASS) and self.ck_asym.isChecked()
+        options = available_analog_topologies(approx, ftype, asymmetric=asym)
+
+        cur_mode = preferred_mode if preferred_mode is not None else self.cb_analog_mode.currentData()
+        existing = [
+            (self.cb_analog_mode.itemText(i), self.cb_analog_mode.itemData(i))
+            for i in range(self.cb_analog_mode.count())
+        ]
+        if existing != options:
+            self.cb_analog_mode.blockSignals(True)
+            try:
+                self.cb_analog_mode.clear()
+                for lbl, key in options:
+                    self.cb_analog_mode.addItem(lbl, key)
+                idx = self.cb_analog_mode.findData(cur_mode)
+                self.cb_analog_mode.setCurrentIndex(idx if idx >= 0 else 0)
+            finally:
+                self.cb_analog_mode.blockSignals(False)
+
+    def _sync_visibility(self) -> None:
+        domain = self.cb_domain.currentData()
+        approx = self._current_approx()
+        ftype = self._current_ftype()
+        is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+        is_bp = ftype == FilterType.BANDPASS
+        is_fir = domain == "fir"
+        is_iir = domain == "iir"
+        is_analog = domain == "analog"
+
+        self._set_row_visible("approx", not is_fir)
+        self._set_row_visible("order", not is_fir)
+        show_asym = (not is_fir) and is_bp
+        self._set_row_visible("asym", show_asym)
+        asym_active = show_asym and self.ck_asym.isChecked()
+        self._set_row_visible("order_hi", asym_active)
+
+        if asym_active:
+            if self.ck_auto_order.isChecked():
+                self.ck_auto_order.setChecked(False)
+            self.ck_auto_order.setEnabled(False)
+        else:
+            self.ck_auto_order.setEnabled(not is_fir)
+        self.sp_order.setEnabled((not is_fir) and (not self.ck_auto_order.isChecked()))
+
+        self._set_row_visible("cutoff2", is_band)
+        need_rp = (not is_fir) and approx in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC)
+        need_rs = (not is_fir) and (
+            approx in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC)
+            or self.ck_auto_order.isChecked()
+        )
+        self._set_row_visible("rp", need_rp)
+        self._set_row_visible("rs", need_rs)
+        self._set_row_visible("fstop", (not is_fir) and self.ck_auto_order.isChecked())
+
+        self.gb_digital.setVisible(not is_analog)
+        self._set_row_visible("fs", not is_analog)
+        self._set_row_visible("method", is_iir)
+        self._set_row_visible("taps", is_fir)
+        self._set_row_visible("window", is_fir)
+        self._set_row_visible("beta", is_fir and self.cb_window.currentData() == "kaiser")
+
+        self.gb_analog.setVisible(is_analog)
+        if is_analog:
+            self._refresh_topology_options()
+            mode = self.cb_analog_mode.currentData()
+            is_active = mode == "active"
+            is_st = isinstance(mode, str) and mode.startswith("st_")
+            self._form_an.setRowVisible(self._r0_row, not is_active)
+            self._form_an.setRowVisible(self._ql_row, (not is_active) and (not is_st))
+            self._form_an.setRowVisible(self._qc_row, (not is_active) and (not is_st))
+            self._form_an.setRowVisible(self.ck_q_const, (not is_active) and (not is_st))
+            self._form_an.setRowVisible(self.cb_eseries_l, (not is_active) and (not is_st))
+            self._form_an.setRowVisible(self.cb_eseries_c, (not is_active) and (not is_st))
+            self._form_an.setRowVisible(self.sp_cap_nf, is_active)
+            self.btn_mc.setEnabled((not is_active) and (not is_st))
+        else:
+            self.btn_mc.setEnabled(False)
+
+    # ------------------------------------------------------------------
+    # Spec Construction & Synthesis
+    # ------------------------------------------------------------------
+
+    def _build_spec(self) -> FilterSpec:
+        ftype = self._current_ftype()
+        is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+        asym = (ftype == FilterType.BANDPASS) and self.ck_asym.isChecked()
+        auto = (not asym) and self.ck_auto_order.isChecked()
+        return FilterSpec(
+            approx=self._current_approx(),
+            ftype=ftype,
+            order=None if auto else self.sp_order.value(),
+            cutoff_hz=self.sp_cutoff.value(),
+            cutoff2_hz=self.sp_cutoff2.value() if is_band else None,
+            rp_db=self.sp_rp.value(),
+            rs_db=self.sp_rs.value(),
+            fstop_hz=self.sp_fstop.value() if auto else None,
+            asymmetric=asym,
+            order_hi=self.sp_order_hi.value() if asym else None,
+        )
+
+    def _set_error(self, msg: str) -> None:
+        safe = html.escape(str(msg))
+        self.lbl_info.setText(f"<span style='color:red'><b>Error:</b> {safe}</span>")
+        self.lbl_verify.setText("✗ Error")
+
+    def _populate_bom(self, doc: SchematicDocument | None) -> None:
+        self.bom_table.setRowCount(0)
+        if doc is None:
+            return
+        self.bom_table.setRowCount(len(doc.bom))
+        for r, row in enumerate(doc.bom):
+            for c, val in enumerate((row.refdes, row.kind, row.value, row.loss_q, row.resonance)):
+                item = QTableWidgetItem(val)
+                item.setTextAlignment(Qt.AlignCenter if c in (0, 3, 4) else Qt.AlignLeft | Qt.AlignVCenter)
+                if row.editable:
+                    item.setToolTip(f"Double-click to edit {row.refdes}")
+                self.bom_table.setItem(r, c, item)
+
+    def _update_info_label_analog(self) -> None:
+        spec = self._last_spec
+        proto = self._last_proto
+        if spec is None or proto is None:
+            return
+        info_parts = [
+            f"<b>{html.escape(spec.describe())}</b>",
+            f"realized order: {len(proto.poles)}",
+            f"gain: {proto.gain:.4g}",
+        ]
+        if self._last_lc_real is not None:
+            q_tags = []
+            if self.ck_ql.isChecked():
+                q_tags.append(f"Q_L={self.sp_ql.value():g}")
+            if self.ck_qc.isChecked():
+                q_tags.append(f"Q_C={self.sp_qc.value():g}")
+            if self.cb_eseries_l.currentData():
+                q_tags.append(f"L:{self.cb_eseries_l.currentData()}")
+            if self.cb_eseries_c.currentData():
+                q_tags.append(f"C:{self.cb_eseries_c.currentData()}")
+            if q_tags:
+                info_parts.append("Real-world: " + ", ".join(q_tags))
+        self.lbl_info.setText("   ·   ".join(info_parts))
+
+    def _synthesize_analog_network(self, spec: FilterSpec, proto) -> str:
+        from ..active_cascade import ActiveSynthesisError, active_cascade
+        from ..eseries import round_ladder
+        from ..lc import lc_highpass, lc_lowpass, verify_butterworth, with_component_q
+        from ..lc_band import (
+            butterworth_bandpass,
+            butterworth_bandstop,
+            chebyshev_bandpass,
+            chebyshev_bandstop,
+            stopband_band_ladder,
+            verify_band,
+            verify_stopband_band,
+        )
+        from ..lc_chebyshev import chebyshev_highpass, chebyshev_lowpass, verify_chebyshev
+        from ..lc_elliptic import StopbandLCError, stopband_lc_ladder
+        from ..singly_terminated import (
+            STSynthesisError,
+            st_bandpass,
+            st_bandstop,
+            st_highpass,
+            st_lowpass,
+        )
+
+        self._last_lc_ideal = None
+        self._last_lc_real = None
+        self._last_st = None
+        self._last_cascade = None
+        self._last_doc = None
+
+        mode = self.cb_analog_mode.currentData()
+        r0 = self.sp_r0.value()
+
+        if mode == "active":
+            try:
+                cap = self.sp_cap_nf.value() * 1e-9
+                casc = active_cascade(proto.poles, proto.zeros, proto.gain, cap=cap)
+                m = casc.verify()
+                self._last_cascade = casc
+                badge = f"✓ Verified ({m['identity']:.1e})"
+                doc = schematic_from_active_cascade(casc, title=f"Active Cascade — {spec.describe()}", badge=badge)
+                self._last_doc = doc
+                self.schematic_view.set_document(doc)
+                self._populate_bom(doc)
+                self.lbl_verify.setText(badge)
+                return f"Verification: {badge}\n{casc.describe()}"
+            except (ActiveSynthesisError, ValueError, NotImplementedError) as exc:
+                self.schematic_view.set_document(None, empty_message=f"Active cascade unavailable: {exc}")
+                self._populate_bom(None)
+                self.lbl_verify.setText("Prototype Only")
+                return f"Active cascade unavailable: {exc}"
+
+        if isinstance(mode, str) and mode.startswith("st_"):
+            side = mode.split("_", 1)[1]
+            if spec.asymmetric:
+                self.schematic_view.set_document(
+                    None, empty_message="Singly-terminated LC ladders apply to symmetric filters only."
+                )
+                self._populate_bom(None)
+                self.lbl_verify.setText("Prototype Only")
+                return "Singly-terminated LC skipped (asymmetrical bandpass)."
+            try:
+                approx = spec.approx.value
+                rp = spec.rp_db if approx == "chebyshev1" else None
+                if spec.ftype is FilterType.LOWPASS:
+                    st = st_lowpass(spec.order, r0, spec.cutoff_hz, side, approx=approx, rp_db=rp)
+                elif spec.ftype is FilterType.HIGHPASS:
+                    st = st_highpass(spec.order, r0, spec.cutoff_hz, side, approx=approx, rp_db=rp)
+                elif spec.ftype is FilterType.BANDPASS:
+                    st = st_bandpass(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz, side, approx=approx, rp_db=rp)
+                else:
+                    st = st_bandstop(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz, side, approx=approx, rp_db=rp)
+                self._last_st = st
+                badge = f"✓ ST-{side.title()} Verified"
+                doc = schematic_from_st_ladder(st, badge=badge)
+                self._last_doc = doc
+                self.schematic_view.set_document(doc)
+                self._populate_bom(doc)
+                self.lbl_verify.setText(badge)
+                return f"Verification: {badge}\n{st.describe()}"
+            except (STSynthesisError, ValueError, NotImplementedError) as exc:
+                self.schematic_view.set_document(None, empty_message=f"Singly-terminated LC unavailable: {exc}")
+                self._populate_bom(None)
+                self.lbl_verify.setText("Prototype Only")
+                return f"Singly-terminated LC unavailable: {exc}"
+
+        if spec.asymmetric:
+            self.schematic_view.set_document(
+                None,
+                empty_message=(
+                    "Asymmetrical LP·HP bandpass is an active/digital construction. "
+                    "Switch Topology to 'Active Op-Amp Cascade' to view its schematic."
+                ),
+            )
+            self._populate_bom(None)
+            self.lbl_verify.setText("Prototype Only (Asym BP)")
+            return "Prototype only (asymmetrical bandpass requires Active Op-Amp topology)."
+
+        topo = "t" if mode == "lc_t" else "pi"
+        _approx_display = {
+            Approximation.BUTTERWORTH: "Butterworth",
+            Approximation.CHEBYSHEV1: "Chebyshev I",
+            Approximation.CHEBYSHEV2: "Chebyshev II",
+            Approximation.ELLIPTIC: "Elliptic",
+            Approximation.BESSEL: "Bessel",
+            Approximation.GAUSSIAN: "Gaussian",
+            Approximation.LEGENDRE: "Legendre",
+        }
+        approx_label = _approx_display.get(spec.approx, spec.approx.value.title())
+        self._last_approx_label = approx_label
+        try:
+            lad = None
+            ver_str = ""
+            if spec.approx is Approximation.BUTTERWORTH:
+                if spec.ftype is FilterType.LOWPASS:
+                    lad = lc_lowpass(spec.order, r0, spec.cutoff_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_butterworth(lad, f_v):.1e} dB)"
+                elif spec.ftype is FilterType.HIGHPASS:
+                    lad = lc_highpass(spec.order, r0, spec.cutoff_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_butterworth(lad, f_v):.1e} dB)"
+                elif spec.ftype is FilterType.BANDPASS:
+                    lad = butterworth_bandpass(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth'):.1e} dB)"
+                else:
+                    lad = butterworth_bandstop(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth'):.1e} dB)"
+            elif spec.approx is Approximation.CHEBYSHEV1:
+                if spec.ftype is FilterType.LOWPASS:
+                    lad = chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_chebyshev(lad, f_v, spec.rp_db):.1e} dB)"
+                elif spec.ftype is FilterType.HIGHPASS:
+                    lad = chebyshev_highpass(spec.order, r0, spec.rp_db, spec.cutoff_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_chebyshev(lad, f_v, spec.rp_db):.1e} dB)"
+                elif spec.ftype is FilterType.BANDPASS:
+                    lad = chebyshev_bandpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, spec.cutoff2_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db):.1e} dB)"
+                else:
+                    lad = chebyshev_bandstop(spec.order, r0, spec.rp_db, spec.cutoff_hz, spec.cutoff2_hz)
+                    f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
+                    ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db):.1e} dB)"
+            elif spec.approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
+                lib = "elliptic" if spec.approx is Approximation.ELLIPTIC else "chebyshev2"
+                if spec.is_band:
+                    lad = stopband_band_ladder(
+                        spec.order, lib, r0, spec.cutoff_hz, spec.cutoff2_hz,
+                        spec.ftype.value, spec.rp_db, spec.rs_db, topology=topo,
+                    )
+                    f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 500)
+                    ver_str = f"✓ ABCD Verified ({verify_stopband_band(lad, f_v, lib, spec.rp_db, spec.rs_db):.1e} dB)"
+                else:
+                    lad = stopband_lc_ladder(
+                        spec.order, approx_label, spec.ftype.value, r0,
+                        spec.cutoff_hz, spec.rp_db, spec.rs_db, topology=topo,
+                    )
+                    ver_str = "✓ ABCD Verified"
+            else:
+                self.schematic_view.set_document(
+                    None,
+                    empty_message=(
+                        f"{approx_label} doubly-terminated LC ladders are not implemented. "
+                        "Select 'Singly-Term LC' or 'Active Op-Amp Cascade' to synthesize & view its schematic."
+                    ),
+                )
+                self._populate_bom(None)
+                self.lbl_verify.setText("Prototype Only")
+                return f"Doubly-terminated LC not implemented for {approx_label}; prototype analyzed."
+
+            self._last_lc_ideal = lad
+            real_lad = lad
+            extra_notes: list[str] = []
+
+            ser_l = self.cb_eseries_l.currentData()
+            ser_c = self.cb_eseries_c.currentData()
+            if ser_l is not None or ser_c is not None:
+                real_lad, rep = round_ladder(real_lad, series_l=ser_l, series_c=ser_c)
+                extra_notes.append(
+                    f"E-series snapping (L={ser_l or 'Exact'}, C={ser_c or 'Exact'}): "
+                    f"max Δ = {rep.max_abs_deviation_pct:.2f}%, "
+                    f"passband Δ = {rep.passband_max_delta_db:.3f} dB"
+                )
+
+            q_l = self.sp_ql.value() if self.ck_ql.isChecked() else None
+            q_c = self.sp_qc.value() if self.ck_qc.isChecked() else None
+            if q_l is not None or q_c is not None:
+                model_lbl = "Constant-Q RF" if self.ck_q_const.isChecked() else "Fixed-f0 ESR"
+                real_lad = with_component_q(
+                    real_lad, q_coil=q_l, q_cap=q_c,
+                    freq_dependent=self.ck_q_const.isChecked(),
+                )
+                extra_notes.append(f"Loss model: {model_lbl} (Q_L={q_l or 'inf'}, Q_C={q_c or 'inf'})")
+
+            self._last_lc_real = real_lad
+            doc = schematic_from_lc_ladder(
+                real_lad, approx_label=approx_label,
+                rp_db=spec.rp_db, rs_db=spec.rs_db, badge=ver_str,
+            )
+            self._last_doc = doc
+            self.schematic_view.set_document(doc)
+            self._populate_bom(doc)
+            self.lbl_verify.setText("✓ ABCD Verified")
+            self.lbl_verify.setToolTip(ver_str)
+            report = [f"Verification: {ver_str}"] + extra_notes + [real_lad.describe(approx=approx_label)]
+            return "\n".join(report)
+        except (StopbandLCError, ValueError, RuntimeError, NotImplementedError) as exc:
+            self.schematic_view.set_document(None, empty_message=f"LC synthesis unavailable: {exc}")
+            self._populate_bom(None)
+            self.lbl_verify.setText("Prototype Only")
+            return f"LC synthesis unavailable: {exc}"
+
+    def on_design(self) -> None:
+        """Synthesize the current specification and refresh schematic, logs & plots."""
+        domain = self.cb_domain.currentData()
+        cli_cmd = self.build_cli_command()
+        self.cli_cmd_edit.setText(cli_cmd)
+        self.cli_cmd_edit.setCursorPosition(0)
+        self._set_pending_synthesis(False)
+        try:
+            if domain == "analog":
+                spec = self._build_spec()
+                if spec.order is None:
+                    spec.order = auto_order(spec)
+                proto = design_prototype(spec)
+                resp = analyze(proto)
+                self._last_spec = spec
+                self._last_proto = proto
+                self._last_resp = resp
+                self._last_dig = None
+                net_report = self._synthesize_analog_network(spec, proto)
+                self._update_info_label_analog()
+                self._last_state = {"domain": "analog", "spec": spec, "proto": proto, "resp": resp}
+                self._append_log(
+                    "SYNTH",
+                    f"{spec.describe()} (realized order {len(proto.poles)})",
+                    details=f"$ {cli_cmd}\n{net_report}",
+                )
+
+            elif domain == "iir":
+                spec = self._build_spec()
+                dig = design_iir(spec, self.sp_fs.value(), method=self.cb_method.currentData())
+                resp = dig.response()
+                self._last_spec = spec
+                self._last_proto = None
+                self._last_dig = dig
+                self._last_resp = resp
+                self._last_lc_ideal = self._last_lc_real = self._last_st = self._last_cascade = None
+                self._last_doc = None
+                self.schematic_view.set_document(
+                    None,
+                    empty_message=(
+                        f"{dig.describe()}\n"
+                        "Digital IIR filter — inspect z-plane poles/zeros in Charts and CLI output in App Logs."
+                    ),
+                )
+                self._populate_bom(None)
+                m = dig.metrics()
+                self.lbl_verify.setText("✓ Stable IIR" if m["poles_inside_unit_circle"] else "⚠ Check Poles")
+                parts = [
+                    f"<b>{html.escape(dig.describe())}</b>",
+                    f"sections: {m['sections']}",
+                    f"stable: {m['poles_inside_unit_circle']}",
+                ]
+                if dig.info.get("gain_anchor_hz") is not None:
+                    parts.append(f"gain anchor: {dig.info['gain_anchor_hz']:.4g} Hz")
+                self.lbl_info.setText("   ·   ".join(parts))
+                self._last_state = {"domain": "iir", "dig": dig, "resp": resp}
+                self._append_log(
+                    "IIR",
+                    f"{dig.describe()} · sections={m['sections']} · stable={m['poles_inside_unit_circle']}",
+                    details=f"$ {cli_cmd}",
+                )
+
+            else:  # FIR
+                ftype = self._current_ftype()
+                is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+                win_name = self.cb_window.currentData()
+                dig = design_fir(
+                    numtaps=self.sp_taps.value(),
+                    cutoff_hz=self.sp_cutoff.value(),
+                    fs=self.sp_fs.value(),
+                    window=win_name,
+                    beta=self.sp_beta.value() if win_name == "kaiser" else None,
+                    ftype=ftype,
+                    cutoff2_hz=self.sp_cutoff2.value() if is_band else None,
+                )
+                resp = dig.response()
+                self._last_spec = None
+                self._last_proto = None
+                self._last_dig = dig
+                self._last_resp = resp
+                self._last_lc_ideal = self._last_lc_real = self._last_st = self._last_cascade = None
+                self._last_doc = None
+                self.schematic_view.set_document(
+                    None,
+                    empty_message=(
+                        f"{dig.describe()}\n"
+                        "Digital FIR filter — inspect impulse taps in Charts and CLI output in App Logs."
+                    ),
+                )
+                self._populate_bom(None)
+                m = dig.metrics()
+                self.lbl_verify.setText(f"✓ Linear Phase ({m['group_delay_samples']:g} smp)")
+                self.lbl_info.setText(
+                    f"<b>{html.escape(dig.describe())}</b>   ·   "
+                    f"delay: {m['group_delay_samples']:g} samples (linear phase)"
+                )
+                self._last_state = {"domain": "fir", "dig": dig, "resp": resp}
+                self._append_log(
+                    "FIR",
+                    f"{dig.describe()} · delay={m['group_delay_samples']:g} samples",
+                    details=f"$ {cli_cmd}",
+                )
+
+            self._redraw_plots()
+            if self._last_ringing is not None:
+                self._append_log("RINGING", self._last_ringing.short_summary(), details=self._last_ringing.describe())
+            self._update_activity_pill()
+
+        except (ValueError, NotImplementedError, MaxOrderError, OverflowError, RuntimeError) as exc:
+            self._set_error(str(exc))
+            self._update_activity_pill()
+            self._append_log("ERROR", f"Synthesis failed: {exc}", details=f"$ {cli_cmd}")
+
+    # ------------------------------------------------------------------
+    # Plot Rendering (Base vs Real-World Overlays + Full-Pane Bode View)
+    # ------------------------------------------------------------------
+
+    def _redraw_plots(self) -> None:
+        st = self._last_state
+        if st is None:
+            return
+        domain = st["domain"]
+        show_base = self.ck_base.isChecked()
+        show_s21 = self.ck_s21.isChecked()
+        show_s11 = self.ck_s11.isChecked()
+        log_freq = not self.ck_lin_freq.isChecked()
+        show_gd = self.ck_gd.isChecked()
+        show_markers = self.ck_markers.isChecked()
+
+        if domain == "analog":
+            spec: FilterSpec = st["spec"]
+            proto = st["proto"]
+            resp = st["resp"]
+            f_hz = resp.f_hz
+
+            s21_db = resp.mag_db
+            phase_deg = resp.phase_deg
+            gd_s = resp.group_delay
+            s11_db = None
+            base_s21_db = None
+            base_s11_db = None
+            base_phase_deg = None
+            base_gd_s = None
+            s11_c = None
+            base_s11_c = None
+            freq_tag = (
+                f"{format_si(spec.cutoff_hz, 'Hz')}–{format_si(spec.cutoff2_hz, 'Hz')}"
+                if (spec.is_band and spec.cutoff2_hz)
+                else format_si(spec.cutoff_hz, "Hz")
+            )
+            ord_tag = (
+                f"N={spec.order}+{spec.order_hi}"
+                if (spec.asymmetric and spec.order_hi)
+                else f"N={spec.order}"
+            )
+            short_desc = f"{spec.approx.value.title()} {spec.ftype.value.title()} {ord_tag} ({freq_tag})"
+            plot_title = f"Analog · {short_desc}"
+
+            if self._last_lc_real is not None and self._last_lc_ideal is not None:
+                from ..lc import ladder_s_params
+                if spec.is_band and spec.cutoff2_hz:
+                    f_hz = np.geomspace(spec.cutoff_hz / 4.0, spec.cutoff2_hz * 4.0, 1400)
+                else:
+                    f_hz = np.geomspace(spec.cutoff_hz / 12.0, spec.cutoff_hz * 10.0, 1400)
+                s11_id, s21_id = ladder_s_params(self._last_lc_ideal, f_hz)
+                s11_rl, s21_rl = ladder_s_params(self._last_lc_real, f_hz)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    base_s21_db = 20.0 * np.log10(np.maximum(np.abs(s21_id), 1e-12))
+                    base_s11_db = 20.0 * np.log10(np.maximum(np.abs(s11_id), 1e-12))
+                    s21_db = 20.0 * np.log10(np.maximum(np.abs(s21_rl), 1e-12))
+                    s11_db = 20.0 * np.log10(np.maximum(np.abs(s11_rl), 1e-12))
+                w = 2.0 * np.pi * f_hz
+                phase_rad = np.unwrap(np.angle(s21_rl))
+                phase_deg = np.degrees(phase_rad)
+                base_phase_rad = np.unwrap(np.angle(s21_id))
+                base_phase_deg = np.degrees(base_phase_rad)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    gd_s = -np.gradient(phase_rad, w)
+                    base_gd_s = -np.gradient(base_phase_rad, w)
+                gd_s = np.where(np.isfinite(gd_s), gd_s, 0.0)
+                base_gd_s = np.where(np.isfinite(base_gd_s), base_gd_s, 0.0)
+                s11_c = s11_rl
+                base_s11_c = s11_id
+                plot_title = f"LC S-Params · {short_desc}"
+
+            # Collect derived transmission-zero / tank notch frequencies
+            notch_freqs: list[float] = []
+            if self._last_lc_real is not None:
+                for el in self._last_lc_real.elements:
+                    f0_el = getattr(el, "resonates_at_hz", None)
+                    if f0_el and math.isfinite(f0_el) and f0_el > 0:
+                        notch_freqs.append(float(f0_el))
+            if not notch_freqs and len(proto.zeros):
+                for z in proto.zeros:
+                    if abs(z.real) < 1e-4 * max(1.0, abs(z.imag)) and z.imag > 0:
+                        notch_freqs.append(float(z.imag / (2.0 * math.pi)))
+
+            self.canvases["bode"].plot_response(
+                f_hz, s21_db, phase_deg, gd_s,
+                title=plot_title,
+                cutoff_hz=spec.cutoff_hz,
+                cutoff2_hz=spec.cutoff2_hz,
+                log_freq=log_freq,
+                base_f_hz=f_hz,
+                base_s21_db=base_s21_db,
+                base_s11_db=base_s11_db,
+                base_phase_deg=base_phase_deg,
+                base_gd_s=base_gd_s,
+                s11_db=s11_db,
+                show_base=show_base,
+                show_s21=show_s21,
+                show_s11=show_s11,
+                show_gd=show_gd,
+                show_markers=show_markers,
+                notch_freqs_hz=notch_freqs,
+                view_mode=self._bode_view,
+            )
+            self.canvases["smith"].plot_smith(
+                s11_c, base_s11=base_s11_c, f_hz=f_hz,
+                cutoff_hz=spec.cutoff_hz, r0=self.sp_r0.value(),
+                show_base=show_base, show_markers=show_markers,
+                title=f"Smith Chart (R0 = {format_si(self.sp_r0.value(), 'Ω', 3)})",
+            )
+            self.canvases["polar"].plot_polar(
+                resp.f_hz, resp.mag_db, resp.phase_deg,
+                cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
+                title=f"Polar · {short_desc}",
+            )
+            self.canvases["pz"].plot_pz(
+                proto.poles, proto.zeros, domain="s",
+                cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
+                title=f"s-Plane Pole-Zero (N = {len(proto.poles)})",
+            )
+            step_t = step_y = imp_t = imp_y = None
+            self._last_ringing = None
+            try:
+                tr_s = step_response(proto, points=1200)
+                tr_i = impulse_response(proto, points=1200)
+                step_t, step_y, imp_t, imp_y = tr_s.t, tr_s.y, tr_i.t, tr_i.y
+                self.canvases["time"].plot_time(
+                    tr_s.t, tr_s.y, tr_i.t, tr_i.y,
+                    show_markers=show_markers,
+                    ringing_settle_band=self._settings.ringing_settle_band,
+                    title=f"Time & Filter Ringing · {short_desc}",
+                )
+                self._last_ringing = self.canvases["time"].last_ringing
+            except Exception:
+                self.canvases["time"].plot_time(
+                    np.array([0.0, 1.0]), np.array([0.0, 0.0]),
+                    show_markers=False,
+                    title="Time-Domain Response unavailable",
+                )
+
+            self._last_plot_data = {
+                "title": short_desc,
+                "f_hz": f_hz,
+                "s21_db": s21_db,
+                "phase_deg": phase_deg,
+                "group_delay_s": gd_s,
+                "s11_db": s11_db,
+                "base_s21_db": base_s21_db,
+                "base_s11_db": base_s11_db,
+                "base_phase_deg": base_phase_deg,
+                "base_gd_s": base_gd_s,
+                "s11_complex": s11_c,
+                "base_s11_complex": base_s11_c,
+                "cutoff_hz": spec.cutoff_hz,
+                "cutoff2_hz": spec.cutoff2_hz,
+                "log_freq": log_freq,
+                "poles": proto.poles,
+                "zeros": proto.zeros,
+                "pz_domain": "s",
+                "fir_taps": None,
+                "fir_window": "",
+                "step_t": step_t,
+                "step_y": step_y,
+                "imp_t": imp_t,
+                "imp_y": imp_y,
+                "notch_freqs_hz": notch_freqs,
+            }
+
+        else:  # Digital IIR or FIR
+            dig = st["dig"]
+            resp = st["resp"]
+            dig_notches: list[float] = []
+            if dig.kind == "iir" and len(dig.zeros):
+                fs = float(dig.fs)
+                for z in dig.zeros:
+                    if abs(abs(z) - 1.0) < 1e-3 and z.imag > 1e-5:
+                        dig_notches.append(float(abs(np.angle(z)) * fs / (2.0 * math.pi)))
+            self.canvases["bode"].plot_response(
+                resp.f_hz, resp.mag_db, resp.phase_deg, resp.group_delay,
+                title=dig.describe(),
+                cutoff_hz=dig.info.get("cutoff_hz"),
+                cutoff2_hz=dig.info.get("cutoff2_hz"),
+                log_freq=False,
+                show_base=False,
+                show_s21=show_s21,
+                show_s11=False,
+                show_gd=show_gd,
+                show_markers=show_markers,
+                notch_freqs_hz=dig_notches,
+                view_mode=self._bode_view,
+            )
+            self.canvases["smith"].plot_smith(None, title="Smith Chart (Passive LC Only)")
+            self.canvases["polar"].plot_polar(
+                resp.f_hz, resp.mag_db, resp.phase_deg,
+                cutoff_hz=dig.info.get("cutoff_hz"),
+                show_markers=show_markers,
+                title=f"Polar · {dig.describe()}",
+            )
+            if dig.kind == "fir":
+                self.canvases["pz"].plot_fir_taps(dig.taps, dig.window, show_markers=show_markers)
+            else:
+                self.canvases["pz"].plot_pz(
+                    dig.poles, dig.zeros, domain="z",
+                    show_markers=show_markers,
+                    title=f"z-Plane Pole-Zero Map (N = {dig.order})",
+                )
+            tr_s = dig.time_response("step", n=256)
+            tr_i = dig.time_response("impulse", n=256)
+            self.canvases["time"].plot_time(
+                tr_s.t, tr_s.y, tr_i.t, tr_i.y,
+                show_markers=show_markers,
+                ringing_settle_band=self._settings.ringing_settle_band,
+                title=f"Digital Time & Filter Ringing — {dig.describe()}",
+            )
+            self._last_ringing = self.canvases["time"].last_ringing
+            self._last_plot_data = {
+                "title": dig.describe(),
+                "f_hz": resp.f_hz,
+                "s21_db": resp.mag_db,
+                "phase_deg": resp.phase_deg,
+                "group_delay_s": resp.group_delay,
+                "s11_db": None,
+                "base_s21_db": None,
+                "base_s11_db": None,
+                "base_phase_deg": None,
+                "base_gd_s": None,
+                "s11_complex": None,
+                "base_s11_complex": None,
+                "cutoff_hz": dig.info.get("cutoff_hz"),
+                "cutoff2_hz": dig.info.get("cutoff2_hz"),
+                "log_freq": False,
+                "poles": None if dig.kind == "fir" else dig.poles,
+                "zeros": None if dig.kind == "fir" else dig.zeros,
+                "pz_domain": "z",
+                "fir_taps": dig.taps if dig.kind == "fir" else None,
+                "fir_window": dig.window if dig.kind == "fir" else "",
+                "step_t": tr_s.t,
+                "step_y": tr_s.y,
+                "imp_t": tr_i.t,
+                "imp_y": tr_i.y,
+                "notch_freqs_hz": dig_notches,
+            }
+
+    def _on_tab_changed(self, idx: int) -> None:
+        keys = ("bode", "smith", "polar", "pz", "time")
+        if 0 <= idx < len(keys):
+            self.lbl_chart_desc.setText(CHART_DESC[keys[idx]])
+
+    def _on_cursor_moved(self, text: str) -> None:
+        self.statusBar().showMessage(text)
+
+    # ------------------------------------------------------------------
+    # Monte Carlo Quick Analysis
+    # ------------------------------------------------------------------
+
+    def _on_monte_carlo(self) -> None:
+        if self._last_lc_real is None:
+            QMessageBox.information(self, "Monte Carlo", "Synthesize a doubly-terminated Passive LC ladder first.")
+            return
+        from ..montecarlo import monte_carlo_gt
+        lad = self._last_lc_real
+        if lad.is_band and lad.band is not None:
+            f1, f2 = lad.band
+            probes = np.array([f1 / 2.0, f1, lad.cutoff_hz, f2, f2 * 2.0])
+        else:
+            fc = lad.cutoff_hz
+            probes = np.array([0.2 * fc, 0.8 * fc, fc, 1.5 * fc, 3.0 * fc])
+        rep = monte_carlo_gt(lad, probes, tol_pct=5.0, n=200, seed=42)
+        self._append_log("MONTE CARLO", "Tolerance sweep (±5%, N=200, seed=42)", details=rep.describe())
+        QMessageBox.information(
+            self,
+            "Monte Carlo Tolerance Analysis (±5%, N=200)",
+            rep.describe(),
+        )
+
+    # ------------------------------------------------------------------
+    # Exports (Active Verified SPICE, Passive LC SPICE, .s2p, CSV, SVG, PNG)
+    # ------------------------------------------------------------------
+
+    def _export_spice(self, path: str | Path, *, n_grid: int | None = None) -> dict:
+        """Build & simulation-verify the active op-amp SPICE netlist for the current form."""
+        from ..active_cascade import active_cascade
+        from ..exports import write_active_spice
+
+        if self.cb_domain.currentData() != "analog":
+            raise ValueError("SPICE export applies to analog designs only.")
+        spec = self._build_spec()
+        if spec.order is None:
+            spec.order = auto_order(spec)
+        proto = design_prototype(spec)
+        casc = active_cascade(proto.poles, proto.zeros, proto.gain,
+                              cap=self.sp_cap_nf.value() * 1e-9)
+        grid = self._settings.spice_verify_points if n_grid is None else int(n_grid)
+        return write_active_spice(casc, path, n_grid=grid)
+
+    def _on_export_spice(self) -> None:
+        if self.cb_domain.currentData() != "analog":
+            self._set_error("SPICE export applies to analog designs only.")
+            return
+        try:
+            spec = self._build_spec()
+            if spec.order is None:
+                spec.order = auto_order(spec)
+            proto = design_prototype(spec)
+        except (ValueError, NotImplementedError, MaxOrderError, OverflowError, RuntimeError) as exc:
+            self._set_error(str(exc))
+            return
+
+        default_name = _default_spice_name(
+            spec, len(proto.poles), timestamp=self._settings.timestamp_filenames
+        )
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Verified SPICE Netlist",
+            self._default_export_path(".cir", filename=default_name),
+            "SPICE Netlists (*.cir *.sp *.net);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            m = self._export_spice(chosen)
+            msg = (
+                f"Wrote {m['path']} — verified by simulation: "
+                f"max |H_sim/H_ref - 1| = {m['deviation']:.2e} over {m['n_grid']} pts"
+            )
+            self.statusBar().showMessage(msg)
+            self._append_log("EXPORT", msg)
+            self.show_toast(f"Verified SPICE exported · {Path(m['path']).name}")
+        except Exception as exc:
+            msg = f"SPICE export failed: {exc} — do not use this netlist."
+            self.statusBar().showMessage(msg)
+            self._append_log("ERROR", msg)
+
+    def _on_export_lc_spice(self) -> None:
+        lad = self._last_lc_real
+        if lad is None and self._last_st is not None:
+            st = self._last_st
+            if st.side == "current":
+                self._set_error(
+                    "Passive LC SPICE export currently supports doubly-terminated and "
+                    "voltage-driven singly-terminated (Load / Source) ladders."
+                )
+                return
+            from ..lc import LCLadder
+            r_s = 0.0 if st.side == "load" else float(st.r0)
+            r_l = float(st.r0) if st.side == "load" else math.inf
+            band = getattr(st, "band", None)
+            fc = getattr(st, "cutoff_hz", None) or (math.sqrt(band[0] * band[1]) if band else 1.0)
+            lad = LCLadder(
+                elements=list(st.elements),
+                r_source=r_s,
+                r_load=r_l,
+                cutoff_hz=float(fc),
+                order=int(st.order),
+                response=str(st.response),
+                band=band,
+            )
+        if lad is None:
+            self._set_error("Synthesize a Passive LC ladder before exporting LC SPICE.")
+            return
+        from ..exports import write_spice_netlist
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Passive LC SPICE Netlist",
+            self._default_export_path(".cir", suffix="lc"),
+            "SPICE Netlists (*.cir *.sp);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            p = write_spice_netlist(lad, chosen)
+            self.statusBar().showMessage(f"Wrote Passive LC SPICE netlist -> {p}")
+            self._append_log("EXPORT", f"Wrote Passive LC SPICE netlist -> {p}")
+            self.show_toast(f"LC SPICE exported · {p.name}")
+        except (ValueError, OSError) as exc:
+            self._set_error(f"LC SPICE export failed: {exc}")
+            self._append_log("ERROR", f"LC SPICE export failed: {exc}")
+
+    def _on_export_s2p(self) -> None:
+        if self._last_lc_real is None:
+            self._set_error("Synthesize a Passive LC ladder before exporting Touchstone .s2p.")
+            return
+        from ..exports import ladder_s_matrix, write_touchstone_s2p
+        lad = self._last_lc_real
+        if lad.r_source != lad.r_load:
+            self._set_error(f"Touchstone v1 requires R_S == R_L (got {lad.r_source:g} vs {lad.r_load:g}).")
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Touchstone .s2p",
+            self._default_export_path(".s2p"),
+            "Touchstone (*.s2p);;All Files (*)",
+        )
+        if not chosen:
+            return
+        f_lo = lad.band[0] / 10.0 if lad.is_band else lad.cutoff_hz / 100.0
+        f_hi = lad.band[1] * 10.0 if lad.is_band else lad.cutoff_hz * 100.0
+        f = np.geomspace(f_lo, f_hi, 401)
+        # Drop exact bandstop/tank notch frequencies where lossless impedance diverges
+        notch_pts: list[float] = []
+        if lad.response == "bandstop" and lad.cutoff_hz > 0.0:
+            notch_pts.append(float(lad.cutoff_hz))
+        for el in lad.elements:
+            if el.value > 0.0 and el.value2 > 0.0:
+                notch_pts.append(1.0 / (2.0 * math.pi * math.sqrt(el.value * el.value2)))
+        for fz in notch_pts:
+            f = f[np.abs(f - fz) > 1e-9 * fz]
+        smat_chk = ladder_s_matrix(lad, f)
+        ok = np.all(np.isfinite(smat_chk), axis=(1, 2))
+        f = f[ok]
+        try:
+            p = write_touchstone_s2p(lad, f, chosen)
+            self.statusBar().showMessage(f"Wrote Touchstone .s2p -> {p} ({len(f)} pts)")
+            self._append_log("EXPORT", f"Wrote Touchstone .s2p -> {p} ({len(f)} pts)")
+            self.show_toast(f"Touchstone exported · {p.name}")
+        except (ValueError, OSError) as exc:
+            self._set_error(str(exc))
+            self._append_log("ERROR", f"Touchstone export failed: {exc}")
+
+    def _on_export_csv(self) -> None:
+        if self._last_resp is None and not self._last_plot_data:
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Frequency Response CSV",
+            self._default_export_path(".csv", suffix="response"),
+            "CSV Files (*.csv);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = Path(chosen)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            pd = self._last_plot_data
+            if (
+                (self._last_lc_real is not None or self._last_st is not None)
+                and pd.get("f_hz") is not None
+                and pd.get("s21_db") is not None
+                and pd.get("phase_deg") is not None
+                and pd.get("group_delay_s") is not None
+            ):
+                cols = [
+                    np.asarray(pd["f_hz"], dtype=float),
+                    np.asarray(pd["s21_db"], dtype=float),
+                    np.asarray(pd["phase_deg"], dtype=float),
+                    np.asarray(pd["group_delay_s"], dtype=float),
+                ]
+                header = "f_hz,mag_db,phase_deg,group_delay_s"
+                if pd.get("s11_db") is not None:
+                    cols.append(np.asarray(pd["s11_db"], dtype=float))
+                    header += ",s11_db"
+                np.savetxt(dest, np.column_stack(cols), delimiter=",", fmt="%.10e",
+                           header=header, comments="")
+            elif self._last_resp is not None:
+                self._last_resp.to_csv(dest)
+            else:
+                raise ValueError("No synthesized frequency response available to export.")
+            self.statusBar().showMessage(f"Wrote response CSV -> {dest}")
+            self._append_log("EXPORT", f"Wrote response CSV -> {dest}")
+            self.show_toast(f"CSV exported · {dest.name}")
+        except (ValueError, OSError) as exc:
+            self._set_error(f"CSV export failed: {exc}")
+            self._append_log("ERROR", f"CSV export failed: {exc}")
+
+    def _on_export_svg(self) -> None:
+        if self._last_doc is None:
+            self._set_error("No schematic available to export.")
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Schematic SVG",
+            self._default_export_path(".svg", suffix="schematic"),
+            "SVG Vector (*.svg);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            p = self.schematic_view.export_svg(chosen)
+            self.statusBar().showMessage(f"Wrote schematic SVG -> {p}")
+            self._append_log("EXPORT", f"Wrote schematic SVG -> {p}")
+            self.show_toast(f"Schematic SVG exported · {p.name}")
+        except (ValueError, OSError) as exc:
+            self._set_error(f"SVG export failed: {exc}")
+            self._append_log("ERROR", f"SVG export failed: {exc}")
+
+    def _on_export_png(self) -> None:
+        if self._last_doc is None:
+            self._set_error("No schematic available to export.")
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Schematic PNG",
+            self._default_export_path(".png", suffix="schematic"),
+            "PNG Image (*.png);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            p = self.schematic_view.export_png(chosen)
+            self.statusBar().showMessage(f"Wrote schematic PNG -> {p}")
+            self._append_log("EXPORT", f"Wrote schematic PNG -> {p}")
+            self.show_toast(f"Schematic PNG exported · {p.name}")
+        except (ValueError, OSError) as exc:
+            self._set_error(f"PNG export failed: {exc}")
+            self._append_log("ERROR", f"PNG export failed: {exc}")
+
+    def build_pdf_report_data(self) -> PDFReportData:
+        """Assemble all live workbench data (specs, schematic, BOM, plots, logs) for PDF export."""
+        domain = str(self.cb_domain.currentData())
+        pd = self._last_plot_data
+        spec_rows: list[tuple[str, str]] = [
+            ("Domain", self.cb_domain.currentText()),
+            ("Response", self._current_ftype().value.title()),
+        ]
+        if domain != "fir":
+            spec_rows.append(("Approximation", self.cb_approx.currentText()))
+            if self._last_spec is not None and self._last_spec.asymmetric and self._last_spec.order_hi:
+                spec_rows.append(("Order", f"Asym {self._last_spec.order} + {self._last_spec.order_hi}"))
+            else:
+                spec_rows.append(("Order (N)", str(self._last_spec.order if self._last_spec else self.sp_order.value())))
+            spec_rows.append(("Cutoff f_c", format_si(self.sp_cutoff.value(), "Hz", 4)))
+            if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
+                spec_rows.append(("Upper Edge f_2", format_si(self.sp_cutoff2.value(), "Hz", 4)))
+            if self._current_approx() in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
+                spec_rows.append(("Passband Rp", f"{self.sp_rp.value():g} dB"))
+            if self._current_approx() in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
+                spec_rows.append(("Stopband Rs", f"{self.sp_rs.value():g} dB"))
+        else:
+            spec_rows.append(("FIR Taps", str(self.sp_taps.value())))
+            win_txt = str(self.cb_window.currentText())
+            if self.cb_window.currentData() == "kaiser":
+                win_txt += f" (β={self.sp_beta.value():g})"
+            spec_rows.append(("Window", win_txt))
+            spec_rows.append(("Cutoff f_c", format_si(self.sp_cutoff.value(), "Hz", 4)))
+            if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
+                spec_rows.append(("Upper Edge f_2", format_si(self.sp_cutoff2.value(), "Hz", 4)))
+
+        if domain == "analog":
+            spec_rows.append(("Topology", self.cb_analog_mode.currentText()))
+            if self.cb_analog_mode.currentData() == "active":
+                spec_rows.append(("Active Base C", format_si(self.sp_cap_nf.value() * 1e-9, "F", 4)))
+            else:
+                spec_rows.append(("Impedance R0", format_si(self.sp_r0.value(), "Ω", 4)))
+                ql_txt = f"{self.sp_ql.value():g}" if self.ck_ql.isChecked() else "Ideal (∞)"
+                qc_txt = f"{self.sp_qc.value():g}" if self.ck_qc.isChecked() else "Ideal (∞)"
+                spec_rows.append(("Inductor Q_L", ql_txt))
+                spec_rows.append(("Capacitor Q_C", qc_txt))
+                spec_rows.append(("Loss Model", "Constant-Q RF" if self.ck_q_const.isChecked() else "Fixed-f0 ESR"))
+                spec_rows.append((
+                    "E-Series (L / C)",
+                    f"{self.cb_eseries_l.currentData() or 'Exact'} / {self.cb_eseries_c.currentData() or 'Exact'}",
+                ))
+        else:
+            spec_rows.append(("Sample Rate f_s", format_si(self.sp_fs.value(), "Hz", 4)))
+            if domain == "iir":
+                spec_rows.append(("Transform", str(self.cb_method.currentData())))
+
+        if self._last_ringing is not None:
+            spec_rows.append(("Filter Ringing", self._last_ringing.short_summary()))
+
+        net_details = ""
+        if self._last_lc_real is not None:
+            net_details = self._last_lc_real.describe(approx=self._last_approx_label)
+        elif self._last_st is not None:
+            net_details = self._last_st.describe()
+        elif self._last_cascade is not None:
+            net_details = self._last_cascade.describe()
+        elif self._last_dig is not None:
+            net_details = self._last_dig.describe()
+
+        return PDFReportData(
+            project_name=self._project_path.stem if self._project_path else self._project_name,
+            title=pd.get("title") or (self._last_spec.describe() if self._last_spec else "FilterBench Design"),
+            domain=domain,
+            verify_badge=self.lbl_verify.text(),
+            cli_command=self.build_cli_command(),
+            spec_summary=spec_rows,
+            schematic=self._last_doc,
+            f_hz=pd.get("f_hz"),
+            s21_db=pd.get("s21_db"),
+            phase_deg=pd.get("phase_deg"),
+            group_delay_s=pd.get("group_delay_s"),
+            s11_db=pd.get("s11_db"),
+            base_s21_db=pd.get("base_s21_db"),
+            base_s11_db=pd.get("base_s11_db"),
+            base_phase_deg=pd.get("base_phase_deg"),
+            base_gd_s=pd.get("base_gd_s"),
+            s11_complex=pd.get("s11_complex"),
+            base_s11_complex=pd.get("base_s11_complex"),
+            cutoff_hz=pd.get("cutoff_hz"),
+            cutoff2_hz=pd.get("cutoff2_hz"),
+            log_freq=bool(pd.get("log_freq", True)),
+            r0=float(self.sp_r0.value()),
+            notch_freqs_hz=list(pd.get("notch_freqs_hz") or []),
+            poles=pd.get("poles"),
+            zeros=pd.get("zeros"),
+            pz_domain=str(pd.get("pz_domain", "s")),
+            fir_taps=pd.get("fir_taps"),
+            fir_window=str(pd.get("fir_window", "")),
+            step_t=pd.get("step_t"),
+            step_y=pd.get("step_y"),
+            imp_t=pd.get("imp_t"),
+            imp_y=pd.get("imp_y"),
+            network_details=net_details,
+            logs_text=self.log_view.toPlainText(),
+        )
+
+    def export_pdf(self, path: str | Path) -> Path:
+        """Export a complete printable multi-page PDF engineering report to ``path``."""
+        if self._last_state is None:
+            raise ValueError("Synthesize a filter before exporting a PDF report.")
+        data = self.build_pdf_report_data()
+        return export_pdf_report(data, path)
+
+    def _on_export_pdf(self) -> None:
+        if self._last_state is None:
+            self._set_error("Synthesize a filter before exporting a PDF report.")
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Printable PDF Engineering Report",
+            self._default_export_path(".pdf", suffix="report"),
+            "PDF Document (*.pdf);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            p = self.export_pdf(chosen)
+            self.statusBar().showMessage(f"Wrote printable PDF report -> {p}")
+            self._append_log("EXPORT", f"Wrote printable PDF engineering report -> {p}")
+            self.show_toast(f"PDF report exported · {p.name}")
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._set_error(f"PDF export failed: {exc}")
+            self._append_log("ERROR", f"PDF export failed: {exc}")
+
+    def show_toast(self, message: str, *, kind: str = "success", duration_ms: int = 2800) -> None:
+        """Display a brief auto-hiding toast confirmation pill inside the window."""
+        self.toast.show_message(message, kind=kind, duration_ms=duration_ms)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "toast") and self.toast.isVisible():
+            self.toast.reposition()
+
+
+    def _ask_save_before_close(self) -> QMessageBox.StandardButton:
+        """Prompt user to Save, Don't Save, or Cancel when closing an unsaved workspace."""
+        proj_label = self._project_path.name if self._project_path else self._project_name
+        box = QMessageBox(self)
+        box.setWindowTitle("Unsaved Project Changes")
+        box.setIcon(QMessageBox.Question)
+        box.setText(f"Do you want to save changes to “{proj_label}” before closing?")
+        box.setInformativeText("Your workspace has unsaved modifications. If you don't save, your changes will be lost.")
+        box.setStandardButtons(QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Save)
+        return QMessageBox.StandardButton(box.exec())
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Flush auto-save for saved projects, or prompt before closing unsaved changes."""
+        if self._settings.auto_save_project and self._project_path is not None and self._project_dirty:
+            self._perform_autosave()
+        if not self._project_dirty or not self._prompt_on_close:
+            event.accept()
+            return
+        choice = self._ask_save_before_close()
+        if choice == QMessageBox.Save:
+            if self.save_project_file() is not None:
+                event.accept()
+            else:
+                event.ignore()
+        elif choice == QMessageBox.Discard:
+            event.accept()
+        else:
+            event.ignore()
+
+
+def run() -> int:
+    """Launch the FilterBench desktop GUI."""
+    app = QApplication.instance() or QApplication(sys.argv)
+    # Use Qt's cross-platform Fusion style so dark/gray/light QSS renders crisply
+    # on macOS without Aqua clipping form labels, checkboxes, or spinbox borders.
+    app.setStyle("Fusion")
+    app.setApplicationName("FilterBench")
+    app.setApplicationDisplayName("FilterBench")
+    app.setOrganizationName("FilterBench")
+    app.setWindowIcon(create_app_icon())
+    win = FilterBenchWindow(settings_path=default_settings_path())
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

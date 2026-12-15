@@ -33,12 +33,12 @@ import pytest
 from numpy.polynomial import polynomial as P
 from scipy import signal as sig
 
-from filterlab.core import Approximation, FilterSpec, FilterType
-from filterlab.core.autoorder import MaxOrderError, auto_order, meets_spec
-from filterlab.core.gaussian_lp import (gaussian_M_coeffs, gaussian_minus3db,
+from filterbench.core import Approximation, FilterSpec, FilterType
+from filterbench.core.autoorder import MaxOrderError, auto_order, meets_spec
+from filterbench.core.gaussian_lp import (gaussian_M_coeffs, gaussian_minus3db,
                                         gaussian_poles)
-from filterlab.core.prototype import design_prototype
-from filterlab.core.response import analyze
+from filterbench.core.prototype import design_prototype
+from filterbench.core.response import analyze
 
 _MINUS3 = -3.0102999566398140
 _SQRT_LN2 = math.sqrt(math.log(2.0))
@@ -236,7 +236,7 @@ def test_unreachable_spec_raises_not_garbage():
 
 
 def test_digital_iir_stable_and_prewarp_exact():
-    from filterlab.digital import design_iir
+    from filterbench.digital import design_iir
     fs, fc = 48e3, 1e3
     dig = design_iir(FilterSpec(approx=Approximation.GAUSSIAN, order=5,
                                 cutoff_hz=fc), fs)
@@ -247,7 +247,7 @@ def test_digital_iir_stable_and_prewarp_exact():
 
 
 def test_cli_design_and_lc_refusal(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "gaussian", "--type", "lowpass",
                "--order", "5", "--cutoff", "1000", "--no-plot-file"])
     out = capsys.readouterr().out

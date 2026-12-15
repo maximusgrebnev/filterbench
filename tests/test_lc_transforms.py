@@ -1,4 +1,4 @@
-"""Exactness tests for :mod:`filterlab.lc_transforms` (roadmap #16).
+"""Exactness tests for :mod:`filterbench.lc_transforms` (roadmap #16).
 
 Every transform is an exact circuit identity.  The anchors are independent
 of the implementation:
@@ -7,10 +7,10 @@ of the implementation:
   8.93 pF, n = sqrt(2.2)):  π branches 2.91 / 6.02 / −1.96 pF, absorbed
   238.3 / 109.1 pF, right-hand side scaled to 2.2 µH and 5588 Ω.
 * The ABCD theorem ``M' = [[A/n, nB], [C/n, nD]]`` checked directly on
-  :func:`filterlab.lc.ladder_abcd` output at a complex frequency.
+  :func:`filterbench.lc.ladder_abcd` output at a complex frequency.
 * S11 / S21 / G_T pointwise invariance and the exact load-voltage scaling
   (×n on the load side, ×1/n on the source side) through
-  :func:`filterlab.lc.ladder_s_params`.
+  :func:`filterbench.lc.ladder_s_params`.
 * Star-delta formulas vs first-principles three-terminal admittance
   matrices (Kron-reduced star node) at random complex ``s``, both families,
   both directions, plus value round-trips.
@@ -25,10 +25,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.lc import (LCElement, LCLadder, ladder_abcd, ladder_gt_db,
+from filterbench.lc import (LCElement, LCLadder, ladder_abcd, ladder_gt_db,
                           ladder_s_params, ladder_transfer, lc_highpass,
                           lc_lowpass, verify_butterworth)
-from filterlab.lc_transforms import (NortonTransform, norton_transform,
+from filterbench.lc_transforms import (NortonTransform, norton_transform,
                                      pi_to_t, scale_frequency,
                                      scale_impedance, split_element, t_to_pi)
 

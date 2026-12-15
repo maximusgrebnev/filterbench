@@ -1,6 +1,6 @@
 """Verification suite for the elliptic / Chebyshev-II LC realizability theorem.
 
-The module ``filterlab.lc_elliptic`` records a two-sided result:
+The module ``filterbench.lc_elliptic`` records a two-sided result:
 
 * **Odd orders ARE realizable** — exact LC chains with tuned resonant arms
   (the Commercial Filter CAD "Classic LC Tank" π gate, and its impedance-dual T).
@@ -32,9 +32,9 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.core.prototype import _chebyshev2_lp, _elliptic_lp
-from filterlab.lc import lc_lowpass, ladder_s_params
-from filterlab.lc_elliptic import (StopbandLCError, elliptic_lc_chain_family,
+from filterbench.core.prototype import _chebyshev2_lp, _elliptic_lp
+from filterbench.lc import lc_lowpass, ladder_s_params
+from filterbench.lc_elliptic import (StopbandLCError, elliptic_lc_chain_family,
                                    elliptic_lc_refusal,
                                    elliptic_transmission_zeros, lc_odd_n_numeric,
                                    lc_pi3_closed, lc_t3_closed,
@@ -51,7 +51,7 @@ WC = 2.0 * math.pi * FC
 def _mag_at(z, p, k, w: float) -> float:
     """|H(j w)| for the ZPK model H(s) = k·prod(s-z)/prod(s-p).
 
-    Mirrors the log-domain evaluation in :func:`filterlab.core.response.analyze`
+    Mirrors the log-domain evaluation in :func:`filterbench.core.response.analyze`
     but takes the *normalized* prototype directly (cutoff = 1 rad/s), so the
     zero frequencies line up with ``elliptic_transmission_zeros``.
     """
@@ -282,19 +282,16 @@ def test_tuning_invariant_is_exact(case):
 
 @pytest.mark.parametrize("case", [("elliptic", 0.5, 40.0),
                                   ("elliptic", 0.1, 60.0)])
-def test_elliptic_pi_has_distinct_terminal_capacitors(case):
-    """Elliptic n=3: the C₁C₃ quadratic has a genuinely (if barely) positive
-    discriminant — C₁ ≠ C₃, roots ~1e-7 apart.  The stable quadratic formula
-    must resolve them; collapsing to a double root would be wrong.  The
-    closed-form coefficient identities are checked directly against the
-    target polynomial."""
+def test_elliptic_pi_is_symmetric_and_satisfies_identities(case):
+    """Elliptic n=3 equal-termination π ladder is electrically symmetric
+    (C₁ = C₃, vanishing P-quadratic discriminant to float64 rounding) and
+    satisfies every closed-form coefficient identity."""
     approx, rp, rs = case
     tgt = stopband_target(3, approx, rp, rs)
     sol = lc_pi3_closed(tgt.den, tgt.gain, tgt.wz)[0]
-    assert sol["disc"] > 0.0
-    assert sol["C1"] != sol["C3"]
-    assert abs(sol["C3"] - sol["C1"]) > 1e-9
-    d = np.poly(np.roots(tgt.den))
+    assert abs(sol["disc"]) < 1e-12
+    assert sol["C1"] == pytest.approx(sol["C3"], rel=1e-12)
+    d = tgt.den / tgt.den[0]
     d3, d2, d1, d0 = (float(x) for x in d)
     S = sol["C1"] + sol["C3"]
     P = sol["C1"] * sol["C3"]
@@ -312,9 +309,9 @@ def test_elliptic_pi_has_distinct_terminal_capacitors(case):
 def test_chebyshev2_n3_is_an_exact_double_root():
     """Chebyshev-II n=3 (rs=40): the π/T quadratics have vanishing exact
     discriminants — the solutions are exact double roots at d₁/d₀ (the float
-    evaluation lands at ~1e-13).  C₁ = C₃ = S/2 and L = S exactly."""
+    evaluation lands at ~1e-14).  C₁ = C₃ = S/2 and L = S exactly."""
     tgt = stopband_target(3, "Chebyshev II", rs_db=RS)
-    d = np.poly(np.roots(tgt.den))
+    d = tgt.den / tgt.den[0]
     _d3, _d2, d1, d0 = (float(x) for x in d)
     S_double = d1 / d0
     sol = lc_pi3_closed(tgt.den, tgt.gain, tgt.wz)[0]
@@ -412,13 +409,13 @@ def test_lp_t_denormalization():
     (6, "bandstop", "Chebyshev II", RP, RS, "high-frequency"),
     (3, "bandpass", "Elliptic", RP, RS, "LP→BP"),         # band → lc_band
     (3, "bandstop", "Elliptic", RP, RS, "stopband_band_ladder"),
-    (7, "lowpass", "Elliptic", RP, RS, "does not converge"),   # n≥7 budget
-    (7, "highpass", "Chebyshev II", RP, RS, "roadmap"),
+    (13, "lowpass", "Elliptic", RP, RS, "conditioning"),  # n≥13 float64 limit
+    (13, "highpass", "Chebyshev II", RP, RS, "conditioning"),
     (1, "lowpass", "Elliptic", RP, RS, "degenerate"),
 ])
 def test_synthesis_refusals_are_structural(n, resp, approx, rp, rs, needle):
     """Everything the synthesizer refuses carries the honest structural /
-    roadmap reason (never a guessed ladder)."""
+    conditioning reason (never a guessed ladder)."""
     with pytest.raises(StopbandLCError) as exc_info:
         stopband_lc_ladder(n, approx, resp, R0, FC, rp, rs)
     assert needle in str(exc_info.value)
@@ -426,6 +423,51 @@ def test_synthesis_refusals_are_structural(n, resp, approx, rp, rs, needle):
     msg = elliptic_lc_refusal(n, resp, approx=approx, rp_db=rp, rs_db=rs)
     assert needle in msg
     assert msg.startswith("  LC ladder: ")
+
+
+def test_chebyshev2_n7_rs40_fujisawa_refusal_and_rs50_success():
+    """Chebyshev-II n=7 at Rs=40 dB violates Fujisawa all-positive realizability
+    and refuses honestly; raising Rs to 50 dB yields an exact verified ladder."""
+    with pytest.raises(StopbandLCError, match="Fujisawa"):
+        stopband_lc_ladder(7, "Chebyshev II", "highpass", R0, FC, RP, 40.0)
+    lad = stopband_lc_ladder(7, "Chebyshev II", "lowpass", R0, FC, RP, 50.0)
+    tgt = stopband_target(7, "Chebyshev II", RP, 50.0)
+    f = np.logspace(math.log10(FC / 100), math.log10(FC * 100), 3001)
+    err, dc = verify_stopband_lc(lad, f, tgt, WC, "lowpass")
+    assert err < 1e-10
+    assert dc == pytest.approx(1.0, abs=1e-12)
+
+
+def test_elliptic_n7_58mhz_matches_reference_benchmark():
+    """7th-order 58 MHz Elliptic LP (Rp=0.08 dB, Rs=50 dB, 50 ohm, pi):
+    exact Darlington zero-shifting matches Commercial Filter CAD's 10 components
+    and notch frequencies (80.83 / 70.57 / 129.3 MHz) to 4 significant figures."""
+    fc = 58e6
+    lad = stopband_lc_ladder(7, "Elliptic", "lowpass", 50.0, fc,
+                             rp_db=0.08, rs_db=50.0, topology="pi")
+    assert [e.kind for e in lad.elements] == [
+        "C_shunt", "LpCp_series", "C_shunt", "LpCp_series",
+        "C_shunt", "LpCp_series", "C_shunt"
+    ]
+    assert lad.elements[0].value * 1e12 == pytest.approx(38.65, rel=1e-3)
+    assert lad.elements[1].value * 1e9 == pytest.approx(119.5, rel=1e-3)
+    assert lad.elements[1].value2 * 1e12 == pytest.approx(32.44, rel=1e-3)
+    assert lad.elements[1].resonates_at_hz * 1e-6 == pytest.approx(80.83, rel=1e-3)
+    assert lad.elements[2].value * 1e12 == pytest.approx(68.97, rel=1e-3)
+    assert lad.elements[3].value * 1e9 == pytest.approx(114.3, rel=1e-3)
+    assert lad.elements[3].value2 * 1e12 == pytest.approx(44.50, rel=1e-3)
+    assert lad.elements[3].resonates_at_hz * 1e-6 == pytest.approx(70.57, rel=1e-3)
+    assert lad.elements[4].value * 1e12 == pytest.approx(79.44, rel=1e-3)
+    assert lad.elements[5].value * 1e9 == pytest.approx(172.0, rel=1e-3)
+    assert lad.elements[5].value2 * 1e12 == pytest.approx(8.809, rel=1e-3)
+    assert lad.elements[5].resonates_at_hz * 1e-6 == pytest.approx(129.3, rel=1e-3)
+    assert lad.elements[6].value * 1e12 == pytest.approx(54.90, rel=1e-3)
+    # Also verify finite Q_L=130 + Q_C=300 stays strictly passive
+    from filterbench.lc import with_component_q
+    lossy = with_component_q(lad, q_coil=130.0, q_cap=300.0, freq_dependent=True)
+    f = np.geomspace(5e6, 250e6, 1000)
+    s11, s21 = ladder_s_params(lossy, f)
+    assert np.all(np.abs(s11) ** 2 + np.abs(s21) ** 2 <= 1.0 + 1e-12)
 
 
 def test_even_elliptic_refusal_quotes_the_dc_number():
@@ -450,24 +492,21 @@ def test_refusal_degenerate_order_one():
 
 
 def test_order5_message_says_shipped():
-    """Order 5 left the roadmap: the shared refusal text now describes the
-    shipped deterministic numeric solver (and only non-synthesizable
-    requests ever reach it)."""
+    """Orders 5..11 ship via exact Darlington / Fujisawa zero-shifting."""
     msg = elliptic_lc_refusal(5, "lowpass", approx="Elliptic")
     assert "shipped" in msg
-    assert "deterministic numeric solver" in msg
-    assert "not realizable" not in msg      # the old (wrong) claim is gone
+    assert "Darlington" in msg
+    assert "not realizable" not in msg
 
 
-def test_order7_message_is_honest_about_the_budget():
-    """Order ≥ 7: non-convergence is reported as a solver-budget limit and
-    an open question — never as a proven impossibility (the correction-
-    history lesson)."""
-    msg = elliptic_lc_refusal(7, "lowpass", approx="Elliptic")
-    assert "does not converge" in msg
-    assert "open question" in msg
-    assert "impossibility" in msg           # quoted as what it is *not*
-    assert "1e-5" in msg                    # the measured best residual
+def test_order7_message_says_shipped_and_order13_reports_ceiling():
+    """Order 7 is shipped; order 13 reports the float64 conditioning ceiling."""
+    msg7 = elliptic_lc_refusal(7, "lowpass", approx="Elliptic")
+    assert "shipped" in msg7
+    assert "Darlington" in msg7
+    msg13 = elliptic_lc_refusal(13, "lowpass", approx="Elliptic")
+    assert "conditioning" in msg13
+    assert "3..11" in msg13
 
 
 # ---------------------------------------------------------------------------
@@ -496,23 +535,22 @@ def test_n5_solver_returns_one_engine_gated_solution(approx, rp, rs):
         assert sol[key] > 0.0               # passive: every element > 0
 
 
-# Pinned π element values (normalized R₀ = wc = 1) of the shipped solver —
-# deterministic (fixed seed), engine-verified, cross-consistent with the
-# independent extraction runs to ~1e-5 (the identity's flat valley; the
-# engine gate, not the optimizer residual, ranks the candidates).
+# Pinned π element values (normalized R₀ = wc = 1) from exact Darlington /
+# Fujisawa zero-shifting extraction (exact S11 & S21 to ~1e-12; fixes the
+# earlier least_squares Chebyshev-II flat-valley drift).
 N5_PI_REF = {
-    ("Elliptic", 0.5, 40.0): dict(p0=1.140707391939, L0=0.704913370257,
-                                  C0=0.823372390171, p1=1.885912601168,
-                                  L1=1.020363686527, C1=0.277299802213,
-                                  p2=1.485534152587),
-    ("Elliptic", 0.1, 60.0): dict(p0=0.984835449711, L0=1.153765178766,
-                                  C0=0.189922437827, p1=1.802214756357,
-                                  L1=1.297102364059, C1=0.069515802413,
-                                  p2=1.090831216010),
-    ("Chebyshev II", 0.5, 40.0): dict(p0=0.379095764709, L0=1.669043938166,
-                                      C0=0.541932106462, p1=2.816367109518,
-                                      L1=2.438383258950,
-                                      C1=0.141688761004, p2=0.912875700153),
+    ("Elliptic", 0.5, 40.0): dict(p0=1.140707748812, L0=0.704911476583,
+                                  C0=0.823374602079, p1=1.885913384323,
+                                  L1=1.020365580198, C1=0.277299287579,
+                                  p2=1.485533012563),
+    ("Elliptic", 0.1, 60.0): dict(p0=0.985221307924, L0=1.153878757237,
+                                  C0=0.189903743402, p1=1.802205264345,
+                                  L1=1.296988741802, C1=0.069521892321,
+                                  p2=1.090454890590),
+    ("Chebyshev II", 0.5, 40.0): dict(p0=0.512367882151, L0=1.855072295529,
+                                      C0=0.487586655985, p1=2.810979163169,
+                                      L1=2.252810565310,
+                                      C1=0.153360210633, p2=0.784535815519),
 }
 
 
@@ -697,7 +735,7 @@ def test_chain_family_rejects_order_one():
 def test_cli_elliptic_lowpass_lc_synthesizes(capsys):
     """The headline: odd-n elliptic --lc now produces the verified ladder
     instead of the old (wrong) refusal."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--rp", "0.5", "--rs",
                "40", "--lc", "--no-plot-file"])
@@ -710,7 +748,7 @@ def test_cli_elliptic_lowpass_lc_synthesizes(capsys):
 
 
 def test_cli_chebyshev2_highpass_lc_synthesizes(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev2", "--type", "highpass",
                "--order", "3", "--cutoff", "1000", "--rs", "40", "--lc",
                "--no-plot-file"])
@@ -722,7 +760,7 @@ def test_cli_chebyshev2_highpass_lc_synthesizes(capsys):
 
 
 def test_cli_even_order_lc_refusal(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--rp", "0.5", "--rs",
                "40", "--lc", "--no-plot-file"])
@@ -735,7 +773,7 @@ def test_cli_even_order_lc_refusal(capsys):
 def test_cli_bandstop_lc_synthesizes(capsys):
     """The band forms left the roadmap: --lc on an odd-n chebyshev2
     bandstop synthesizes the LP→BS transform of the π ladder."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev2", "--type", "bandstop",
                "--order", "3", "--cutoff", "500", "--cutoff2", "2000",
                "--rs", "40", "--lc", "--no-plot-file"])
@@ -752,7 +790,7 @@ def test_cli_bandstop_lc_synthesizes(capsys):
 def test_cli_bandpass_lc_order5_synthesizes(capsys):
     """Order-5 elliptic bandpass end-to-end: the numeric-solver prototype
     mapped to the band, verified against the band spec."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "bandpass",
                "--order", "5", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--rs", "40", "--lc", "--no-plot-file"])
@@ -768,7 +806,7 @@ def test_cli_bandpass_lc_order5_synthesizes(capsys):
 def test_cli_even_band_lc_refusal(capsys):
     """Even prototype order stays structurally impossible at any response —
     the band request refuses with the DC/HF obstruction text."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "bandpass",
                "--order", "4", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--rs", "40", "--lc", "--no-plot-file"])
@@ -781,7 +819,7 @@ def test_cli_even_band_lc_refusal(capsys):
 def test_cli_order5_lc_synthesizes(capsys):
     """The order-5 generalization left the roadmap: --lc on an elliptic
     order-5 lowpass now synthesizes the 5-arm tuned-resonator ladder."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "lowpass",
                "--order", "5", "--cutoff", "1000", "--rp", "0.5", "--rs",
                "40", "--lc", "--no-plot-file"])
@@ -796,7 +834,7 @@ def test_cli_order5_lc_synthesizes(capsys):
 def test_cli_elliptic_digital_design_still_works(capsys):
     """The LC work changes nothing about the digital (ZPK/IIR) elliptic
     path — it still produces a design."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "lowpass",
                "--order", "5", "--cutoff", "1000", "--rp", "0.5", "--rs",
                "40", "--no-plot-file"])

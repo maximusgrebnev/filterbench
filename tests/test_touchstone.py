@@ -11,14 +11,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.exports import (
+from filterbench.exports import (
     TouchstoneData,
     interp_touchstone,
     ladder_s_matrix,
     read_touchstone,
     write_touchstone_s2p,
 )
-from filterlab.lc import lc_lowpass
+from filterbench.lc import lc_lowpass
 
 R = np.radians
 
@@ -270,7 +270,7 @@ def test_interp_at_nodes_reproduces_file(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_cli_s2p_inspect(tmp_path, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     lad = lc_lowpass(5, 50.0, 1e6)
     f = np.logspace(4, 8, 101)
     p = write_touchstone_s2p(lad, f, tmp_path / "cli.s2p")
@@ -284,7 +284,7 @@ def test_cli_s2p_inspect(tmp_path, capsys):
 
 
 def test_cli_s2p_at(tmp_path, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     lad = lc_lowpass(5, 50.0, 1e6)
     f = np.logspace(4, 8, 101)
     p = write_touchstone_s2p(lad, f, tmp_path / "cli2.s2p")
@@ -294,7 +294,7 @@ def test_cli_s2p_at(tmp_path, capsys):
 
 
 def test_cli_s2p_errors(tmp_path, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     bad = _write(tmp_path, "# HZ S RI R 50\n2e6 0 0 1 0 1 0 0 0\n"
                            "1e6 0 0 1 0 1 0 0 0\n")
     rc = main(["s2p", str(bad)])

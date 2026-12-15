@@ -32,9 +32,9 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.lc import (LCElement, LCLadder, ladder_gt_db, ladder_s_params,
+from filterbench.lc import (LCElement, LCLadder, ladder_gt_db, ladder_s_params,
                           lc_highpass, lc_lowpass, with_coil_q)
-from filterlab.lc_band import (
+from filterbench.lc_band import (
     BandTransformError,
     band_map_omega,
     band_transform,
@@ -274,7 +274,7 @@ def test_bandpass_structure_is_branch_resonator_alternation():
 # 4b. resonant-arm prototypes — elliptic / Chebyshev-II band forms (#9)
 # ---------------------------------------------------------------------------
 #
-# The odd-n stopband-zero π/T ladders of filterlab.lc_elliptic carry
+# The odd-n stopband-zero π/T ladders of filterbench.lc_elliptic carry
 # resonator arms (tuned tank / tuned slc).  band_transform maps each such
 # arm to a Foster-I pair of band resonators ringing at the two band
 # images w± of the prototype zero w_z; stopband_band_ladder is the public
@@ -312,7 +312,7 @@ def _band_images(wz: float, f1: float, f2: float,
 
 
 def _normalized_proto(n: int, approx: str, topology: str) -> LCLadder:
-    from filterlab.lc_elliptic import stopband_lc_ladder
+    from filterbench.lc_elliptic import stopband_lc_ladder
     return stopband_lc_ladder(n, approx, "lowpass", 1.0,
                               1.0 / _BAND_W2PI, 0.5, 40.0,
                               topology=topology)
@@ -325,7 +325,7 @@ def test_stopband_band_ladder_composes_and_is_lossless(n, approx, topo,
     """The public synthesis passes its own composition gate, and an
     independent re-analysis confirms: unitarity (lossless), terminations
     carried through, every element positive (passive)."""
-    from filterlab.lc_band import stopband_band_ladder
+    from filterbench.lc_band import stopband_band_ladder
     lad = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
                                topology=topo)
     assert lad.order == 2 * n
@@ -350,7 +350,7 @@ def test_stopband_band_structure(n, approx, topo, resp):
     """Element census: k resonator arms → 2·k composite resonators;
     plain arms → L-C pairs (BP) / single composites (BS).  π keeps tank
     composites, T keeps slc composites; order doubles."""
-    from filterlab.lc_band import stopband_band_ladder
+    from filterbench.lc_band import stopband_band_ladder
     proto = _normalized_proto(n, approx, topo)
     k = sum(1 for e in proto.elements
             if e.kind in ("LpCp_series", "LsCs_shunt"))
@@ -389,8 +389,8 @@ def test_band_images_are_the_transmission_zeros(n, approx, topo, resp):
     """Three independent legs: (i) the prototype dips deeply at ±w_z;
     (ii) the band ladder dips deeply at the mapping's images w±;
     (iii) the composite resonators ring at exactly those images."""
-    from filterlab.lc_elliptic import stopband_target
-    from filterlab.lc_band import stopband_band_ladder
+    from filterbench.lc_elliptic import stopband_target
+    from filterbench.lc_band import stopband_band_ladder
     proto = _normalized_proto(n, approx, topo)
     tgt = stopband_target(n, approx, 0.5, 40.0)
     band = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
@@ -443,7 +443,7 @@ def test_band_edges_are_the_first_minus_points(n, approx, topo, resp):
     G_T(edge) = 10^(−Rp/10) / 10^(−Rs/10).  Tolerance is in dB and sits
     above the n=5 solver's engine floor (~8e-8 dB measured on the
     Chebyshev-II targets) — still five-decimal-exact in dB."""
-    from filterlab.lc_band import stopband_band_ladder
+    from filterbench.lc_band import stopband_band_ladder
     lad = stopband_band_ladder(n, approx, R0, BF1, BF2, resp,
                                topology=topo)
     edge_db = -0.5 if approx == "elliptic" else -40.0
@@ -454,17 +454,21 @@ def test_band_edges_are_the_first_minus_points(n, approx, topo, resp):
 
 
 def test_stopband_band_refusals():
-    """Even n / order 1 / order ≥ 7 refuse through the elliptic module's
-    honest structural / budget text; bad response and reversed edges are
-    ValueError."""
-    from filterlab.lc_band import stopband_band_ladder
-    from filterlab.lc_elliptic import StopbandLCError
+    """Even n / order 1 / order ≥ 13 refuse through the elliptic module's
+    honest structural / conditioning text; order 7 now synthesizes cleanly;
+    bad response and reversed edges are ValueError."""
+    from filterbench.lc_band import stopband_band_ladder, verify_stopband_band
+    from filterbench.lc_elliptic import StopbandLCError
     with pytest.raises(StopbandLCError, match="even"):
         stopband_band_ladder(4, "elliptic", R0, BF1, BF2)
     with pytest.raises(StopbandLCError):
         stopband_band_ladder(1, "elliptic", R0, BF1, BF2)
-    with pytest.raises(StopbandLCError, match="7"):
-        stopband_band_ladder(7, "elliptic", R0, BF1, BF2)
+    # Order 7 elliptic bandpass now succeeds and verifies cleanly
+    lad7 = stopband_band_ladder(7, "elliptic", R0, BF1, BF2)
+    f7 = np.geomspace(BF1 / 100.0, BF2 * 100.0, 2001)
+    assert verify_stopband_band(lad7, f7, "elliptic", 0.5, 40.0) < 1e-6
+    with pytest.raises(StopbandLCError, match="13"):
+        stopband_band_ladder(13, "elliptic", R0, BF1, BF2)
     with pytest.raises(ValueError, match="bandpass/bandstop"):
         stopband_band_ladder(3, "elliptic", R0, BF1, BF2, "lowpass")
     with pytest.raises(ValueError, match="f1 < f2"):
@@ -475,7 +479,7 @@ def test_stopband_band_refusals():
 def test_stopband_band_dc_and_infinity_behavior(resp):
     """Bandstop passes DC and f→∞ (0 dB at both); bandpass blocks both
     (deep rejection outside the band)."""
-    from filterlab.lc_band import stopband_band_ladder
+    from filterbench.lc_band import stopband_band_ladder
     lad = stopband_band_ladder(3, "elliptic", R0, BF1, BF2, resp)
     if resp == "bandstop":
         for f in (BF1 / 1000.0, BF2 * 1000.0):
@@ -493,7 +497,7 @@ def test_verify_stopband_band_spec_and_tamper(resp, approx):
     """The public spec check (target formula composed with the mapping)
     passes on the synthesized ladder and fails loudly on a tampered one —
     the CLI's 'verified:' line is a real measurement, not a label."""
-    from filterlab.lc_band import (BandTransformError, stopband_band_ladder,
+    from filterbench.lc_band import (BandTransformError, stopband_band_ladder,
                                    verify_stopband_band)
     lad = stopband_band_ladder(3, approx, R0, BF1, BF2, resp)
     f = np.geomspace(BF1 / 100.0, BF2 * 100.0, 3000)
@@ -580,7 +584,7 @@ def test_wrong_load_fails_verification():
 # ---------------------------------------------------------------------------
 
 def test_eseries_rounding_band_ladders():
-    from filterlab.eseries import E_SERIES, round_ladder
+    from filterbench.eseries import E_SERIES, round_ladder
     bp = chebyshev_bandpass(3, R0, 0.5, F1, F2)
     rounded, rep = round_ladder(bp, "E24")
     assert rounded.band == bp.band
@@ -611,7 +615,7 @@ def test_eseries_rounding_band_ladders():
 
 
 def test_monte_carlo_band_ladders():
-    from filterlab.montecarlo import monte_carlo_gt, sensitivity
+    from filterbench.montecarlo import monte_carlo_gt, sensitivity
     bs = chebyshev_bandstop(3, R0, 0.5, F1, F2)
     f_probe = np.array([F1 / 2, F1, F2, 2 * F2])
     rep = monte_carlo_gt(bs, f_probe, tol_pct=5.0, n=60, seed=11)
@@ -645,14 +649,14 @@ def test_coil_q_on_band_ladders():
                 2 * math.pi * F0 * el.value / 50.0, rel=1e-12)
     gt = ladder_gt_db(lossy, np.array([F1]))[0]
     assert -2.5 < gt < -0.5                        # ideal is -0.5 dB
-    from filterlab.lc import ladder_s_params
+    from filterbench.lc import ladder_s_params
     s11, s21 = ladder_s_params(lossy, _sweep(n=400, bs_safe=True))
     pmax = float(np.max(np.abs(s11) ** 2 + np.abs(s21) ** 2))
     assert pmax <= 1.0 + 1e-9
 
 
 def test_spice_netlist_band_topology(tmp_path):
-    from filterlab.exports import write_spice_netlist
+    from filterbench.exports import write_spice_netlist
     bs = chebyshev_bandstop(3, R0, 0.5, F1, F2)
     p = write_spice_netlist(bs, tmp_path / "bs.cir")
     text = p.read_text()
@@ -680,7 +684,7 @@ def test_spice_netlist_band_topology(tmp_path):
 
 
 def test_touchstone_band_exports(tmp_path):
-    from filterlab.exports import write_touchstone_s2p
+    from filterbench.exports import write_touchstone_s2p
     # odd-order BS: matched => exports once the center pole is excluded
     bs = chebyshev_bandstop(3, R0, 0.5, F1, F2)
     f_ok = np.geomspace(F1 / 10, F2 * 10, 50)
@@ -698,8 +702,8 @@ def test_touchstone_band_exports(tmp_path):
 def test_cli_band_sweep_excludes_center_pole(tmp_path):
     """The CLI's band sweep drops the exact-resonance point, so the .s2p
     write succeeds for a bandstop ladder."""
-    from filterlab.cli import _print_exports
-    from filterlab.core import FilterSpec, FilterType, Approximation
+    from filterbench.cli import _print_exports
+    from filterbench.core import FilterSpec, FilterType, Approximation
     spec = FilterSpec(approx=Approximation.CHEBYSHEV1,
                       ftype=FilterType.BANDSTOP, order=3,
                       cutoff_hz=F1, cutoff2_hz=F2, rp_db=0.5)

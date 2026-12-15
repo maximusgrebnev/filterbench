@@ -28,11 +28,11 @@ import pytest
 from numpy.polynomial import polynomial as P
 from scipy import signal as sig
 
-from filterlab.core import Approximation, FilterSpec, FilterType
-from filterlab.core.autoorder import auto_order, meets_spec
-from filterlab.core.legendre_lp import legendre_L_coeffs, legendre_poles
-from filterlab.core.prototype import design_prototype
-from filterlab.core.response import analyze
+from filterbench.core import Approximation, FilterSpec, FilterType
+from filterbench.core.autoorder import auto_order, meets_spec
+from filterbench.core.legendre_lp import legendre_L_coeffs, legendre_poles
+from filterbench.core.prototype import design_prototype
+from filterbench.core.response import analyze
 
 _MINUS3 = -3.0102999566398140
 
@@ -219,7 +219,7 @@ def test_auto_order_and_minimality():
 def test_auto_order_steeper_than_butterworth_need():
     """Same (Rp-free) stopband spec: Legendre needs no more orders than
     Butterworth to reach 40 dB at 2x cutoff — and fewer at 3x."""
-    from filterlab.core.autoorder import auto_order as ao
+    from filterbench.core.autoorder import auto_order as ao
     n_leg = ao(FilterSpec(approx=Approximation.LEGENDRE, order=None,
                           cutoff_hz=1e3, rs_db=40.0, fstop_hz=3e3))
     n_bwr = ao(FilterSpec(approx=Approximation.BUTTERWORTH, order=None,
@@ -228,7 +228,7 @@ def test_auto_order_steeper_than_butterworth_need():
 
 
 def test_digital_iir_stable_and_prewarp_exact():
-    from filterlab.digital import design_iir
+    from filterbench.digital import design_iir
     fs, fc = 48e3, 1e3
     dig = design_iir(FilterSpec(approx=Approximation.LEGENDRE, order=5,
                                 cutoff_hz=fc), fs)
@@ -240,7 +240,7 @@ def test_digital_iir_stable_and_prewarp_exact():
 
 
 def test_cli_design_and_lc_refusal(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "legendre", "--type", "lowpass",
                "--order", "5", "--cutoff", "1000", "--no-plot-file"])
     out = capsys.readouterr().out

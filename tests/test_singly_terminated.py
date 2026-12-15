@@ -72,9 +72,9 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.lc import LCLadder, LCElement, ladder_abcd, ladder_transfer
-from filterlab.lc_band import _chebyshev_spec_db
-from filterlab.singly_terminated import (
+from filterbench.lc import LCLadder, LCElement, ladder_abcd, ladder_transfer
+from filterbench.lc_band import _chebyshev_spec_db
+from filterbench.singly_terminated import (
     STBandLadder,
     STSynthesisError,
     STLadder,
@@ -371,9 +371,9 @@ def test_refuse_bad_structure_in_constructor():
                 LCElement("L_series", 1e-3)]
     with pytest.raises(ValueError, match="mismatch"):
         STLadder(mismatch, "load", 50.0, 1000.0, 3, "lowpass")
-    # non-positive element value
-    neg = [LCElement("L_series", -1e-3)]
+    # non-positive element value (rejected at LCElement construction)
     with pytest.raises(ValueError, match="positive"):
+        neg = [LCElement("L_series", -1e-3)]
         STLadder(neg, "load", 50.0, 1000.0, 1, "lowpass")
     # order != element count
     with pytest.raises(ValueError, match="element count"):
@@ -439,7 +439,7 @@ def test_butterworth_poly_known_values():
 # ---------------------------------------------------------------------------
 
 def test_cli_lowpass_load(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--lc", "--st", "load",
                "--r0", "50"])
@@ -453,7 +453,7 @@ def test_cli_lowpass_load(capsys):
 
 
 def test_cli_highpass_source(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "highpass",
                "--order", "5", "--cutoff", "10000", "--lc", "--st", "source",
                "--r0", "600"])
@@ -466,7 +466,7 @@ def test_cli_highpass_source(capsys):
 
 
 def test_cli_st_requires_lc(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--st", "load"])
     assert rc == 2
@@ -480,7 +480,7 @@ def test_cli_st_refuses_unsupported_families(approx, extra, capsys):
     """The ST families are butterworth/chebyshev1/bessel/gaussian/legendre;
     chebyshev2 and elliptic are refused by name (roadmap — their Cauer
     targets are unverified ground)."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", approx, "--type", "lowpass",
                "--order", "3", "--cutoff", "1000"] + extra +
               ["--lc", "--st", "load"])
@@ -494,7 +494,7 @@ def test_cli_st_refuses_unsupported_families(approx, extra, capsys):
 def test_cli_st_refuses_undefined_analysis_tools(flag, capsys, tmp_path):
     """G_T / S-parameter tools are meaningless for singly-terminated ladders;
     the CLI refuses instead of printing nonsense (exit 2, never silent)."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     argv = ["design", "--approx", "butterworth", "--type", "lowpass",
             "--order", "3", "--cutoff", "1000", "--lc", "--st", "load"]
     if flag in ("--lc-eseries",):
@@ -512,7 +512,7 @@ def test_cli_st_refuses_undefined_analysis_tools(flag, capsys, tmp_path):
 
 
 def test_cli_sides_differ(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc1 = main(["design", "--approx", "butterworth", "--type", "lowpass",
                 "--order", "3", "--cutoff", "1000", "--lc", "--st", "load"])
     out1 = capsys.readouterr().out
@@ -527,7 +527,7 @@ def test_cli_sides_differ(capsys):
 
 
 def test_cli_auto_order_with_st(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
                "--rs", "40", "--lc", "--st", "load"])
@@ -825,9 +825,9 @@ def test_band_refuse_bad_structure():
     # response must be a band response
     with pytest.raises(ValueError, match="band transform"):
         STBandLadder(els, "load", 50.0, band, 3, "lowpass")
-    # negative element value
-    neg = [LCElement("L_series", -1e-3), LCElement("C_series", 1e-9)]
+    # negative element value (rejected at LCElement construction)
     with pytest.raises(ValueError, match="positive"):
+        neg = [LCElement("L_series", -1e-3), LCElement("C_series", 1e-9)]
         STBandLadder(neg, "load", 50.0, band, 1, "bandpass")
     # BS: kind sequence must match the (side, N) arm pattern
     bs = st_bandstop(3, 50.0, 900.0, 1100.0, "source")
@@ -867,7 +867,7 @@ def test_band_verify_frequencies_must_be_positive():
 # ---------------------------------------------------------------------------
 
 def test_cli_bandpass_load(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--lc", "--st", "load", "--r0", "50"])
@@ -888,7 +888,7 @@ def test_cli_bandpass_load(capsys):
 
 
 def test_cli_bandstop_source(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandstop",
                "--order", "2", "--cutoff", "4000", "--cutoff2", "6000",
                "--lc", "--st", "source", "--r0", "600"])
@@ -909,7 +909,7 @@ def test_cli_bandstop_source(capsys):
 def test_cli_band_st_refuses_unsupported_families(approx, extra, capsys):
     # Bessel/Gaussian/Legendre bands are WIRED (per-family ceilings); the
     # refusal below is for the truly-unsupported families
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", approx, "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100"]
               + extra + ["--lc", "--st", "load"])
@@ -921,7 +921,7 @@ def test_cli_band_st_refuses_unsupported_families(approx, extra, capsys):
 def test_cli_band_st_chebyshev_refuses_even(capsys):
     """Even prototype order + band + --st: the DC theorem refusal fires
     with the full theorem text (the shift survives the band transform)."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
                "--order", "4", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load"])
@@ -933,7 +933,7 @@ def test_cli_band_st_chebyshev_refuses_even(capsys):
 
 def test_cli_band_st_refuses_undefined_tools(capsys, tmp_path):
     """The G_T/S-parameter refusal extends to band ladders unchanged."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--lc", "--st", "load", "--lc-q", "50"])
@@ -948,7 +948,7 @@ def test_cli_band_st_refuses_undefined_tools(capsys, tmp_path):
 
 
 def test_cli_band_auto_order_with_st(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "auto", "--cutoff", "900", "--cutoff2", "1100",
                "--fstop", "2000", "--rs", "40", "--lc", "--st", "load"])
@@ -1180,7 +1180,7 @@ def test_current_verify_frequencies_must_be_positive():
 # ---------------------------------------------------------------------------
 
 def test_cli_current_lowpass(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--lc", "--st", "current",
                "--r0", "50"])
@@ -1199,7 +1199,7 @@ def test_cli_current_lowpass(capsys):
 
 
 def test_cli_current_highpass(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "highpass",
                "--order", "3", "--cutoff", "1000", "--lc", "--st", "current",
                "--r0", "75"])
@@ -1215,7 +1215,7 @@ def test_cli_current_highpass(capsys):
 
 
 def test_cli_current_bandpass(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--lc", "--st", "current", "--r0", "50"])
@@ -1237,7 +1237,7 @@ def test_cli_current_bandpass(capsys):
 
 
 def test_cli_current_bandstop(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandstop",
                "--order", "2", "--cutoff", "4000", "--cutoff2", "6000",
                "--lc", "--st", "current", "--r0", "600"])
@@ -1254,7 +1254,7 @@ def test_cli_current_bandstop(capsys):
 
 
 def test_cli_current_band_auto_order(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "auto", "--cutoff", "900", "--cutoff2", "1100",
                "--fstop", "2000", "--rs", "40", "--lc", "--st", "current"])
@@ -1269,7 +1269,7 @@ def test_cli_current_band_auto_order(capsys):
 def test_cli_current_refuses_undefined_tools(flag, capsys, tmp_path):
     """The G_T/S-parameter refusal extends to the current mode, and its
     message names the transimpedance metric."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     argv = ["design", "--approx", "butterworth", "--type", "lowpass",
             "--order", "3", "--cutoff", "1000", "--lc", "--st", "current"]
     if flag == "--lc-eseries":
@@ -1291,7 +1291,7 @@ def test_cli_current_refuses_undefined_tools(flag, capsys, tmp_path):
     ("chebyshev2", ["--rp", "0.5"]),
     ("elliptic", ["--rp", "0.5", "--rs", "40"])])
 def test_cli_current_st_refuses_unsupported_families(approx, extra, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", approx, "--type", "lowpass",
                "--order", "3", "--cutoff", "1000"] + extra +
               ["--lc", "--st", "current"])
@@ -1301,7 +1301,7 @@ def test_cli_current_st_refuses_unsupported_families(approx, extra, capsys):
 
 
 def test_cli_current_auto_order(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
                "--rs", "40", "--lc", "--st", "current"])
@@ -1509,7 +1509,7 @@ def test_current_band_verify_rejects_tampered_elements():
 
 
 def test_cli_current_band_refuses_undefined_tools(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--lc", "--st", "current", "--lc-q", "50"])
@@ -1872,7 +1872,7 @@ def test_chebyshev1_describe():
 
 
 def test_cli_chebyshev_st_lowpass_load(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--rp", "0.5",
                "--lc", "--st", "load", "--r0", "50"])
@@ -1888,7 +1888,7 @@ def test_cli_chebyshev_st_lowpass_load(capsys):
 
 
 def test_cli_chebyshev_st_lowpass_current(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--rp", "0.5",
                "--lc", "--st", "current", "--r0", "50"])
@@ -1900,7 +1900,7 @@ def test_cli_chebyshev_st_lowpass_current(capsys):
 
 
 def test_cli_chebyshev_st_highpass_source(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "highpass",
                "--order", "5", "--cutoff", "500", "--rp", "1.0",
                "--lc", "--st", "source", "--r0", "75"])
@@ -1913,7 +1913,7 @@ def test_cli_chebyshev_st_highpass_source(capsys):
 
 
 def test_cli_chebyshev_even_order_refused(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--rp", "0.5",
                "--lc", "--st", "load", "--r0", "50"])
@@ -1924,7 +1924,7 @@ def test_cli_chebyshev_even_order_refused(capsys):
 
 
 def test_cli_chebyshev_cap_refused(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "35", "--cutoff", "1000", "--rp", "0.5",
                "--lc", "--st", "load", "--r0", "50"])
@@ -1936,7 +1936,7 @@ def test_cli_chebyshev_auto_order_refuses_even(capsys):
     """Auto order resolves the DOUBLY-terminated prototype's order (even
     here) — the ST Chebyshev refusal fires with the theorem and the
     actionable guidance instead of silently altering the order."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "auto", "--cutoff", "1000", "--rp", "0.5",
                "--rs", "40", "--fstop", "3000", "--lc", "--st", "load",
@@ -1948,7 +1948,7 @@ def test_cli_chebyshev_auto_order_refuses_even(capsys):
 
 
 def test_cli_chebyshev_st_refuses_undefined_tools(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--rp", "0.5",
                "--lc", "--st", "load", "--lc-eseries", "E24", "--r0", "50"])
@@ -2205,7 +2205,7 @@ def test_chebyshev_band_dc_theorem_even_order():
                      gv * r0 if k == "series" else gv / r0)
            for k, gv in zip(kinds4, g4)]
     proto = LCLadder(els, 0.0, r0, 1.0 / (2 * math.pi), 4, "lowpass")
-    from filterlab.lc_band import band_transform
+    from filterbench.lc_band import band_transform
     band_els = band_transform(proto, f1, f2, "bandpass").elements
     with pytest.raises(ValueError, match="ODD order only"):
         STBandLadder(list(band_els), "load", r0, (f1, f2), 4, "bandpass",
@@ -2313,7 +2313,7 @@ def test_chebyshev_band_describe():
 
 
 def test_cli_chebyshev_st_bandpass_load(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load", "--r0", "50"])
@@ -2332,7 +2332,7 @@ def test_cli_chebyshev_st_bandpass_load(capsys):
 
 
 def test_cli_chebyshev_st_bandstop_current(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandstop",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "current", "--r0", "600"])
@@ -2345,7 +2345,7 @@ def test_cli_chebyshev_st_bandstop_current(capsys):
 
 
 def test_cli_chebyshev_band_cap_refused(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandstop",
                "--order", "35", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load", "--r0", "50"])
@@ -2354,7 +2354,7 @@ def test_cli_chebyshev_band_cap_refused(capsys):
 
 
 def test_cli_chebyshev_band_refuses_undefined_tools(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load", "--lc-mc", "200",
@@ -2515,17 +2515,23 @@ def test_allpole_current_table_shared(fam, cap):
 
 
 @pytest.mark.parametrize("fam,over,phrase", [
-    ("bessel", 23, "mis-terminates"),
-    ("gaussian", 21, "mis-terminates"),
+    ("bessel", 27, "mis-terminates"),
+    ("gaussian", 26, "mis-terminates"),
     ("legendre", 27, "branch-cut")])
 def test_allpole_cap_refusal(fam, over, phrase):
     """Orders beyond the measured ceiling are refused by name, before any
-    synthesis: the wall anatomy (mis-terminating expansion / non-positive
-    Cauer quotient / core branch-cut regime) is in the message."""
+    synthesis; orders 23 (Bessel) and 21 (Gaussian) now synthesize cleanly."""
     with pytest.raises(ValueError) as excinfo:
         st_lowpass(over, 50.0, 1e3, "load", approx=fam)
     msg = str(excinfo.value)
     assert phrase in msg and fam in msg.lower()
+
+
+def test_allpole_lifted_cauer_orders_verify():
+    """Exact-parity Cauer-I lifts the old Bessel n=23 / Gaussian n=21 walls."""
+    f = np.logspace(1, 5, 1000)
+    assert st_lowpass(23, 50.0, 1e3, "load", approx="bessel").verify(f) < 1e-6
+    assert st_lowpass(21, 50.0, 1e3, "load", approx="gaussian").verify(f) < 1e-6
 
 
 def test_allpole_rp_db_refused():
@@ -2552,7 +2558,7 @@ def test_allpole_describe():
 @pytest.mark.parametrize("fam,order", [("bessel", "5"), ("gaussian", "4"),
                                        ("legendre", "5")])
 def test_cli_allpole_st_lowpass(fam, order, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", fam, "--type", "lowpass",
                "--order", order, "--cutoff", "1000", "--r0", "50",
                "--lc", "--st", "load"])
@@ -2566,7 +2572,7 @@ def test_cli_allpole_st_lowpass(fam, order, capsys):
 @pytest.mark.parametrize("fam,order", [("bessel", "5"), ("gaussian", "4"),
                                        ("legendre", "5")])
 def test_cli_allpole_st_highpass_current(fam, order, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", fam, "--type", "highpass",
                "--order", order, "--cutoff", "1000", "--r0", "50",
                "--lc", "--st", "current"])
@@ -2577,7 +2583,7 @@ def test_cli_allpole_st_highpass_current(fam, order, capsys):
 
 
 def test_cli_allpole_st_bandpass_gaussian(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "gaussian", "--type", "bandpass",
                "--order", "4", "--cutoff", "900", "--cutoff2", "1100",
                "--r0", "50", "--lc", "--st", "source"])
@@ -2588,7 +2594,7 @@ def test_cli_allpole_st_bandpass_gaussian(capsys):
 
 
 def test_cli_allpole_st_bandstop_bessel(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "bessel", "--type", "bandstop",
                "--order", "3", "--cutoff", "900", "--cutoff2", "1100",
                "--r0", "50", "--lc", "--st", "current"])
@@ -2599,11 +2605,11 @@ def test_cli_allpole_st_bandstop_bessel(capsys):
 
 
 @pytest.mark.parametrize("fam,order,phrase", [
-    ("bessel", "23", "mis-terminates"),
-    ("gaussian", "21", "mis-terminates"),
+    ("bessel", "27", "mis-terminates"),
+    ("gaussian", "26", "mis-terminates"),
     ("legendre", "27", "branch-cut")])
 def test_cli_allpole_cap_refused(fam, order, phrase, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", fam, "--type", "lowpass",
                "--order", order, "--cutoff", "1000", "--r0", "50",
                "--lc", "--st", "load"])
@@ -2615,7 +2621,7 @@ def test_cli_allpole_cap_refused(fam, order, phrase, capsys):
 def test_cli_allpole_auto_order_legendre(capsys):
     """auto-order is defined for Legendre (stopband-driven) — it flows
     through the ST gate and synthesizes."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "legendre", "--type", "lowpass",
                "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
                "--rs", "40", "--r0", "50", "--lc", "--st", "load"])
@@ -2627,7 +2633,7 @@ def test_cli_allpole_auto_order_legendre(capsys):
 def test_cli_allpole_auto_order_bessel_refused(capsys):
     """auto-order stays undefined for Bessel (delay-driven order — the
     named refusal predates and outlives the ST wiring)."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "bessel", "--type", "lowpass",
                "--order", "auto", "--cutoff", "1000", "--fstop", "3000",
                "--rs", "40", "--r0", "50", "--lc", "--st", "load"])

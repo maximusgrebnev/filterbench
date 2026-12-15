@@ -1,0 +1,13 @@
+FilterBench
+Copyright 2026 Maxim Grebnev and FilterBench Contributors
+
+This product includes software developed as part of the FilterBench project:
+Multi-Domain Filter Synthesis & Verification Suite (Passive LC, Active, Digital IIR/FIR, RF).
+
+Third-Party Dependencies Notice:
+- Graphical User Interface (optional): Built using PySide6 (Qt for Python),
+  licensed under the GNU Lesser General Public License v3.0 (LGPLv3).
+  When distributed dynamically or bundled, users retain rights to replace or
+  relink the Qt libraries in accordance with LGPLv3 terms.
+- Numerical & Scientific Core: Built using NumPy and SciPy (BSD-3-Clause)
+  and Matplotlib (PSF-based license).

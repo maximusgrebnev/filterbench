@@ -11,14 +11,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.allpass import (
+from filterbench.allpass import (
     DelayEqualizerError,
     design_delay_equalizer,
     verify_allpass,
 )
-from filterlab.core import Approximation, FilterSpec, FilterType
-from filterlab.core.prototype import design_prototype
-from filterlab.core.response import _group_delay_from_zpk
+from filterbench.core import Approximation, FilterSpec, FilterType
+from filterbench.core.prototype import design_prototype
+from filterbench.core.response import _group_delay_from_zpk
 
 
 def _bp(order, f1, f2):

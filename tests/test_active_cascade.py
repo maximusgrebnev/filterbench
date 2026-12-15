@@ -25,7 +25,7 @@ from dataclasses import replace as dc_replace
 import numpy as np
 import pytest
 
-from filterlab.active_cascade import (
+from filterbench.active_cascade import (
     ActiveCascade,
     ActiveSynthesisError,
     FirstOrderHP,
@@ -38,14 +38,14 @@ from filterlab.active_cascade import (
     notch_section,
     user_notch_pz,
 )
-from filterlab.core import (
+from filterbench.core import (
     Approximation,
     FilterSpec,
     FilterType,
     design_prototype,
     transfer_function,
 )
-from filterlab.topology import SallenKeyHP, SallenKeyLP
+from filterbench.topology import SallenKeyHP, SallenKeyLP
 
 RP = 0.5
 RS = 40.0
@@ -516,7 +516,7 @@ def test_opamp_count_accounts_for_notch_stages():
 def test_cli_elliptic_components_now_synthesize(capsys):
     """The old per-family refusal ('notch-stage synthesis is on the
     roadmap') is gone: every family routes through the verified engine."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "elliptic", "--type", "lowpass",
                "--order", "3", "--cutoff", "1000", "--rp", "0.5",
                "--rs", "40", "--components"])
@@ -531,7 +531,7 @@ def test_cli_elliptic_components_now_synthesize(capsys):
 def test_cli_user_notch_insertion(capsys):
     """--notch-hz extends the design: exact zeros at the user frequencies
     appear in the pole/zero printout and in the stage list."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--components",
                "--notch-hz", "60,180", "--notch-q", "10"])
@@ -545,7 +545,7 @@ def test_cli_user_notch_insertion(capsys):
 
 
 def test_cli_notch_requires_components(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--notch-hz", "60"])
     assert rc == 2
@@ -560,7 +560,7 @@ def test_cli_notch_requires_components(capsys):
     ("60", "nan", "Sallen-Key limit"),
 ])
 def test_cli_notch_bad_input_exits_2(capsys, notch_hz, notch_q, fragment):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--components",
                "--notch-hz", notch_hz, "--notch-q", notch_q])
@@ -572,7 +572,7 @@ def test_cli_structural_refusal_prints_reason(capsys):
     """cheb2 BS n=3 over a wide band: the engine refuses with the reason
     (zero pairs without pole pairs to host them), rc stays 0 — the design
     itself is fine, only the stage realization is structurally blocked."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev2", "--type", "bandstop",
                "--order", "3", "--cutoff", "1000", "--cutoff2", "2000",
                "--rs", "40", "--components"])

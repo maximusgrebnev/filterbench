@@ -1,80 +1,105 @@
-# FilterLab
+# FilterBench
 
-Open-source filter design, analysis & visualization — an alternative to
-commercial filter-synthesis suites. Design active (op-amp), passive, and
-digital filters; inspect pole/zero maps and Bode/group-delay responses; and
-export component values.
+**Multi-Domain Filter Synthesis, Analysis & Verification Suite** — open-source
+desktop & CLI workbench for passive LC, active op-amp, RF matching, and digital
+IIR/FIR filters.
 
-> **Status:** the synthesis core is complete and heavily verified — all five
-> approximations (Butterworth, Chebyshev I/II, elliptic, Bessel) × all four
-> response types, active-stage synthesis (Sallen-Key, MFB, state-variable),
-> passive Butterworth LC ladders, digital IIR (bilinear) and FIR
-> (windowed-sinc), a PySide6 GUI with tabbed charts, and a CLI. 252 tests,
-> every formula cross-checked against scipy or its defining properties.
-> See [`docs/FEATURE_PLAN.md`](docs/FEATURE_PLAN.md) for the gap analysis vs
-> commercial tools and the prioritized roadmap. Packaging (macOS/Windows) is
-> next.
+> **Engineering contract:** every synthesized circuit is *self-verifying* —
+> passive LC ladders (doubly- and singly-terminated) are re-analyzed through an
+> ABCD cascade engine against their defining target; active cascades pass
+> pole/zero/grid verification; exported active SPICE netlists are re-parsed and
+> simulated via an internal linear-AC MNA solver before shipping.
 
-## Goals
+## Capabilities
 
-- Full approximation set: Butterworth, Chebyshev I/II, elliptic, Bessel.
-- All response types: lowpass, highpass, bandpass, bandstop.
-- Topology synthesis: Sallen-Key, multiple-feedback, state-variable, LC ladders.
-- Digital: IIR via bilinear transform (prewarped), FIR windowed-sinc.
-- Interactive visualization: Bode, group delay, pole-zero (s- and z-plane).
-- Native desktop apps for macOS and Windows (PyInstaller), built reproducibly with `uv`.
+- **7 Analog Approximations:** Butterworth, Chebyshev I, Chebyshev II, Elliptic
+  (Cauer), Bessel, Gaussian, and Legendre (Papoulis Class L) — across Lowpass,
+  Highpass, Bandpass, Bandstop, and Asymmetrical Bandpass (LP·HP cascade), with
+  auto-order synthesis and user transmission-zero notches.
+- **Passive LC Synthesis:** Doubly-terminated & singly-terminated (load, source,
+  open current source) LC ladders for LP/HP/BP/BS; Chebyshev I up to arbitrary
+  order; Elliptic & Chebyshev II minimum-inductor ($\pi$) and minimum-capacitor
+  (T) ladders (odd orders $N = 3..11$ via exact Darlington zero-shifting);
+  finite inductor $Q_L$ & capacitor $Q_C$ loss analysis (constant-Q RF and
+  fixed-frequency ESR models); independent E-series (`E6`–`E96`) part snapping; Norton, $\pi \leftrightarrow T$,
+  element splitting & scaling transforms; S-parameters ($S_{11}, S_{21}$) &
+  Monte Carlo yield analysis.
+- **Active Op-Amp Synthesis:** Pole/zero-driven active cascade engine
+  (Sallen-Key LP/HP, MFB LP/BP, Notch Summer, Tow-Thomas, Akerberg-Mossberg,
+  Twin-T, 1st-order RC/CR, Gain stages) + sensitivity/Monte Carlo + verified
+  SPICE netlist export.
+- **RF & Delay Tools:** Lumped L/Pi/T impedance matching (`Zmatch`), Smith &
+  polar charts, Touchstone `.s1p`/`.s2p` reader & writer, all-pass delay
+  equalizers.
+- **Digital Filters:** IIR (bilinear with prewarping, impulse-invariant,
+  step-invariant, matched-z) and FIR (windowed-sinc: Rectangular, Hann,
+  Hamming, Blackman, Kaiser).
+- **Modern Desktop GUI (PySide6) + CLI:** Dark/light EDA workbench with live
+  circuit schematics, ideal vs. real-world $S_{21}/S_{11}$ overlays, Bode,
+  group delay, Smith, Polar, pole-zero, and time-domain plots.
 
 ## Quick start
 
 ```bash
-uv sync --group gui              # create env + install deps (GUI extra)
-uv run filterlab design --approx elliptic --type lowpass --order 6 --cutoff 1000 --components
-uv run filterlab design --approx butterworth --type lowpass --order 5 --cutoff 1e6 --lc --r0 50
-uv run filterlab design --approx butterworth --type lowpass --order 3 --cutoff 1000 --lc --st load --r0 50
-uv run filterlab design --approx butterworth --type bandpass --order 3 --cutoff 900 --cutoff2 1100 --lc --st load --r0 50
-uv run filterlab iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000
-uv run filterlab fir --taps 65 --cutoff 2000 --fs 48000 --window hamming
-uv run filterlab gui             # desktop app
-uv run pytest                    # 1557-test verification suite
-```
+# Install with uv (recommended for development)
+uv sync --group gui --group dev
 
-Every design is *self-verifying*: LC ladders are re-analyzed through an ABCD
-cascade and must match the defining Butterworth transducer gain to ~1e-13 dB;
-digital designs are cross-checked against `scipy.signal` and against their
-defining properties (prewarp exactness, linear phase, stability).
+# Or install via pip with GUI extras
+pip install "filterbench[gui]"
+
+# CLI examples
+uv run filterbench design --approx elliptic --type lowpass --order 7 --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 --lc-q 130 --lc-q-cap 300 --lc-q-const
+uv run filterbench design --approx elliptic --type lowpass --order 6 --cutoff 1000 --components
+uv run filterbench design --approx butterworth --type lowpass --order 3 --cutoff 1000 --lc --st load --r0 50
+uv run filterbench iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000
+uv run filterbench fir --taps 65 --cutoff 2000 --fs 48000 --window hamming
+uv run filterbench gui             # launch desktop workbench
+uv run pytest                      # run verification suite
+```
 
 ## Architecture
 
 ```
-src/filterlab/
-  core/          # pure numpy/scipy synthesis & analysis (no GUI deps)
-    spec.py        # FilterSpec input model
-    prototype.py   # analog prototypes (5 approximations) + frequency transforms
-    response.py    # frequency-response evaluation
-  topology.py    # active stages (Sallen-Key, MFB, state-variable) + synthesis
-  lc.py          # passive Butterworth LC ladders + ABCD verification engine
-  digital.py     # IIR (bilinear+prewarp) and FIR (windowed-sinc) design
-  plotting.py    # matplotlib Bode/pole-zero/z-plane figures
-  cli.py         # command-line front end (design / fir / iir / gui)
-  ui/            # PySide6 GUI (tabbed charts, context help, 3 domains)
-docs/
-  FEATURE_PLAN.md  # vendor-manual gap analysis + prioritized roadmap
-tests/           # verification suite (core, topology, lc, digital, gui)
+src/filterbench/
+  core/              # pure numpy/scipy synthesis & analysis (no GUI deps)
+    spec.py          # FilterSpec input model
+    prototype.py     # analog prototypes (7 families) + frequency transforms
+    response.py      # frequency-response evaluation (mag / phase / group delay)
+    tf.py            # transfer-function polynomials & formatting
+    timedomain.py    # frequency-normalized step / impulse responses
+    autoorder.py     # direct-verification minimum-order search
+    gaussian_lp.py   # Gaussian prototype poles
+    legendre_lp.py   # Legendre (Papoulis Class L) prototype poles
+  lc.py              # passive LC data model, Butterworth ladders & ABCD/Q engine
+  lc_chebyshev.py    # Chebyshev I recursion + Cauer + ABCD gate
+  lc_elliptic.py     # Elliptic / Chebyshev II resonant-arm LC ladders (odd N=3..11)
+  lc_band.py         # LP->BP/BS element & Foster-I resonant band transforms
+  lc_transforms.py   # Norton, pi<->T, element split, impedance/freq scaling
+  singly_terminated.py # Cauer-I singly-terminated ladders (load/source/current)
+  topology.py        # active biquads (SK, MFB, SVF, Twin-T, Tow-Thomas, AM)
+  active_cascade.py  # pole/zero active cascade synthesis & 3-leg verifier
+  allpass.py         # all-pass sections & delay equalizer synthesis
+  matching.py        # L / Pi / T lumped impedance matching (Zmatch)
+  eseries.py         # IEC 60063 E6..E96 snapping & degradation report
+  montecarlo.py      # sensitivity & Monte Carlo tolerance/yield engine
+  digital.py         # IIR (bilinear/sampled) & FIR (windowed-sinc)
+  exports.py         # Touchstone .s1p/.s2p & verified SPICE netlists
+  spice_sim.py       # linear-AC MNA SPICE verifier (R/C/L/V/I/E/G)
+  schematic.py       # UI-agnostic schematic IR for passive LC & active filters
+  smith.py           # Smith chart conformal transforms & circles
+  plotting.py        # matplotlib Bode / pole-zero / Smith / polar / time plots
+  cli.py             # command-line interface (design/iir/fir/match/s2p/allpass/gui)
+  ui/                # PySide6 modern EDA workbench (schematic + plots + exports)
+tests/               # verification & regression test suite
 ```
 
-The `core` package is deliberately free of UI dependencies so it can be tested,
-scripted, and reused by both the CLI and the GUI.
+## Documentation
 
-## Conventions worth knowing
-
-- **Band edges** (documented in `spec.describe()` and the GUI help):
-  Butterworth/Bessel −3 dB; Chebyshev I end-of-ripple; Chebyshev II the
-  frequency where |H| first reaches −Rs (scipy convention); elliptic the
-  passband edge where |H| = −Rp.
-- **G_T** for LC ladders is a power ratio → `10·log10`.
-- **Digital cutoffs** are prewarped: the realized digital filter hits the
-  requested frequency exactly.
+- **Batch CLI & Production Guide:** [docs/BATCH_AND_PRODUCTION.md](docs/BATCH_AND_PRODUCTION.md) — headless execution, parallel shell & Python `ProcessPoolExecutor` batch pipelines, CI/CD quality gates, and throughput tuning.
+- **In-App Handbook:** Launch `filterbench gui` and press `F1` (or click **Docs**) for interactive worked examples, real-world component guides, and Batch CLI recipes.
 
 ## License
 
-TBD (recommend MIT or Apache-2.0 — see README notes).
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and
+[NOTICE](NOTICE). Third-party GUI bindings (`PySide6`) are dynamically linked
+under LGPLv3.

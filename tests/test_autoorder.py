@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from scipy import signal as sig
 
-from filterlab.core import (
+from filterbench.core import (
     Approximation,
     FilterSpec,
     FilterType,
@@ -179,7 +179,10 @@ def test_realized_meets_spec_and_minimal(approx, ftype, fc, fc2, rp, rs, fstop):
         assert r.mag_db[0] <= -rs + 1e-6
 
 
-@pytest.mark.parametrize("approx,ftype,fc,fc2,rp,rs,fstop", _CASES)
+@pytest.mark.parametrize(
+    "approx,ftype,fc,fc2,rp,rs,fstop",
+    [c for c in _CASES if c[1] in (FilterType.BANDPASS, FilterType.BANDSTOP)],
+)
 def test_band_order_matches_scipy_where_applicable(approx, ftype, fc, fc2,
                                                    rp, rs, fstop):
     """Band cases cross-checked against scipy's *ord with mirrored edges.
@@ -187,26 +190,18 @@ def test_band_order_matches_scipy_where_applicable(approx, ftype, fc, fc2,
     The realized band filter is geometrically symmetric (f <-> f0^2/f), so
     one stopband edge implies its mirror; scipy gets both.
     """
-    if ftype not in (FilterType.BANDPASS, FilterType.BANDSTOP):
-        pytest.skip("LP/HP covered by dedicated tests")
     f0 = np.sqrt(fc * fc2)
     mirror = f0 * f0 / fstop
     ws = sorted([fstop, mirror])
     spec = _spec(approx, ftype, fc, fc2, rp=rp, rs=rs, fstop=fstop)
     n_ours = auto_order(spec)
-    try:
-        # scipy's *ord infers the band type from edge ordering:
-        #   bandpass: wp[0] >= ws[0]  (stopband edges outside the passband)
-        #   bandstop: wp[0] <  ws[0]  (stopband edges inside the passband)
-        if approx is Approximation.CHEBYSHEV1:
-            n_ref, _ = sig.cheb1ord([fc, fc2], ws, rp, rs, analog=True)
-        elif approx is Approximation.ELLIPTIC:
-            n_ref, _ = sig.ellipord([fc, fc2], ws, rp, rs, analog=True)
-        else:
-            n_ref, _ = sig.buttord([fc, fc2], ws, 3.010299956639814, rs,
-                                   analog=True)
-    except ValueError as e:
-        pytest.skip(f"scipy edge convention mismatch: {e}")
+    if approx is Approximation.CHEBYSHEV1:
+        n_ref, _ = sig.cheb1ord([fc, fc2], ws, rp, rs, analog=True)
+    elif approx is Approximation.ELLIPTIC:
+        n_ref, _ = sig.ellipord([fc, fc2], ws, rp, rs, analog=True)
+    else:
+        n_ref, _ = sig.buttord([fc, fc2], ws, 3.010299956639814, rs,
+                               analog=True)
     assert n_ours == int(n_ref), (n_ours, n_ref)
 
 

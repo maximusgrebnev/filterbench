@@ -1,0 +1,939 @@
+"""UI-agnostic circuit schematic layout IR and standalone SVG exporter.
+
+Translates FilterBench's verified network models (:class:`~filterbench.lc.LCLadder`,
+:class:`~filterbench.singly_terminated.STLadder`,
+:class:`~filterbench.singly_terminated.STBandLadder`, and
+:class:`~filterbench.active_cascade.ActiveCascade`) into a deterministic 2-D
+vector intermediate representation (:class:`SchematicDocument`).
+
+Both the PySide6 :class:`~filterbench.ui.schematic_widget.SchematicWidget`
+(via ``QPainter``) and standalone headless vector exports (:func:`to_svg`)
+render directly from :class:`SchematicDocument`, keeping layout math pure
+Python and thoroughly unit-testable without Qt.
+"""
+from __future__ import annotations
+
+import html
+import math
+from dataclasses import dataclass, field
+
+__all__ = [
+    "Wire",
+    "Junction",
+    "Symbol",
+    "Annotation",
+    "BOMRow",
+    "SchematicDocument",
+    "format_si",
+    "schematic_from_lc_ladder",
+    "schematic_from_st_ladder",
+    "schematic_from_active_cascade",
+    "to_svg",
+]
+
+
+@dataclass(frozen=True)
+class Wire:
+    """Straight schematic wire segment between two layout coordinates."""
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+@dataclass(frozen=True)
+class Junction:
+    """Filled schematic connection dot."""
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
+class Symbol:
+    """One placed circuit symbol in layout coordinates.
+
+    ``kind`` is one of:
+    ``"ac_source"``, ``"i_source"``, ``"resistor"``, ``"inductor"``,
+    ``"capacitor"``, ``"ground"``, ``"opamp_block"``, ``"port"``.
+    ``orientation`` is ``"H"`` (horizontal, centered at ``(x, y)``, default
+    span ``span`` px) or ``"V"`` (vertical, centered at ``(x, y)``).
+    """
+    kind: str
+    refdes: str
+    x: float
+    y: float
+    orientation: str = "H"
+    span: float = 54.0
+    value_str: str = ""
+    q_str: str = ""
+    extra_str: str = ""
+    element_index: int | None = None
+    sub_part: str = ""
+    raw_value: float | None = None
+    unit: str = ""
+    q_value: float | None = None
+    editable: bool = False
+
+
+@dataclass(frozen=True)
+class Annotation:
+    """Text annotation placed on the schematic canvas."""
+    x: float
+    y: float
+    text: str
+    role: str = "label"   # "title" | "subtitle" | "freq" | "badge" | "label"
+    align: str = "center" # "left" | "center" | "right"
+
+
+@dataclass(frozen=True)
+class BOMRow:
+    """One row of the schematic's Bill of Materials table."""
+    refdes: str
+    kind: str
+    value: str
+    loss_q: str = "Ideal"
+    resonance: str = "—"
+    element_index: int | None = None
+    sub_part: str = ""
+    raw_value: float | None = None
+    unit: str = ""
+    q_value: float | None = None
+    editable: bool = False
+
+
+@dataclass
+class SchematicDocument:
+    """Complete 2-D vector schematic document (UI-independent)."""
+    title: str
+    subtitle_lines: list[str]
+    width: float
+    height: float
+    wires: list[Wire] = field(default_factory=list)
+    junctions: list[Junction] = field(default_factory=list)
+    symbols: list[Symbol] = field(default_factory=list)
+    annotations: list[Annotation] = field(default_factory=list)
+    bom: list[BOMRow] = field(default_factory=list)
+    badge: str = ""
+
+
+def format_si(val: float, unit: str, sig: int = 4) -> str:
+    """Format a positive engineering value with clean SI prefix."""
+    if not math.isfinite(val):
+        return f"∞ {unit}".strip()
+    if val == 0.0:
+        return f"0 {unit}".strip()
+    av = abs(val)
+    for scale, prefix in (
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "µ"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+        (1e-15, "f"),
+    ):
+        if av >= scale * 0.9995:
+            return f"{val / scale:.{sig}g} {prefix}{unit}"
+    return f"{val:.{sig}e} {unit}"
+
+
+def _q_text_ind(el) -> str:
+    if getattr(el, "q_coil", None) is not None:
+        return f"Q={el.q_coil:g}"
+    if getattr(el, "r_series", 0.0) > 0.0:
+        return f"Rs={format_si(el.r_series, 'Ω', 3)}"
+    return ""
+
+
+def _q_text_cap(el) -> str:
+    if getattr(el, "q_cap", None) is not None:
+        return f"Q={el.q_cap:g}"
+    if getattr(el, "r_esr", 0.0) > 0.0:
+        return f"ESR={format_si(el.r_esr, 'Ω', 3)}"
+    return ""
+
+
+def _build_lc_doc(
+    elements,
+    r_source: float,
+    r_load: float,
+    title: str,
+    subtitle_lines: list[str],
+    *,
+    current_source: bool = False,
+    badge: str = "",
+) -> SchematicDocument:
+    """Shared layout engine for doubly-terminated and singly-terminated ladders."""
+    wires: list[Wire] = []
+    junctions: list[Junction] = []
+    symbols: list[Symbol] = []
+    annotations: list[Annotation] = []
+    bom: list[BOMRow] = []
+
+    # Vertical reference coordinates
+    y_header = 24.0
+    y_top = 148.0          # main signal rail
+    y_bot = 278.0          # ground return rail
+    y_tank_top = y_top - 26.0
+    y_tank_bot = y_top + 26.0
+
+    # Group elements into visual columns:
+    # - Adjacent (L_series, C_series) or (C_series, L_series) from bandpass
+    #   become a grouped series resonator with f0 annotation underneath.
+    # - Adjacent (L_shunt, C_shunt) or (C_shunt, L_shunt) from bandpass
+    #   become a grouped parallel shunt resonator with f0 annotation.
+    groups: list[tuple[str, list[tuple[int, object]]]] = []
+    i = 0
+    els = list(elements)
+    while i < len(els):
+        cur = els[i]
+        if i + 1 < len(els):
+            nxt = els[i + 1]
+            if {cur.kind, nxt.kind} == {"L_series", "C_series"}:
+                groups.append(("bp_series", [(i, cur), (i + 1, nxt)]))
+                i += 2
+                continue
+            if {cur.kind, nxt.kind} == {"L_shunt", "C_shunt"}:
+                groups.append(("bp_shunt", [(i, cur), (i + 1, nxt)]))
+                i += 2
+                continue
+        groups.append((cur.kind, [(i, cur)]))
+        i += 1
+
+    # Start x after left margin + source block
+    x_src = 54.0
+    src_kind = "i_source" if current_source else "ac_source"
+    src_ref = "IS" if current_source else "VS"
+    y_mid = 0.5 * (y_top + y_bot)
+    symbols.append(Symbol(src_kind, src_ref, x_src, y_mid, "V", span=38.0))
+    wires.append(Wire(x_src, y_top, x_src, y_mid - 19.0))
+    wires.append(Wire(x_src, y_mid + 19.0, x_src, y_bot))
+
+    x_cur = x_src
+    # Optional source resistor R_S (skip when shorted R_S == 0 or current source R_S == inf)
+    if (not current_source) and math.isfinite(r_source) and r_source > 0.0:
+        x_rs_mid = x_cur + 48.0
+        x_rs_end = x_cur + 92.0
+        wires.append(Wire(x_cur, y_top, x_rs_mid - 22.0, y_top))
+        symbols.append(Symbol(
+            "resistor", "RS", x_rs_mid, y_top, "H", span=44.0,
+            value_str=format_si(r_source, "Ω", 4),
+            element_index=-1, sub_part="r_source",
+            raw_value=float(r_source), unit="Ω", editable=True,
+        ))
+        wires.append(Wire(x_rs_mid + 22.0, y_top, x_rs_end, y_top))
+        x_cur = x_rs_end
+        bom.append(BOMRow(
+            "RS", "Source R", format_si(r_source, "Ω", 4), "—", "—",
+            element_index=-1, sub_part="r_source",
+            raw_value=float(r_source), unit="Ω", editable=True,
+        ))
+    else:
+        wires.append(Wire(x_cur, y_top, x_cur + 36.0, y_top))
+        x_cur += 36.0
+
+    # Place each element / resonator group along the ladder
+    part_idx = 0
+    l_idx = 0
+    c_idx = 0
+    for gkind, items in groups:
+        if gkind == "LpCp_series":
+            orig_i, el = items[0]
+            l_idx += 1
+            c_idx += 1
+            part_idx += 1
+            l_ref = f"L{part_idx}"
+            c_ref = f"C{part_idx}"
+            x_left = x_cur + 14.0
+            x_right = x_left + 104.0
+            x_mid = 0.5 * (x_left + x_right)
+            wires.append(Wire(x_cur, y_top, x_left, y_top))
+            junctions.append(Junction(x_left, y_top))
+            junctions.append(Junction(x_right, y_top))
+            wires.append(Wire(x_left, y_tank_top, x_left, y_tank_bot))
+            wires.append(Wire(x_right, y_tank_top, x_right, y_tank_bot))
+            # Upper branch: Inductor
+            wires.append(Wire(x_left, y_tank_top, x_mid - 28.0, y_tank_top))
+            ql = getattr(el, "q_coil", None)
+            qc = getattr(el, "q_cap", None)
+            symbols.append(Symbol(
+                "inductor", l_ref, x_mid, y_tank_top, "H", span=56.0,
+                value_str=format_si(el.value, "H", 4),
+                q_str=_q_text_ind(el),
+                element_index=orig_i, sub_part="tank_l",
+                raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+            ))
+            wires.append(Wire(x_mid + 28.0, y_tank_top, x_right, y_tank_top))
+            # Lower branch: Capacitor
+            wires.append(Wire(x_left, y_tank_bot, x_mid - 8.0, y_tank_bot))
+            symbols.append(Symbol(
+                "capacitor", c_ref, x_mid, y_tank_bot, "H", span=16.0,
+                value_str=format_si(el.value2, "F", 4),
+                q_str=_q_text_cap(el),
+                element_index=orig_i, sub_part="tank_c",
+                raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+            ))
+            wires.append(Wire(x_mid + 8.0, y_tank_bot, x_right, y_tank_bot))
+            f0 = el.resonates_at_hz
+            f0_s = format_si(f0, "Hz", 4) if f0 else ""
+            if f0_s:
+                annotations.append(Annotation(x_mid, y_tank_bot + 42.0, f0_s, role="freq"))
+            wires.append(Wire(x_right, y_top, x_right + 14.0, y_top))
+            x_cur = x_right + 14.0
+            bom.append(BOMRow(
+                l_ref, "Tank L (series)", format_si(el.value, "H", 4),
+                _q_text_ind(el) or "Ideal", f0_s or "—",
+                element_index=orig_i, sub_part="tank_l",
+                raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+            ))
+            bom.append(BOMRow(
+                c_ref, "Tank C (series)", format_si(el.value2, "F", 4),
+                _q_text_cap(el) or "Ideal", f0_s or "—",
+                element_index=orig_i, sub_part="tank_c",
+                raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+            ))
+
+        elif gkind == "LsCs_shunt":
+            orig_i, el = items[0]
+            part_idx += 1
+            l_ref = f"L{part_idx}"
+            c_ref = f"C{part_idx}"
+            x_sh = x_cur + 28.0
+            wires.append(Wire(x_cur, y_top, x_sh + 38.0, y_top))
+            junctions.append(Junction(x_sh, y_top))
+            junctions.append(Junction(x_sh, y_bot))
+            y_l = y_top + 38.0
+            y_c = y_bot - 36.0
+            ql = getattr(el, "q_coil", None)
+            qc = getattr(el, "q_cap", None)
+            wires.append(Wire(x_sh, y_top, x_sh, y_l - 22.0))
+            symbols.append(Symbol(
+                "inductor", l_ref, x_sh, y_l, "V", span=44.0,
+                value_str=format_si(el.value, "H", 4),
+                q_str=_q_text_ind(el),
+                element_index=orig_i, sub_part="tank_l",
+                raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+            ))
+            wires.append(Wire(x_sh, y_l + 22.0, x_sh, y_c - 7.0))
+            symbols.append(Symbol(
+                "capacitor", c_ref, x_sh, y_c, "V", span=14.0,
+                value_str=format_si(el.value2, "F", 4),
+                q_str=_q_text_cap(el),
+                element_index=orig_i, sub_part="tank_c",
+                raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+            ))
+            wires.append(Wire(x_sh, y_c + 7.0, x_sh, y_bot))
+            f0 = el.resonates_at_hz
+            f0_s = format_si(f0, "Hz", 4) if f0 else ""
+            if f0_s:
+                annotations.append(Annotation(x_sh, y_bot + 16.0, f0_s, role="freq"))
+            x_cur = x_sh + 68.0
+            bom.append(BOMRow(
+                l_ref, "Shunt SLC L", format_si(el.value, "H", 4),
+                _q_text_ind(el) or "Ideal", f0_s or "—",
+                element_index=orig_i, sub_part="tank_l",
+                raw_value=float(el.value), unit="H", q_value=ql, editable=True,
+            ))
+            bom.append(BOMRow(
+                c_ref, "Shunt SLC C", format_si(el.value2, "F", 4),
+                _q_text_cap(el) or "Ideal", f0_s or "—",
+                element_index=orig_i, sub_part="tank_c",
+                raw_value=float(el.value2), unit="F", q_value=qc, editable=True,
+            ))
+
+        elif gkind == "bp_series":
+            (idx_a, el_a), (idx_b, el_b) = items
+            x_a = x_cur + 38.0
+            x_b = x_cur + 114.0
+            x_end = x_cur + 154.0
+            wires.append(Wire(x_cur, y_top, x_a - (26.0 if el_a.kind == "L_series" else 8.0), y_top))
+            for xp, orig_i, el in ((x_a, idx_a, el_a), (x_b, idx_b, el_b)):
+                part_idx += 1
+                is_l = el.kind == "L_series"
+                ref = f"{'L' if is_l else 'C'}{part_idx}"
+                qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+                symbols.append(Symbol(
+                    "inductor" if is_l else "capacitor", ref, xp, y_top, "H",
+                    span=52.0 if is_l else 16.0,
+                    value_str=format_si(el.value, "H" if is_l else "F", 4),
+                    q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
+                    element_index=orig_i, sub_part="primary",
+                    raw_value=float(el.value), unit="H" if is_l else "F",
+                    q_value=qv, editable=True,
+                ))
+            wires.append(Wire(
+                x_a + (26.0 if el_a.kind == "L_series" else 8.0), y_top,
+                x_b - (26.0 if el_b.kind == "L_series" else 8.0), y_top,
+            ))
+            wires.append(Wire(x_b + (26.0 if el_b.kind == "L_series" else 8.0), y_top, x_end, y_top))
+            l_val = el_a.value if el_a.kind == "L_series" else el_b.value
+            c_val = el_a.value if el_a.kind == "C_series" else el_b.value
+            f0 = 1.0 / (2.0 * math.pi * math.sqrt(l_val * c_val))
+            f0_s = format_si(f0, "Hz", 4)
+            annotations.append(Annotation(0.5 * (x_a + x_b), y_top + 28.0, f0_s, role="freq"))
+            x_cur = x_end
+            for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
+                is_l = el.kind == "L_series"
+                qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+                bom.append(BOMRow(
+                    f"{'L' if is_l else 'C'}{offset}",
+                    "Series L (BP)" if is_l else "Series C (BP)",
+                    format_si(el.value, "H" if is_l else "F", 4),
+                    (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
+                    f0_s,
+                    element_index=orig_i, sub_part="primary",
+                    raw_value=float(el.value), unit="H" if is_l else "F",
+                    q_value=qv, editable=True,
+                ))
+
+        elif gkind == "bp_shunt":
+            (idx_a, el_a), (idx_b, el_b) = items
+            x_a = x_cur + 22.0
+            x_b = x_cur + 118.0
+            x_end = x_cur + 204.0
+            wires.append(Wire(x_cur, y_top, x_end, y_top))
+            for xp, orig_i, el in ((x_a, idx_a, el_a), (x_b, idx_b, el_b)):
+                part_idx += 1
+                is_l = el.kind == "L_shunt"
+                ref = f"{'L' if is_l else 'C'}{part_idx}"
+                qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+                junctions.append(Junction(xp, y_top))
+                junctions.append(Junction(xp, y_bot))
+                half = 24.0 if is_l else 7.0
+                wires.append(Wire(xp, y_top, xp, y_mid - half))
+                symbols.append(Symbol(
+                    "inductor" if is_l else "capacitor", ref, xp, y_mid, "V",
+                    span=2.0 * half,
+                    value_str=format_si(el.value, "H" if is_l else "F", 4),
+                    q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
+                    element_index=orig_i, sub_part="primary",
+                    raw_value=float(el.value), unit="H" if is_l else "F",
+                    q_value=qv, editable=True,
+                ))
+                wires.append(Wire(xp, y_mid + half, xp, y_bot))
+            l_val = el_a.value if el_a.kind == "L_shunt" else el_b.value
+            c_val = el_a.value if el_a.kind == "C_shunt" else el_b.value
+            f0 = 1.0 / (2.0 * math.pi * math.sqrt(l_val * c_val))
+            f0_s = format_si(f0, "Hz", 4)
+            annotations.append(Annotation(0.5 * (x_a + x_b), y_bot + 16.0, f0_s, role="freq"))
+            x_cur = x_end
+            for offset, orig_i, el in ((part_idx - 1, idx_a, el_a), (part_idx, idx_b, el_b)):
+                is_l = el.kind == "L_shunt"
+                qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+                bom.append(BOMRow(
+                    f"{'L' if is_l else 'C'}{offset}",
+                    "Shunt L (BP)" if is_l else "Shunt C (BP)",
+                    format_si(el.value, "H" if is_l else "F", 4),
+                    (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
+                    f0_s,
+                    element_index=orig_i, sub_part="primary",
+                    raw_value=float(el.value), unit="H" if is_l else "F",
+                    q_value=qv, editable=True,
+                ))
+
+        elif gkind in ("L_series", "C_series"):
+            orig_i, el = items[0]
+            part_idx += 1
+            is_l = gkind == "L_series"
+            ref = f"{'L' if is_l else 'C'}{part_idx}"
+            qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+            x_mid = x_cur + 48.0
+            x_end = x_cur + 96.0
+            half = 26.0 if is_l else 8.0
+            wires.append(Wire(x_cur, y_top, x_mid - half, y_top))
+            symbols.append(Symbol(
+                "inductor" if is_l else "capacitor", ref, x_mid, y_top, "H",
+                span=2.0 * half,
+                value_str=format_si(el.value, "H" if is_l else "F", 4),
+                q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
+                element_index=orig_i, sub_part="primary",
+                raw_value=float(el.value), unit="H" if is_l else "F",
+                q_value=qv, editable=True,
+            ))
+            wires.append(Wire(x_mid + half, y_top, x_end, y_top))
+            x_cur = x_end
+            bom.append(BOMRow(
+                ref,
+                "Series Inductor" if is_l else "Series Capacitor",
+                format_si(el.value, "H" if is_l else "F", 4),
+                (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
+                "—",
+                element_index=orig_i, sub_part="primary",
+                raw_value=float(el.value), unit="H" if is_l else "F",
+                q_value=qv, editable=True,
+            ))
+
+        elif gkind in ("C_shunt", "L_shunt"):
+            orig_i, el = items[0]
+            part_idx += 1
+            is_l = gkind == "L_shunt"
+            ref = f"{'L' if is_l else 'C'}{part_idx}"
+            qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
+            x_sh = x_cur + 22.0
+            x_end = x_cur + 84.0
+            wires.append(Wire(x_cur, y_top, x_end, y_top))
+            junctions.append(Junction(x_sh, y_top))
+            junctions.append(Junction(x_sh, y_bot))
+            half = 24.0 if is_l else 7.0
+            wires.append(Wire(x_sh, y_top, x_sh, y_mid - half))
+            symbols.append(Symbol(
+                "inductor" if is_l else "capacitor", ref, x_sh, y_mid, "V",
+                span=2.0 * half,
+                value_str=format_si(el.value, "H" if is_l else "F", 4),
+                q_str=_q_text_ind(el) if is_l else _q_text_cap(el),
+                element_index=orig_i, sub_part="primary",
+                raw_value=float(el.value), unit="H" if is_l else "F",
+                q_value=qv, editable=True,
+            ))
+            wires.append(Wire(x_sh, y_mid + half, x_sh, y_bot))
+            x_cur = x_end
+            bom.append(BOMRow(
+                ref,
+                "Shunt Inductor" if is_l else "Shunt Capacitor",
+                format_si(el.value, "H" if is_l else "F", 4),
+                (_q_text_ind(el) if is_l else _q_text_cap(el)) or "Ideal",
+                "—",
+                element_index=orig_i, sub_part="primary",
+                raw_value=float(el.value), unit="H" if is_l else "F",
+                q_value=qv, editable=True,
+            ))
+
+    # Load termination (vertical R_L or open output port)
+    x_rl = x_cur + 24.0
+    wires.append(Wire(x_cur, y_top, x_rl, y_top))
+    if math.isfinite(r_load) and r_load > 0.0:
+        wires.append(Wire(x_rl, y_top, x_rl, y_mid - 22.0))
+        symbols.append(Symbol(
+            "resistor", "RL", x_rl, y_mid, "V", span=44.0,
+            value_str=format_si(r_load, "Ω", 4),
+            element_index=-2, sub_part="r_load",
+            raw_value=float(r_load), unit="Ω", editable=True,
+        ))
+        wires.append(Wire(x_rl, y_mid + 22.0, x_rl, y_bot))
+        bom.append(BOMRow(
+            "RL", "Load R", format_si(r_load, "Ω", 4), "—", "—",
+            element_index=-2, sub_part="r_load",
+            raw_value=float(r_load), unit="Ω", editable=True,
+        ))
+        x_end_all = x_rl + 88.0
+    else:
+        symbols.append(Symbol("port", "Vout", x_rl, y_top, "H", span=10.0, value_str="Open"))
+        symbols.append(Symbol("port", "GND", x_rl, y_bot, "H", span=10.0))
+        x_end_all = x_rl + 68.0
+
+    # Bottom ground bus + ground glyph
+    wires.append(Wire(x_src, y_bot, x_rl, y_bot))
+    x_gnd = x_src + 24.0
+    junctions.append(Junction(x_gnd, y_bot))
+    wires.append(Wire(x_gnd, y_bot, x_gnd, y_bot + 14.0))
+    symbols.append(Symbol("ground", "", x_gnd, y_bot + 14.0, "V", span=14.0))
+
+    # Title & subtitle annotations
+    annotations.insert(0, Annotation(20.0, y_header, title, role="title", align="left"))
+    for idx, line in enumerate(subtitle_lines):
+        annotations.insert(
+            1 + idx,
+            Annotation(20.0, y_header + 19.0 + idx * 15.0, line, role="subtitle", align="left"),
+        )
+
+    width = max(560.0, x_end_all)
+    height = 326.0
+    return SchematicDocument(
+        title=title,
+        subtitle_lines=subtitle_lines,
+        width=width,
+        height=height,
+        wires=wires,
+        junctions=junctions,
+        symbols=symbols,
+        annotations=annotations,
+        bom=bom,
+        badge=badge,
+    )
+
+
+def schematic_from_lc_ladder(
+    ladder,
+    approx_label: str = "",
+    *,
+    rp_db: float | None = None,
+    rs_db: float | None = None,
+    badge: str = "",
+) -> SchematicDocument:
+    """Build a :class:`SchematicDocument` from a doubly-terminated :class:`LCLadder`."""
+    fam = f"{approx_label} " if approx_label else ""
+    order_str = (
+        f"Prototype N={ladder.order // 2} (Realized {ladder.order})"
+        if ladder.is_band else f"Order {ladder.order}"
+    )
+    title = f"{order_str} {ladder.response.title()} {fam.strip()} LC Ladder".strip()
+    subs: list[str] = []
+    if ladder.is_band and ladder.band is not None:
+        f1, f2 = ladder.band
+        subs.append(
+            f"f1 = {format_si(f1, 'Hz', 4)}   f2 = {format_si(f2, 'Hz', 4)}   "
+            f"f0 = {format_si(ladder.cutoff_hz, 'Hz', 4)}   "
+            f"BW = {format_si(f2 - f1, 'Hz', 4)}"
+        )
+    else:
+        subs.append(
+            f"Cutoff fc = {format_si(ladder.cutoff_hz, 'Hz', 4)}   "
+            f"R_S = {format_si(ladder.r_source, 'Ω', 4)}   "
+            f"R_L = {format_si(ladder.r_load, 'Ω', 4)}"
+        )
+    meta = []
+    if rp_db is not None and ("cheb" in fam.lower() or "ellip" in fam.lower()):
+        meta.append(f"Rp = {rp_db:g} dB")
+    if rs_db is not None and ("chebyshev ii" in fam.lower() or "chebyshev2" in fam.lower() or "ellip" in fam.lower()):
+        meta.append(f"Rs = {rs_db:g} dB")
+    q_tags = []
+    for el in ladder.elements:
+        if getattr(el, "q_coil", None) is not None and f"Q_L={el.q_coil:g}" not in q_tags:
+            q_tags.append(f"Q_L={el.q_coil:g}")
+        if getattr(el, "q_cap", None) is not None and f"Q_C={el.q_cap:g}" not in q_tags:
+            q_tags.append(f"Q_C={el.q_cap:g}")
+    if q_tags:
+        meta.append("  ".join(q_tags))
+    if meta:
+        subs.append("   ".join(meta))
+
+    return _build_lc_doc(
+        ladder.elements,
+        ladder.r_source,
+        ladder.r_load,
+        title,
+        subs,
+        current_source=False,
+        badge=badge,
+    )
+
+
+def schematic_from_st_ladder(st_ladder, *, badge: str = "") -> SchematicDocument:
+    """Build a :class:`SchematicDocument` from an :class:`STLadder` or :class:`STBandLadder`."""
+    side = st_ladder.side
+    r0 = st_ladder.r0
+    r_source = 0.0 if side == "load" else (math.inf if side == "current" else r0)
+    r_load = math.inf if side == "source" else r0
+    fam = getattr(st_ladder, "approx", "butterworth").capitalize()
+    is_band = hasattr(st_ladder, "band")
+    order_str = f"Prototype N={st_ladder.order}" if is_band else f"Order {st_ladder.order}"
+    title = f"{order_str} {st_ladder.response.title()} {fam} Singly-Terminated ({side})"
+    subs: list[str] = []
+    if is_band:
+        f1, f2 = st_ladder.band
+        subs.append(f"f1 = {format_si(f1, 'Hz', 4)}   f2 = {format_si(f2, 'Hz', 4)}   R0 = {format_si(r0, 'Ω', 4)}")
+    else:
+        subs.append(f"fc = {format_si(st_ladder.cutoff_hz, 'Hz', 4)}   R0 = {format_si(r0, 'Ω', 4)}")
+    return _build_lc_doc(
+        st_ladder.elements,
+        r_source,
+        r_load,
+        title,
+        subs,
+        current_source=(side == "current"),
+        badge=badge,
+    )
+
+
+def schematic_from_active_cascade(
+    cascade,
+    title: str = "Active Op-Amp Cascade",
+    *,
+    badge: str = "",
+) -> SchematicDocument:
+    """Build a clean block/stage schematic for an :class:`ActiveCascade`."""
+    from .active_cascade import FirstOrderHP, GainStage, NotchSection
+    from .topology import FirstOrderRC, MFBBP, SallenKeyHP, SallenKeyLP
+
+    wires: list[Wire] = []
+    junctions: list[Junction] = []
+    symbols: list[Symbol] = []
+    annotations: list[Annotation] = []
+    bom: list[BOMRow] = []
+
+    y_mid = 185.0
+    x_cur = 46.0
+    symbols.append(Symbol("port", "Vin", x_cur, y_mid, "H", span=10.0))
+
+    box_w = 178.0
+    gap = 26.0
+    for idx, st in enumerate(cascade.stages, start=1):
+        x_left = x_cur + gap
+        x_cx = x_left + 0.5 * box_w
+        x_right = x_left + box_w
+        wires.append(Wire(x_cur, y_mid, x_left, y_mid))
+
+        if isinstance(st, SallenKeyLP):
+            label = f"S{idx}: SK Low-Pass"
+            val = f"f0={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
+            extra = f"R={format_si(st.R1, 'Ω', 3)}  C={format_si(st.C1, 'F', 3)}  K={st.K:.3g}"
+            stage_cap = float(st.C1)
+            bom.append(BOMRow(f"U{idx}", "Sallen-Key LP (1 OA)",
+                              f"R1=R2={format_si(st.R1, 'Ω', 4)}, C1=C2={format_si(st.C1, 'F', 4)}",
+                              f"K={st.K:.4g}", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, SallenKeyHP):
+            label = f"S{idx}: SK High-Pass"
+            val = f"f0={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
+            extra = f"R={format_si(st.R1, 'Ω', 3)}  C={format_si(st.C1, 'F', 3)}  K={st.K:.3g}"
+            stage_cap = float(st.C1)
+            bom.append(BOMRow(f"U{idx}", "Sallen-Key HP (1 OA)",
+                              f"R1=R2={format_si(st.R1, 'Ω', 4)}, C1=C2={format_si(st.C1, 'F', 4)}",
+                              f"K={st.K:.4g}", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, NotchSection):
+            label = f"S{idx}: Active Notch"
+            val = f"fz={format_si(st.zero_omega / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
+            extra = f"Ra={format_si(st.Ra, 'Ω', 3)}  Rb={format_si(st.Rb, 'Ω', 3)}"
+            stage_cap = float(st.lp.C1)
+            bom.append(BOMRow(f"U{idx}", "Notch Summer (3 OA)",
+                              f"SK R={format_si(st.lp.R1, 'Ω', 4)}, Ra={format_si(st.Ra, 'Ω', 3)}, Rb={format_si(st.Rb, 'Ω', 3)}",
+                              f"K={st.lp.K:.4g}", format_si(st.zero_omega / (2 * math.pi), "Hz", 4),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, MFBBP):
+            label = f"S{idx}: MFB Band-Pass"
+            val = f"f0={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}  Q={st.q:.3g}"
+            extra = f"R1={format_si(st.R1, 'Ω', 3)}  R3={format_si(st.R3, 'Ω', 3)}"
+            stage_cap = float(st.C)
+            bom.append(BOMRow(f"U{idx}", "MFB BP (1 OA)",
+                              f"R1={format_si(st.R1, 'Ω', 3)}, R2={format_si(st.R2, 'Ω', 3)}, R3={format_si(st.R3, 'Ω', 3)}",
+                              f"C={format_si(st.C, 'F', 3)}", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, FirstOrderHP):
+            label = f"S{idx}: 1st-Order CR HP"
+            val = f"fc={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}"
+            extra = f"R={format_si(st.R, 'Ω', 3)}  C={format_si(st.C, 'F', 3)}"
+            stage_cap = float(st.C)
+            bom.append(BOMRow(f"RC{idx}", "1st-Order CR HP",
+                              f"R={format_si(st.R, 'Ω', 4)}, C={format_si(st.C, 'F', 4)}",
+                              "Buffered", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, FirstOrderRC):
+            label = f"S{idx}: 1st-Order RC LP"
+            val = f"fc={format_si(st.omega0 / (2 * math.pi), 'Hz', 4)}"
+            extra = f"R={format_si(st.R, 'Ω', 3)}  C={format_si(st.C, 'F', 3)}"
+            stage_cap = float(st.C)
+            bom.append(BOMRow(f"RC{idx}", "1st-Order RC LP",
+                              f"R={format_si(st.R, 'Ω', 4)}, C={format_si(st.C, 'F', 4)}",
+                              "Buffered", format_si(st.omega0 / (2 * math.pi), "Hz", 4),
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        elif isinstance(st, GainStage):
+            label = f"S{idx}: Gain ({st.mode})"
+            val = f"G = {st.g:.4g}"
+            r_list = [f"{k}={format_si(v, 'Ω', 3)}"
+                      for k, v in (("Rin", st.Rin), ("Rf", st.Rf), ("Rg", st.Rg), ("Rg2", st.Rg2))
+                      if v > 0.0]
+            extra = "  ".join(r_list)
+            stage_cap = float(cascade.cap)
+            bom.append(BOMRow(f"U{idx}", f"Gain ({st.mode})", ", ".join(r_list) or "Unity",
+                              f"G={st.g:.4g}", "—",
+                              element_index=idx - 1, sub_part="active_cap",
+                              raw_value=stage_cap, unit="F", editable=True))
+        else:
+            label = f"S{idx}: {type(st).__name__}"
+            val = ""
+            extra = ""
+            stage_cap = float(cascade.cap)
+
+        symbols.append(Symbol(
+            "opamp_block", label, x_cx, y_mid, "H", span=box_w,
+            value_str=val, extra_str=extra,
+            element_index=idx - 1, sub_part="active_cap",
+            raw_value=stage_cap, unit="F", editable=True,
+        ))
+        x_cur = x_right
+
+    x_out = x_cur + gap
+    wires.append(Wire(x_cur, y_mid, x_out, y_mid))
+    symbols.append(Symbol("port", "Vout", x_out, y_mid, "H", span=10.0))
+
+    subtitle = [
+        f"{len(cascade.stages)} stages   {cascade.opamp_count} op-amps   "
+        f"Base C = {format_si(cascade.cap, 'F', 3)}"
+    ]
+    annotations.append(Annotation(20.0, 26.0, title, role="title", align="left"))
+    annotations.append(Annotation(20.0, 46.0, subtitle[0], role="subtitle", align="left"))
+
+    return SchematicDocument(
+        title=title,
+        subtitle_lines=subtitle,
+        width=max(560.0, x_out + 60.0),
+        height=300.0,
+        wires=wires,
+        junctions=junctions,
+        symbols=symbols,
+        annotations=annotations,
+        bom=bom,
+        badge=badge,
+    )
+
+
+def to_svg(doc: SchematicDocument, *, dark: bool = False) -> str:
+    """Render *doc* as a standalone, crisp SVG 1.1 string."""
+    bg = "#0F172A" if dark else "#FFFFFF"
+    fg = "#E2E8F0" if dark else "#0F172A"
+    wire_col = "#94A3B8" if dark else "#1E293B"
+    sym_col = "#38BDF8" if dark else "#0369A1"
+    freq_col = "#FACC15" if dark else "#B45309"
+    sub_col = "#94A3B8" if dark else "#475569"
+    q_col = "#34D399" if dark else "#047857"
+    box_fill = "#1E293B" if dark else "#F8FAFC"
+
+    esc = html.escape
+    parts: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{doc.width:.0f}" '
+        f'height="{doc.height:.0f}" viewBox="0 0 {doc.width:.0f} {doc.height:.0f}">',
+        f'<rect width="100%" height="100%" fill="{bg}" rx="8"/>',
+        '<style>'
+        f'.title{{font:600 14px system-ui,-apple-system,sans-serif;fill:{fg}}}'
+        f'.sub{{font:400 11px system-ui,-apple-system,sans-serif;fill:{sub_col}}}'
+        f'.ref{{font:600 10px ui-monospace,Menlo,monospace;fill:{fg}}}'
+        f'.val{{font:500 10.5px ui-monospace,Menlo,monospace;fill:{fg}}}'
+        f'.q{{font:500 9.5px ui-monospace,Menlo,monospace;fill:{q_col}}}'
+        f'.freq{{font:600 10px ui-monospace,Menlo,monospace;fill:{freq_col}}}'
+        '</style>',
+    ]
+
+    for w in doc.wires:
+        parts.append(
+            f'<line x1="{w.x1:.1f}" y1="{w.y1:.1f}" x2="{w.x2:.1f}" y2="{w.y2:.1f}" '
+            f'stroke="{wire_col}" stroke-width="1.6" stroke-linecap="round"/>'
+        )
+
+    for j in doc.junctions:
+        parts.append(f'<circle cx="{j.x:.1f}" cy="{j.y:.1f}" r="2.8" fill="{wire_col}"/>')
+
+    for s in doc.symbols:
+        x, y, sp = s.x, s.y, s.span
+        h = sp / 2.0
+        if s.kind == "inductor":
+            if s.orientation == "H":
+                # 4 smooth semicircular coil loops
+                step = sp / 4.0
+                r = step / 2.0
+                d = f"M {x - h:.1f} {y:.1f} " + " ".join(
+                    f"A {r:.1f} {r:.1f} 0 0 1 {x - h + (k + 1) * step:.1f} {y:.1f}"
+                    for k in range(4)
+                )
+                parts.append(f'<path d="{d}" fill="none" stroke="{sym_col}" stroke-width="1.9"/>')
+                if s.value_str:
+                    parts.append(f'<text x="{x:.1f}" y="{y - 24:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
+                if s.q_str:
+                    parts.append(f'<text x="{x:.1f}" y="{y - 12:.1f}" text-anchor="middle" class="q">{esc(s.q_str)}</text>')
+                parts.append(f'<text x="{x:.1f}" y="{y + 13:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
+            else:
+                step = sp / 4.0
+                r = step / 2.0
+                d = f"M {x:.1f} {y - h:.1f} " + " ".join(
+                    f"A {r:.1f} {r:.1f} 0 0 1 {x:.1f} {y - h + (k + 1) * step:.1f}"
+                    for k in range(4)
+                )
+                parts.append(f'<path d="{d}" fill="none" stroke="{sym_col}" stroke-width="1.9"/>')
+                parts.append(f'<text x="{x + 12:.1f}" y="{y - 6:.1f}" class="ref">{esc(s.refdes)}</text>')
+                if s.value_str:
+                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 6:.1f}" class="val">{esc(s.value_str)}</text>')
+                if s.q_str:
+                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 17:.1f}" class="q">{esc(s.q_str)}</text>')
+
+        elif s.kind == "capacitor":
+            if s.orientation == "H":
+                gap = 4.0
+                parts.append(f'<line x1="{x - h:.1f}" y1="{y:.1f}" x2="{x - gap:.1f}" y2="{y:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
+                parts.append(f'<line x1="{x + gap:.1f}" y1="{y:.1f}" x2="{x + h:.1f}" y2="{y:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
+                parts.append(f'<line x1="{x - gap:.1f}" y1="{y - 11:.1f}" x2="{x - gap:.1f}" y2="{y + 11:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
+                parts.append(f'<line x1="{x + gap:.1f}" y1="{y - 11:.1f}" x2="{x + gap:.1f}" y2="{y + 11:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
+                if s.value_str:
+                    parts.append(f'<text x="{x:.1f}" y="{y - 24:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
+                if s.q_str:
+                    parts.append(f'<text x="{x:.1f}" y="{y - 13:.1f}" text-anchor="middle" class="q">{esc(s.q_str)}</text>')
+                parts.append(f'<text x="{x:.1f}" y="{y + 22:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
+            else:
+                gap = 3.5
+                parts.append(f'<line x1="{x:.1f}" y1="{y - h:.1f}" x2="{x:.1f}" y2="{y - gap:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
+                parts.append(f'<line x1="{x:.1f}" y1="{y + gap:.1f}" x2="{x:.1f}" y2="{y + h:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
+                parts.append(f'<line x1="{x - 11:.1f}" y1="{y - gap:.1f}" x2="{x + 11:.1f}" y2="{y - gap:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
+                parts.append(f'<line x1="{x - 11:.1f}" y1="{y + gap:.1f}" x2="{x + 11:.1f}" y2="{y + gap:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
+                parts.append(f'<text x="{x + 14:.1f}" y="{y - 6:.1f}" class="ref">{esc(s.refdes)}</text>')
+                if s.value_str:
+                    parts.append(f'<text x="{x + 14:.1f}" y="{y + 6:.1f}" class="val">{esc(s.value_str)}</text>')
+                if s.q_str:
+                    parts.append(f'<text x="{x + 14:.1f}" y="{y + 17:.1f}" class="q">{esc(s.q_str)}</text>')
+
+        elif s.kind == "resistor":
+            if s.orientation == "H":
+                pts = [f"{x - h:.1f},{y:.1f}"]
+                n_zig = 6
+                dx = sp / (n_zig + 1)
+                for k in range(1, n_zig + 1):
+                    amp = -6.0 if k % 2 else 6.0
+                    pts.append(f"{x - h + k * dx:.1f},{y + amp:.1f}")
+                pts.append(f"{x + h:.1f},{y:.1f}")
+                parts.append(f'<polyline points="{" ".join(pts)}" fill="none" stroke="{wire_col}" stroke-width="1.7"/>')
+                if s.value_str:
+                    parts.append(f'<text x="{x:.1f}" y="{y - 12:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
+                parts.append(f'<text x="{x:.1f}" y="{y + 16:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
+            else:
+                pts = [f"{x:.1f},{y - h:.1f}"]
+                n_zig = 6
+                dy = sp / (n_zig + 1)
+                for k in range(1, n_zig + 1):
+                    amp = -6.0 if k % 2 else 6.0
+                    pts.append(f"{x + amp:.1f},{y - h + k * dy:.1f}")
+                pts.append(f"{x:.1f},{y + h:.1f}")
+                parts.append(f'<polyline points="{" ".join(pts)}" fill="none" stroke="{wire_col}" stroke-width="1.7"/>')
+                parts.append(f'<text x="{x + 12:.1f}" y="{y - 4:.1f}" class="ref">{esc(s.refdes)}</text>')
+                if s.value_str:
+                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 9:.1f}" class="val">{esc(s.value_str)}</text>')
+
+        elif s.kind in ("ac_source", "i_source"):
+            r = h
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" fill="{box_fill}" stroke="{wire_col}" stroke-width="1.7"/>')
+            if s.kind == "ac_source":
+                parts.append(
+                    f'<path d="M {x - 9:.1f} {y:.1f} Q {x - 4.5:.1f} {y - 9:.1f} {x:.1f} {y:.1f} '
+                    f'T {x + 9:.1f} {y:.1f}" fill="none" stroke="{sym_col}" stroke-width="1.8"/>'
+                )
+            else:
+                parts.append(f'<line x1="{x:.1f}" y1="{y + 9:.1f}" x2="{x:.1f}" y2="{y - 9:.1f}" stroke="{sym_col}" stroke-width="1.8"/>')
+                parts.append(f'<polyline points="{x - 5:.1f},{y - 3:.1f} {x:.1f},{y - 9:.1f} {x + 5:.1f},{y - 3:.1f}" fill="none" stroke="{sym_col}" stroke-width="1.8"/>')
+
+        elif s.kind == "ground":
+            parts.append(f'<line x1="{x - 12:.1f}" y1="{y:.1f}" x2="{x + 12:.1f}" y2="{y:.1f}" stroke="{wire_col}" stroke-width="1.8"/>')
+            parts.append(f'<line x1="{x - 8:.1f}" y1="{y + 4:.1f}" x2="{x + 8:.1f}" y2="{y + 4:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
+            parts.append(f'<line x1="{x - 4:.1f}" y1="{y + 8:.1f}" x2="{x + 4:.1f}" y2="{y + 8:.1f}" stroke="{wire_col}" stroke-width="1.4"/>')
+
+        elif s.kind == "port":
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.0" fill="{bg}" stroke="{sym_col}" stroke-width="1.8"/>')
+            parts.append(f'<text x="{x:.1f}" y="{y - 10:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
+
+        elif s.kind == "opamp_block":
+            bw, bh = sp, 88.0
+            parts.append(
+                f'<rect x="{x - bw/2:.1f}" y="{y - bh/2:.1f}" width="{bw:.1f}" height="{bh:.1f}" '
+                f'rx="8" fill="{box_fill}" stroke="{sym_col}" stroke-width="1.6"/>'
+            )
+            parts.append(f'<text x="{x:.1f}" y="{y - 18:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
+            if s.value_str:
+                parts.append(f'<text x="{x:.1f}" y="{y + 4:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
+            if s.extra_str:
+                parts.append(f'<text x="{x:.1f}" y="{y + 22:.1f}" text-anchor="middle" class="q">{esc(s.extra_str)}</text>')
+
+    for a in doc.annotations:
+        cls = {"title": "title", "subtitle": "sub", "freq": "freq"}.get(a.role, "sub")
+        anchor = {"left": "start", "center": "middle", "right": "end"}.get(a.align, "middle")
+        parts.append(f'<text x="{a.x:.1f}" y="{a.y:.1f}" text-anchor="{anchor}" class="{cls}">{esc(a.text)}</text>')
+
+    if doc.badge:
+        bx = doc.width - 18.0
+        parts.append(f'<text x="{bx:.1f}" y="24.0" text-anchor="end" class="q">{esc(doc.badge)}</text>')
+
+    parts.append("</svg>")
+    return "\n".join(parts)

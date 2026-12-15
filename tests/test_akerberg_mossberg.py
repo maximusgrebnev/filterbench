@@ -26,8 +26,8 @@ import dataclasses
 import numpy as np
 import pytest
 
-from filterlab.montecarlo import monte_carlo_stage, stage_elements, stage_sensitivity
-from filterlab.topology import (
+from filterbench.montecarlo import monte_carlo_stage, stage_elements, stage_sensitivity
+from filterbench.topology import (
     AkerbergMossberg,
     TowThomas,
     akerberg_mossberg,

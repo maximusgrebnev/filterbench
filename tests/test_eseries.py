@@ -13,14 +13,14 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.eseries import (
+from filterbench.eseries import (
     E_SERIES,
     SERIES_TOLERANCE_PCT,
     ElementRounding,
     nearest,
     round_ladder,
 )
-from filterlab.lc import lc_highpass, lc_lowpass, ladder_gt_db, verify_butterworth
+from filterbench.lc import lc_highpass, lc_lowpass, ladder_gt_db, verify_butterworth
 
 
 # ---------------------------------------------------------------------------

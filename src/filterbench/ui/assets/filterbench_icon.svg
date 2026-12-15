@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#0B132B"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FACC15" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="passGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="s21Grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="68%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#FACC15"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app tile -->
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="url(#bg)" stroke="url(#rim)" stroke-width="5"/>
+
+  <!-- Subtle RF graticule -->
+  <g stroke="#38BDF8" stroke-opacity="0.14" stroke-width="1.5">
+    <line x1="42" y1="74" x2="214" y2="74"/>
+    <line x1="42" y1="120" x2="214" y2="120"/>
+    <line x1="42" y1="166" x2="214" y2="166"/>
+    <line x1="88" y1="44" x2="88" y2="206"/>
+    <line x1="142" y1="44" x2="142" y2="206"/>
+    <line x1="190" y1="44" x2="190" y2="206"/>
+  </g>
+
+  <!-- Vertical cutoff marker -->
+  <line x1="142" y1="48" x2="142" y2="206" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="2" stroke-dasharray="6,5"/>
+
+  <!-- Passband area fill under response curve -->
+  <path d="M 38 82 C 62 76, 84 86, 106 80 C 122 76, 134 79, 142 96 C 150 118, 158 176, 168 194 C 176 206, 184 166, 196 168 C 206 170, 212 184, 218 192 L 218 206 L 38 206 Z"
+        fill="url(#passGlow)"/>
+
+  <!-- Emerald S11 return-loss notch curve -->
+  <path d="M 38 148 C 56 144, 68 158, 76 196 C 84 156, 98 144, 110 156 C 118 164, 124 198, 130 156 C 138 110, 154 84, 218 82"
+        fill="none" stroke="#34D399" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"/>
+
+  <!-- Primary S21 elliptic magnitude response -->
+  <path d="M 38 82 C 62 76, 84 86, 106 80 C 122 76, 134 79, 142 96 C 150 118, 158 176, 168 194 C 176 206, 184 166, 196 168 C 206 170, 212 184, 218 192"
+        fill="none" stroke="url(#s21Grad)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Inductor coil emblem in upper-right corner -->
+  <path d="M 164 56 A 8 8 0 0 1 180 56 A 8 8 0 0 1 196 56 A 8 8 0 0 1 212 56"
+        fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Cutoff & transmission-zero highlight nodes -->
+  <circle cx="142" cy="96" r="8" fill="#0B1120" stroke="#38BDF8" stroke-width="4.5"/>
+  <circle cx="168" cy="194" r="7.5" fill="#FACC15" stroke="#0B1120" stroke-width="3"/>
+</svg>

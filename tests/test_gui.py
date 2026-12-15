@@ -13,8 +13,8 @@ pyside = pytest.importorskip("PySide6", reason="GUI tests need the gui extra")
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from filterlab.core import Approximation, FilterType  # noqa: E402
-from filterlab.ui.main_window import FilterLabWindow  # noqa: E402
+from filterbench.core import Approximation, FilterType  # noqa: E402
+from filterbench.ui.main_window import FilterBenchWindow  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -26,7 +26,7 @@ def qapp():
 
 @pytest.fixture
 def win(qapp):
-    w = FilterLabWindow()
+    w = FilterBenchWindow()
     yield w
     w.close()
     w.deleteLater()
@@ -139,7 +139,7 @@ def test_polar_tab_exists_and_renders(win):
 
 
 def test_help_texts_cover_every_row_key(win):
-    from filterlab.ui.main_window import HELP
+    from filterbench.ui.main_window import HELP
     for key in win.rows:
         if key == "domain":
             assert "domain" in HELP
@@ -156,7 +156,7 @@ def test_auto_order_checkbox_toggles_spinbox(win):
 
 
 def test_analog_auto_order_matches_core(win):
-    from filterlab.core import FilterSpec, auto_order
+    from filterbench.core import FilterSpec, auto_order
     _set_domain(win, "analog")
     win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
     win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
@@ -172,7 +172,7 @@ def test_analog_auto_order_matches_core(win):
 
 
 def test_iir_auto_order(win):
-    from filterlab.core import FilterSpec, auto_order
+    from filterbench.core import FilterSpec, auto_order
     _set_domain(win, "iir")
     win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
     win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
@@ -201,19 +201,17 @@ def test_bessel_auto_order_shows_error(win):
     assert "red" in win.lbl_info.text()          # graceful error, no crash
     assert "Bessel" in win.lbl_info.text()
 
-def test_bessel_high_order_root_wall_shows_red(win):
-    """The np.roots silent-root-loss guard (order >= 27) is reachable
-    from the GUI — the order spinbox goes to 64 — and surfaces through
-    the existing ValueError channel as the red caption, never as a
-    silently shorter filter (the guard's whole reason to exist)."""
+def test_bessel_high_order_succeeds_cleanly(win):
+    """Exact Bessel root finding lifts the old N>=27 root wall: N=30
+    synthesizes cleanly through the GUI with all 30 poles intact."""
     _set_domain(win, "analog")
     win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
     win.ck_auto_order.setChecked(False)
     win.sp_order.setValue(30)
     win.on_design()
     info = win.lbl_info.text()
-    assert "red" in info                         # graceful error, no crash
-    assert "numerically reliable root" in info   # the guard's named refusal
+    assert "red" not in info
+    assert "realized order: 30" in info
 
 # -- asymmetrical bandpass (LP·HP cascade) controls ------------------------
 
@@ -282,8 +280,9 @@ def test_asym_invalid_spec_fails_loudly(win):
     win.sp_rp.setValue(3.0)
     win.sp_rs.setValue(1.0)                      # rs <= rp: invalid
     win.on_design()
+    import html as _html
     assert "red" in win.lbl_info.text()          # graceful error, no crash
-    assert "rs_db > rp_db" in win.lbl_info.text()
+    assert "rs_db > rp_db" in _html.unescape(win.lbl_info.text())
 
 
 @pytest.mark.parametrize("approx", [
@@ -333,7 +332,7 @@ def _analog_lp(win, order=3):
 
 def test_spice_export_button_and_help(win):
     assert "SPICE" in win.btn_spice.text()
-    from filterlab.ui.main_window import HELP
+    from filterbench.ui.main_window import HELP
     assert "export" in HELP
     # the help text must carry the model disclosures, not just the pitch
     assert "Tow-Thomas" in HELP["export"]
@@ -341,18 +340,18 @@ def test_spice_export_button_and_help(win):
 
 
 def test_default_spice_name():
-    from filterlab.core import FilterSpec
-    from filterlab.ui.main_window import _default_spice_name
+    from filterbench.core import FilterSpec
+    from filterbench.ui.main_window import _default_spice_name
     spec = FilterSpec(approx=Approximation.BUTTERWORTH,
                       ftype=FilterType.LOWPASS, order=5, cutoff_hz=1e3)
     assert (_default_spice_name(spec, 5)
-            == "filterlab_butterworth_lowpass_5.cir")
+            == "filterbench_butterworth_lowpass_5.cir")
     spec = FilterSpec(approx=Approximation.CHEBYSHEV1,
                       ftype=FilterType.BANDPASS, order=3, order_hi=5,
                       cutoff_hz=1e3, cutoff2_hz=1e4, rp_db=0.25,
                       asymmetric=True)
     assert (_default_spice_name(spec, 8)
-            == "filterlab_chebyshev1_bandpass_3x5.cir")
+            == "filterbench_chebyshev1_bandpass_3x5.cir")
 
 
 def test_export_spice_writes_verified_netlist(win, tmp_path):
@@ -361,7 +360,7 @@ def test_export_spice_writes_verified_netlist(win, tmp_path):
     m = win._export_spice(p, n_grid=401)
     assert m["verified"] and m["deviation"] <= 1e-10
     text = p.read_text()
-    assert text.startswith("* FilterLab")
+    assert text.startswith("* FilterBench")
     assert "VS in 0 AC 1" in text
     assert text.rstrip().endswith(".end")
 
@@ -427,7 +426,7 @@ def test_export_spice_refuses_invalid_form(win, tmp_path):
 
 
 def test_export_button_writes_and_reports(win, tmp_path, monkeypatch):
-    import filterlab.ui.main_window as mw
+    import filterbench.ui.main_window as mw
     _analog_lp(win, order=3)
     p = tmp_path / "via_button.cir"
     monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
@@ -440,7 +439,7 @@ def test_export_button_writes_and_reports(win, tmp_path, monkeypatch):
 
 
 def test_export_button_cancel_writes_nothing(win, tmp_path, monkeypatch):
-    import filterlab.ui.main_window as mw
+    import filterbench.ui.main_window as mw
     _analog_lp(win, order=3)
     monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
                         staticmethod(lambda *a, **k: ("", "")))
@@ -453,9 +452,9 @@ def test_export_button_reports_verification_failure(win, tmp_path,
                                                     monkeypatch):
     """A failed verification is reported, not hidden — and the message says
     the file must not be used."""
-    import filterlab.exports as exports_mod
-    import filterlab.ui.main_window as mw
-    from filterlab.spice_sim import SpiceVerificationError
+    import filterbench.exports as exports_mod
+    import filterbench.ui.main_window as mw
+    from filterbench.spice_sim import SpiceVerificationError
     _analog_lp(win, order=3)
     p = tmp_path / "doomed.cir"
 
@@ -477,7 +476,7 @@ def test_export_button_digital_shows_red_not_crash(win, monkeypatch):
     """Digital domain: the refusal goes to the red caption before any dialog
     is even opened (a save dialog for a digital design would be a lie —
     there is nothing to export)."""
-    import filterlab.ui.main_window as mw
+    import filterbench.ui.main_window as mw
 
     def no_dialog(*a, **k):                  # must never be reached
         raise AssertionError("save dialog opened for a digital domain")
@@ -488,3 +487,1083 @@ def test_export_button_digital_shows_red_not_crash(win, monkeypatch):
     win._on_export_spice()
     assert "red" in win.lbl_info.text()
     assert "analog" in win.lbl_info.text()
+
+
+def test_modern_gui_elliptic_n7_preset_schematic_q_and_svg(win, tmp_path):
+    """Preset loads the 7th-order 58 MHz elliptic LP with Q_L=130, Q_C=300,
+    synthesizes the live schematic & BOM, overlays Base vs Real-World S21/S11,
+    and exports crisp valid SVG."""
+    import xml.etree.ElementTree as ET
+    win.cb_preset.setCurrentIndex(win.cb_preset.findData("ellip7_58m"))
+    assert win.schematic_view.document is not None
+    assert win.bom_table.rowCount() == 12
+    assert "Q_L=130" in win.lbl_info.text()
+    assert "Q_C=300" in win.lbl_info.text()
+    assert "Verified" in win.lbl_verify.text()
+    # Time-domain tab must render real step & impulse axes (not fallback)
+    assert "step" in win.canvases["time"].axes and "impulse" in win.canvases["time"].axes
+    svg_path = win.schematic_view.export_svg(tmp_path / "ellip7.svg")
+    text = svg_path.read_text(encoding="utf-8")
+    assert ET.fromstring(text).tag.endswith("svg")
+    assert "80.83 MHz" in text and "70.57 MHz" in text and "129.3 MHz" in text
+    # Theme toggle and independent E-series snapping both re-render without error
+    win._toggle_theme()
+    win.cb_eseries_l.setCurrentIndex(win.cb_eseries_l.findData("E24"))
+    win.cb_eseries_c.setCurrentIndex(win.cb_eseries_c.findData("E12"))
+    win.on_design()
+    assert "L:E24" in win.lbl_info.text() and "C:E12" in win.lbl_info.text()
+
+
+def test_branding_logo_and_assets(win):
+    from filterbench.ui.branding import LOGO_PNG_PATH, LOGO_SVG_PATH, create_app_icon, render_logo_pixmap
+    assert LOGO_SVG_PATH.exists()
+    assert LOGO_PNG_PATH.exists()
+    pm = render_logo_pixmap(64)
+    assert not pm.isNull() and pm.width() == 64 and pm.height() == 64
+    icon = create_app_icon()
+    assert not icon.isNull()
+    assert not win.windowIcon().isNull()
+    assert win.lbl_logo.pixmap() is not None and not win.lbl_logo.pixmap().isNull()
+
+
+def test_left_panel_resizable_and_non_truncating_controls(win):
+    from PySide6.QtCore import Qt
+    # Left panel is inside an adjustable horizontal splitter (not fixed width)
+    assert win.main_splitter.orientation() == Qt.Horizontal
+    assert win.left_pane.maximumWidth() > 1000
+    win.main_splitter.setSizes([310, 1000])
+    win.main_splitter.setSizes([440, 870])
+    # Popup width expands to fit longest combobox entry without clipping
+    assert win.cb_domain.required_popup_width() >= win.cb_domain.width()
+    assert win.cb_analog_mode.required_popup_width() >= win.cb_analog_mode.width()
+    # Clean C-locale formatting trims noisy trailing decimal zeros
+    win.sp_cutoff.setValue(58e6)
+    assert win.sp_cutoff.textFromValue(58e6) == "58000000"
+    assert win.sp_rp.textFromValue(0.08) == "0.08"
+
+
+def test_separate_circuit_and_chart_panels_and_layouts(win):
+    from PySide6.QtCore import Qt
+    # Default Side-by-Side: Circuit/BOM/Logs on left of work_splitter, Charts on right
+    assert win._layout_mode == "side_by_side"
+    assert win.work_splitter.orientation() == Qt.Horizontal
+    assert not win.circuit_panel.isHidden()
+    assert not win.chart_panel.isHidden()
+
+    win._set_layout_mode("stacked")
+    assert win.work_splitter.orientation() == Qt.Vertical
+    assert not win.circuit_panel.isHidden() and not win.chart_panel.isHidden()
+
+    win._set_layout_mode("charts_only")
+    assert win.circuit_panel.isHidden() and not win.chart_panel.isHidden()
+
+    # Maximize toggle restores previous split layout
+    win._toggle_panel_maximize("charts_only")
+    assert win._layout_mode == "stacked"
+    assert not win.circuit_panel.isHidden() and not win.chart_panel.isHidden()
+
+    win._set_layout_mode("circuit_only")
+    assert not win.circuit_panel.isHidden() and win.chart_panel.isHidden()
+
+
+def test_bode_full_pane_subchart_controls(win):
+    win._load_example("ellip7_58m")
+    # Default 'all' stacks mag, phase, and group delay
+    win._set_bode_view("all")
+    assert set(win.canvases["bode"].axes.keys()) == {"mag", "phase", "gd"}
+
+    # Full-pane Magnitude shows only the mag subplot
+    win._set_bode_view("mag")
+    assert list(win.canvases["bode"].axes.keys()) == ["mag"]
+    assert len(win.canvases["bode"].fig.axes) == 1
+
+    # Full-pane Phase shows only the phase subplot
+    win._set_bode_view("phase")
+    assert list(win.canvases["bode"].axes.keys()) == ["phase"]
+    assert len(win.canvases["bode"].fig.axes) == 1
+
+    # Full-pane Group Delay shows only the gd subplot
+    win._set_bode_view("gd")
+    assert list(win.canvases["bode"].axes.keys()) == ["gd"]
+    assert len(win.canvases["bode"].fig.axes) == 1
+
+
+def test_app_logs_and_cli_command_sync(win):
+    win._clear_logs()
+    assert win.log_view.toPlainText() == ""
+    win._load_example("ellip7_58m")
+    cli = win.cli_cmd_edit.text()
+    assert cli.startswith("filterbench design")
+    assert "--approx elliptic" in cli
+    assert "--lc-q 130" in cli and "--lc-q-cap 300" in cli and "--lc-q-const" in cli
+    logs = win.log_view.toPlainText()
+    assert "Elliptic lowpass LC ladder" in logs
+    assert "ABCD Verified" in logs
+
+    # Digital IIR and FIR also update CLI command and App Logs
+    win._load_example("iir_ellip_8k")
+    assert win.cli_cmd_edit.text().startswith("filterbench iir")
+    win._load_example("fir_kaiser_bp")
+    assert win.cli_cmd_edit.text().startswith("filterbench fir")
+    assert "--window kaiser" in win.cli_cmd_edit.text()
+
+
+def test_context_help_and_integrated_docs_examples(win):
+    from filterbench.ui.docs_dialog import DocsDialog
+
+    # Context help panel updates live and toggles visibility
+    win.show_context_help("ql")
+    assert "Inductor Q_L" in win.lbl_ctx_title.text()
+    assert "Q_L" in win.lbl_context_help.text()
+    win.btn_context_help.setChecked(False)
+    assert win.context_help_card.isHidden()
+    win.btn_context_help.setChecked(True)
+    assert not win.context_help_card.isHidden()
+
+    # Integrated tabbed documentation dialog has 6 tabs (incl. Batch & Production)
+    dlg = DocsDialog(win._pal, win)
+    assert dlg.doc_tabs.count() == 6
+    dlg.show_tab("batch")
+    assert dlg.doc_tabs.currentIndex() == 5
+    dlg.example_requested.connect(win._load_example)
+    dlg.show_tab("examples")
+    dlg._example_buttons["cheb4_742k"].click()
+    assert win._current_approx() is Approximation.CHEBYSHEV1
+    assert win._current_ftype() is FilterType.BANDPASS
+    assert win.sp_order.value() == 4
+    dlg.close()
+
+
+def test_project_workspace_new_save_load_round_trip(win, tmp_path):
+    # Configure a non-default RF workspace + UI state
+    win._load_example("ellip7_58m")
+    win._set_layout_mode("stacked")
+    win._set_bode_view("mag")
+    win._toggle_theme()  # light
+    assert win._project_dirty
+
+    proj_file = tmp_path / "rf58.fbench.json"
+    saved = win.save_project_file(proj_file)
+    assert saved == proj_file
+    assert not win._project_dirty
+    assert "rf58.fbench.json" in win.windowTitle()
+
+    # New project resets cleanly to default Butterworth LP N=4
+    win.new_project()
+    assert win._current_approx() is Approximation.BUTTERWORTH
+    assert win.sp_order.value() == 4
+    assert win._bode_view == "all"
+
+    # Loading saved project restores parameters AND UI layout/theme/Bode view
+    assert win.open_project(proj_file)
+    assert win._current_approx() is Approximation.ELLIPTIC
+    assert win.sp_order.value() == 7
+    assert win.sp_cutoff.value() == pytest.approx(58e6)
+    assert win.ck_ql.isChecked() and win.sp_ql.value() == pytest.approx(130.0)
+    assert win._layout_mode == "stacked"
+    assert win._bode_view == "mag"
+    assert win._pal["name"] == "light"
+    assert not win._project_dirty
+
+    # Malformed file reports gracefully without crashing
+    bad = tmp_path / "bad.fbench.json"
+    bad.write_text("{corrupt", encoding="utf-8")
+    assert win.open_project(bad) is False
+    assert "red" in win.lbl_info.text()
+
+
+def test_four_themes_including_dark_gray_and_light_gray(win, tmp_path):
+    assert not hasattr(win, "cb_theme")  # theme selector lives in Settings & View menu
+    for name in ("dark", "dark_gray", "light", "light_gray"):
+        win.set_theme(name)
+        assert win._pal["name"] == name
+        assert win._settings.theme == name
+
+    # Verify Dark Gray persists cleanly through project save/load
+    win.set_theme("dark_gray")
+    p = tmp_path / "dg.fbench.json"
+    win.save_project_file(p)
+    win.set_theme("light_gray")
+    assert win.open_project(p)
+    assert win._pal["name"] == "dark_gray"
+
+
+def test_pending_synthesis_banner_triggers_and_clears(win):
+    assert not hasattr(win, "btn_pending_apply")  # only toolbar ▶ and left Synthesize button
+    assert not win._pending_synthesis
+    assert win.pending_banner.isHidden()
+
+    # Modifying any parameter without clicking Synthesize raises the banner & badge
+    win.sp_cutoff.setValue(2500.0)
+    assert win._pending_synthesis
+    assert not win.pending_banner.isHidden()
+    assert "●" in win.btn_design.text()
+    assert "Pending" in win.lbl_verify.text()
+
+    # Clicking Synthesize clears the pending banner immediately
+    win.on_design()
+    assert not win._pending_synthesis
+    assert win.pending_banner.isHidden()
+    assert "●" not in win.btn_design.text()
+
+
+def test_grouped_presets_and_custom_preset_creation(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+    from filterbench.presets import BUILTIN_PRESETS
+
+    store = tmp_path / "user_presets.json"
+    w = FilterBenchWindow(user_presets_path=store)
+    try:
+        # Verify group header rows are non-selectable
+        model = w.cb_preset.model()
+        headers = [
+            model.item(i).text()
+            for i in range(model.rowCount())
+            if model.item(i).flags() == Qt.NoItemFlags
+        ]
+        assert len(headers) >= 5
+
+        # Every built-in preset synthesizes cleanly
+        for ex in BUILTIN_PRESETS:
+            w._load_example(ex["key"])
+            assert "red" not in w.lbl_info.text(), f"{ex['key']} failed: {w.lbl_info.text()}"
+
+        # Add a custom preset and verify it loads back cleanly
+        w.sp_cutoff.setValue(432e6)
+        w.cb_domain.setCurrentIndex(w.cb_domain.findData("analog"))
+        w.cb_approx.setCurrentIndex(w.cb_approx.findData(Approximation.BUTTERWORTH))
+        w.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+        w.sp_order.setValue(5)
+        w.on_design()
+        entry = w.add_custom_preset("UHF 432 MHz LP", "Custom User Presets", "70cm test")
+        assert w.cb_preset.findData(entry["key"]) >= 0
+
+        w.new_project()
+        assert w.sp_cutoff.value() == pytest.approx(1000.0)
+        w._load_example(entry["key"])
+        assert w.sp_cutoff.value() == pytest.approx(432e6)
+        assert w.sp_order.value() == 5
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_interactive_schematic_and_bom_component_editing_sync(win, monkeypatch):
+    from filterbench.ui.component_dialog import ComponentEditDialog, ComponentEditResult
+
+    # Load 7th-order 58 MHz Elliptic LP and verify clickable schematic hit-testing
+    win._load_example("ellip7_58m")
+    doc = win.schematic_view.document
+    assert doc is not None
+    l2_sym = next(s for s in doc.symbols if s.refdes == "L2")
+    assert l2_sym.editable and l2_sym.unit == "H"
+    assert win.schematic_view.symbol_at_doc_point(l2_sym.x, l2_sym.y) == l2_sym
+
+    # Clicking L2 on the schematic opens ComponentEditDialog and applies the edited value
+    opened = []
+
+    def fake_exec(self_dlg):
+        opened.append(self_dlg.windowTitle())
+        self_dlg.sp_val.setValue(125.0)
+        return ComponentEditDialog.Accepted
+
+    monkeypatch.setattr(ComponentEditDialog, "exec", fake_exec)
+    assert win.schematic_view.click_refdes("L2")
+    assert opened == ["Edit Component — L2"]
+    assert "125 nH" in win.bom_table.item(2, 2).text()
+
+    # Double-clicking BOM row opens the exact same editor dialog
+    win._on_bom_row_activated(2, 0)
+    assert len(opened) == 2
+
+    # Edit L2 inductance and sync Q_L=200 to all inductors & Left Panel
+    old_f0_text = win.bom_table.item(2, 4).text()
+    ok = win.apply_component_edit(
+        "L2", ComponentEditResult(value=150e-9, q_value=200.0, apply_all_q=True)
+    )
+    assert ok
+    assert win.sp_ql.value() == pytest.approx(200.0)
+    assert "150 nH" in win.bom_table.item(2, 2).text()
+    assert "Q=200" in win.bom_table.item(2, 3).text()
+    assert win.bom_table.item(2, 4).text() != old_f0_text  # resonance recalculated!
+    assert "[EDIT]" in win.log_view.toPlainText()
+
+    # Edit termination RS with sync_r0 -> updates RS, RL, and Left Panel R0
+    ok_rs = win.apply_component_edit(
+        "RS", ComponentEditResult(value=75.0, sync_r0=True)
+    )
+    assert ok_rs
+    assert win.sp_r0.value() == pytest.approx(75.0)
+    assert win._last_lc_real.r_source == pytest.approx(75.0)
+    assert win._last_lc_real.r_load == pytest.approx(75.0)
+    assert "75 Ω" in win.bom_table.item(0, 2).text()
+
+    # Active cascade editing syncs Active Base Cap in Left Panel
+    win._load_example("active_asym")
+    first_ref = win.bom_table.item(0, 0).text()
+    ok_act = win.apply_component_edit(first_ref, ComponentEditResult(value=22e-9))
+    assert ok_act
+    assert win.sp_cap_nf.value() == pytest.approx(22.0)
+
+
+def test_ide_left_and_right_pane_toggles_and_right_context_help(win, tmp_path):
+    # Right Context Help pane lives as Pane 2 of main_splitter
+    assert win.main_splitter.count() == 3
+    assert win.main_splitter.widget(0) is win.left_pane
+    assert win.main_splitter.widget(2) is win.right_pane
+    assert not win.left_pane.isHidden()
+    assert not win.right_pane.isHidden()
+
+    # Hide Left Inspector pane like a modern IDE
+    win.btn_toggle_left.setChecked(False)
+    assert win.left_pane.isHidden()
+    # Hide Right Context Help pane
+    win.btn_toggle_right.setChecked(False)
+    assert win.right_pane.isHidden() and win.context_help_card.isHidden()
+
+    # Save & reload preserves sidebar collapse state
+    p = tmp_path / "ide_panes.fbench.json"
+    win.save_project_file(p)
+    win.btn_toggle_left.setChecked(True)
+    win.btn_toggle_right.setChecked(True)
+    assert win.open_project(p)
+    assert win.left_pane.isHidden()
+    assert win.right_pane.isHidden()
+
+
+def test_xcode_toolbar_and_printable_pdf_export_all_domains(win, tmp_path, monkeypatch):
+    import filterbench.ui.main_window as mw
+
+    # Activity pill updates on synthesis and pending changes
+    win._load_example("ellip7_58m")
+    assert "Elliptic" in win.lbl_activity.text()
+    assert "Verified" in win.lbl_activity.text()
+    win.sp_cutoff.setValue(60e6)
+    assert "Pending" in win.lbl_verify.text()
+    assert "Parameters modified" in win.lbl_activity.text()
+    win.btn_run_toolbar.click()
+    assert not win._pending_synthesis
+
+    # Export complete printable PDF via direct API + button dialog across Passive LC, Active, and FIR
+    for ex_key in ("ellip7_58m", "active_asym", "fir_kaiser_bp"):
+        win._load_example(ex_key)
+        pdf_out = tmp_path / f"{ex_key}.pdf"
+        written = win.export_pdf(pdf_out)
+        assert written == pdf_out and pdf_out.exists()
+        raw = pdf_out.read_bytes()
+        assert raw.startswith(b"%PDF-") and len(raw) > 20_000
+
+    # Test GUI PDF export button with mocked QFileDialog
+    dlg_pdf = tmp_path / "via_toolbar.pdf"
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(dlg_pdf), "")))
+    win._on_export_pdf()
+    assert dlg_pdf.exists()
+    assert "PDF report" in win.statusBar().currentMessage()
+
+
+def test_batch_production_doc_and_help_integration(win):
+    from pathlib import Path
+    from filterbench.ui.main_window import HELP, HELP_DOCS_TAB
+
+    doc_path = Path(__file__).resolve().parents[1] / "docs" / "BATCH_AND_PRODUCTION.md"
+    assert doc_path.exists()
+    content = doc_path.read_text(encoding="utf-8")
+    assert "MPLBACKEND=Agg" in content
+    assert "ProcessPoolExecutor" in content
+    assert "OMP_NUM_THREADS=1" in content
+    assert "--no-plot-file" in content
+
+    assert "batch" in HELP and HELP_DOCS_TAB["batch"] == "batch"
+    win.show_context_help("batch")
+    assert "Batch CLI" in win.lbl_ctx_title.text()
+
+
+def test_derived_special_points_and_in_chart_cursor_tracker(win):
+    win._load_example("ellip7_58m")
+
+    # 1. Derived points populated across all analysis charts when Points is checked
+    assert win.ck_markers.isChecked()
+    bode_kinds = {pt["kind"] for pt in win.canvases["bode"].derived_points}
+    assert "fc" in bode_kinds
+    assert "fz1" in bode_kinds
+    assert "s11_min" in bode_kinds
+    assert "phase_fc" in bode_kinds
+    assert "gd_peak" in bode_kinds
+
+    smith_kinds = {pt["kind"] for pt in win.canvases["smith"].derived_points}
+    assert {"best_match", "fc"} <= smith_kinds
+    assert any(pt["kind"] == "dominant_pole" for pt in win.canvases["pz"].derived_points)
+    time_kinds = {pt["kind"] for pt in win.canvases["time"].derived_points}
+    assert {"overshoot", "rise_time", "impulse_peak"} <= time_kinds
+
+    # 2. Bode log x-axis must stay tightly bounded (regression check vs tracker vline=0)
+    bode_ax = win.canvases["bode"].axes["mag"]
+    x0, x1 = bode_ax.get_xlim()
+    assert x0 > 1.0 and x1 < 1000.0  # MHz scale (~4.8 to ~580 MHz)
+
+    # 3. On-chart interactive tracker renders inside chart window, NOT bottom status bar
+    win.statusBar().clearMessage()
+    readout = win.canvases["bode"].update_tracker_at(bode_ax, 38.0, -5.0)
+    assert readout is not None
+    assert "MHz" in readout and "S21 =" in readout and "S11 =" in readout
+    tr = win.canvases["bode"]._trackers[bode_ax]
+    assert tr["dot"].get_visible() and tr["callout"].get_visible()
+    assert win.statusBar().currentMessage() == ""
+
+    win.canvases["bode"].hide_trackers()
+    assert not tr["dot"].get_visible() and not tr["callout"].get_visible()
+
+    # Smith tracker reports VSWR & complex impedance Z inside chart window
+    sm_ax = win.canvases["smith"].axes["smith"]
+    sm_txt = win.canvases["smith"].update_tracker_at(sm_ax, 0.3, 0.2)
+    assert sm_txt is not None and "VSWR" in sm_txt and "Z =" in sm_txt
+
+    # Toggling Points off removes derived special points cleanly
+    win.ck_markers.setChecked(False)
+    assert win.canvases["bode"].derived_points == []
+    win.ck_markers.setChecked(True)
+
+
+def test_si_unit_selectors_for_frequency_impedance_and_capacitance(win, tmp_path):
+    # 1. All physical parameter controls expose full SI unit lists
+    for freq_ctl in (win.sp_cutoff, win.sp_cutoff2, win.sp_fstop, win.sp_fs):
+        assert freq_ctl.available_units() == ["mHz", "Hz", "kHz", "MHz", "GHz"]
+    assert win.sp_r0.available_units() == ["mΩ", "Ω", "kΩ", "MΩ"]
+    assert win.sp_cap_nf.available_units() == ["pF", "nF", "µF", "mF"]
+
+    # 2. Setting canonical base values or loading presets auto-selects readable SI units
+    win._load_example("ellip7_58m")
+    assert win.sp_cutoff.unit() == "MHz"
+    assert win.sp_cutoff.display_value() == pytest.approx(58.0)
+    assert win.sp_cutoff.value() == pytest.approx(58e6)
+    assert win.sp_r0.unit() == "Ω"
+    assert win.sp_r0.display_value() == pytest.approx(50.0)
+
+    win.sp_cutoff.setValue(0.25)
+    assert win.sp_cutoff.unit() == "mHz" and win.sp_cutoff.display_value() == pytest.approx(250.0)
+    win.sp_cutoff.setValue(2.45e9)
+    assert win.sp_cutoff.unit() == "GHz" and win.sp_cutoff.display_value() == pytest.approx(2.45)
+
+    win.sp_r0.setValue(0.5)
+    assert win.sp_r0.unit() == "mΩ" and win.sp_r0.display_value() == pytest.approx(500.0)
+    win.sp_r0.setValue(1500.0)
+    assert win.sp_r0.unit() == "kΩ" and win.sp_r0.display_value() == pytest.approx(1.5)
+
+    win.sp_cap_nf.setValue(0.1)  # 100 pF
+    assert win.sp_cap_nf.unit() == "pF" and win.sp_cap_nf.display_value() == pytest.approx(100.0)
+    win.sp_cap_nf.setValue(2200.0)  # 2.2 µF
+    assert win.sp_cap_nf.unit() == "µF" and win.sp_cap_nf.display_value() == pytest.approx(2.2)
+
+    # 3. Interactive unit switching (multiplier mode): typing value + choosing unit
+    win.new_project()
+    assert not win._pending_synthesis
+    win.sp_cutoff.spin.setValue(145.0)
+    win.sp_cutoff.unit_combo.setCurrentIndex(win.sp_cutoff.unit_combo.findText("MHz"))
+    assert win.sp_cutoff.value() == pytest.approx(145e6)
+    assert win._pending_synthesis
+
+    # Switch impedance from 50 Ω to 1 kΩ interactively & synthesize
+    win.sp_r0.spin.setValue(1.0)
+    win.sp_r0.unit_combo.setCurrentIndex(win.sp_r0.unit_combo.findText("kΩ"))
+    assert win.sp_r0.value() == pytest.approx(1000.0)
+    win.on_design()
+    assert not win._pending_synthesis
+    assert "red" not in win.lbl_info.text()
+    assert win._last_lc_real.r_source == pytest.approx(1000.0)
+    assert "1 kΩ" in win.canvases["smith"].axes["smith"].get_title()
+
+    # 4. Programmatic unit conversion preserves physical value without triggering edit
+    assert win.sp_cutoff.set_unit("kHz", preserve_value=True)
+    assert win.sp_cutoff.unit() == "kHz"
+    assert win.sp_cutoff.display_value() == pytest.approx(145000.0)
+    assert win.sp_cutoff.value() == pytest.approx(145e6)
+    assert not win._pending_synthesis
+
+    # 5. Active base capacitance unit selection (pF -> nF) synthesizes exact stage C
+    win._load_example("active_asym")
+    win.sp_cap_nf.spin.setValue(470.0)
+    win.sp_cap_nf.unit_combo.setCurrentIndex(win.sp_cap_nf.unit_combo.findText("pF"))
+    assert win.sp_cap_nf.value() == pytest.approx(0.47)
+    win.on_design()
+    assert "red" not in win.lbl_info.text()
+    assert "470 pF" in win.bom_table.item(0, 2).text()
+
+    # 6. Project save/load preserves base units and restores clean SI unit display
+    proj_file = tmp_path / "units_test.fbench.json"
+    win._load_example("cheb4_742k")
+    win.sp_r0.setValue(2200.0)  # 2.2 kΩ
+    win.on_design()
+    win.save_project_file(proj_file)
+    win.new_project()
+    assert win.open_project(proj_file)
+    assert win.sp_cutoff.unit() == "kHz" and win.sp_cutoff.display_value() == pytest.approx(576.0)
+    assert win.sp_cutoff2.unit() == "kHz" and win.sp_cutoff2.display_value() == pytest.approx(956.0)
+    assert win.sp_r0.unit() == "kΩ" and win.sp_r0.display_value() == pytest.approx(2.2)
+
+
+def test_default_export_filenames_always_include_date_and_time(win, monkeypatch):
+    import re
+    import filterbench.ui.main_window as mw
+
+    win._load_example("ellip7_58m")
+    seen_defaults: list[str] = []
+
+    def capture_dialog(_parent, _title, default_name, _flt=""):
+        seen_defaults.append(default_name)
+        return ("", "")  # cancel so nothing is written
+
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(capture_dialog))
+
+    win._on_export_pdf()
+    win._on_export_spice()
+    win._on_export_lc_spice()
+    win._on_export_s2p()
+    win._on_export_csv()
+    win._on_export_svg()
+    win._on_export_png()
+    win._save_logs()
+    win.save_project_as()
+
+    expected_exts = (".pdf", ".cir", ".cir", ".s2p", ".csv", ".svg", ".png", ".txt", ".fbench.json")
+    assert len(seen_defaults) == len(expected_exts)
+    ts_pat = re.compile(r"_\d{8}_\d{6}(\.[A-Za-z0-9.]+)$")
+    for default_name, ext in zip(seen_defaults, expected_exts):
+        assert default_name.endswith(ext), f"{default_name!r} should end with {ext!r}"
+        assert ts_pat.search(default_name), f"Missing YYYYMMDD_HHMMSS timestamp in {default_name!r}"
+
+
+def test_gui_filter_ringing_chart_logs_pdf_and_context_help(win):
+    # 1. Elliptic N=7 58 MHz displays pronounced impulse ringing on Time & Ringing tab
+    win._load_example("ellip7_58m")
+    assert "Ringing" in win.tabs.tabText(4)
+    assert win._last_ringing is not None
+    assert win._last_ringing.severity == "High"
+    assert win._last_ringing.ringing_ratio_pct > 25.0
+
+    time_kinds = {pt["kind"] for pt in win.canvases["time"].derived_points}
+    assert {"impulse_peak", "ringing_lobe", "ringing_settle"} <= time_kinds
+
+    # On-chart impulse tracker shows % of peak inside chart window
+    ax_imp = win.canvases["time"].axes["impulse"]
+    txt = win.canvases["time"].update_tracker_at(ax_imp, 25.0, 0.0)
+    assert txt is not None and "h(t) =" in txt and "% of peak" in txt
+
+    # App Logs & PDF report metadata include Filter Ringing
+    assert "[RINGING]" in win.log_view.toPlainText()
+    pdf_data = win.build_pdf_report_data()
+    assert any(k == "Filter Ringing" for k, _v in pdf_data.spec_summary)
+
+    # 2. Digital FIR shows symmetric pre-ringing & post-ringing markers
+    win._load_example("fir_kaiser_bp")
+    assert win._last_ringing is not None
+    assert win._last_ringing.pre_ringing_pct >= 0.5
+    fir_kinds = {pt["kind"] for pt in win.canvases["time"].derived_points}
+    assert {"impulse_peak", "ringing_lobe", "pre_ringing"} <= fir_kinds
+
+    # 3. Context help 'ringing' topic renders cleanly
+    win.show_context_help("ringing")
+    assert "Ringing" in win.lbl_ctx_title.text()
+    assert "impulse" in win.lbl_context_help.text().lower()
+
+
+def test_apple_switches_blue_checkboxes_clean_icons_and_settings_dialog(qapp, tmp_path):
+    from PySide6.QtGui import QAction
+    from filterbench.ui.controls import BlueCheckBox, CleanComboBox, ToggleSwitch
+    from filterbench.ui.settings_dialog import SettingsDialog
+
+    cfg = tmp_path / "settings.json"
+    w = FilterBenchWindow(settings_path=cfg)
+    try:
+        # 1. Chart overlay controls use Apple BlueCheckBox; Inspector controls use iOS ToggleSwitch
+        for ck in (w.ck_base, w.ck_s21, w.ck_s11, w.ck_lin_freq, w.ck_gd, w.ck_markers):
+            assert isinstance(ck, BlueCheckBox)
+        for sw in (w.ck_auto_order, w.ck_asym, w.ck_ql, w.ck_qc, w.ck_q_const):
+            assert isinstance(sw, ToggleSwitch)
+        assert isinstance(w.cb_domain, CleanComboBox)
+        assert isinstance(w.sp_cutoff.unit_combo, CleanComboBox)
+
+        # 2. Vector SF-Symbol-style icons on sidebar & settings buttons (no broken ◧/◨ glyphs)
+        assert w.btn_toggle_left.text() == "" and not w.btn_toggle_left.icon().isNull()
+        assert w.btn_context_help.text() == "" and not w.btn_context_help.icon().isNull()
+        assert w.btn_settings.text() == "" and not w.btn_settings.icon().isNull()
+
+        # 3. Top menu bar includes Settings menu AND macOS PreferencesRole action
+        top_menus = [act.text().replace("&", "") for act in w.menuBar().actions()]
+        assert "Settings" in top_menus
+        all_actions = []
+        for top_act in w.menuBar().actions():
+            if top_act.menu() is not None:
+                all_actions.extend(top_act.menu().actions())
+        assert any(a.menuRole() == QAction.PreferencesRole for a in all_actions)
+        assert any(a.menuRole() == QAction.AboutRole for a in all_actions)
+
+        # 4. Xcode SettingsDialog live-applies & persists preferences
+        dlg = SettingsDialog(w._settings, w._pal, w)
+        dlg.settings_changed.connect(w.apply_settings)
+        dlg.cb_theme.setCurrentIndex(dlg.cb_theme.findData("light_gray"))
+        dlg.cb_ring_band.setCurrentIndex(dlg.cb_ring_band.findData(0.05))
+        dlg.cb_default_r0.setCurrentIndex(dlg.cb_default_r0.findData(75.0))
+        dlg.sw_auto_synth.setChecked(True)
+        dlg.sw_timestamp.setChecked(False)
+        dlg.close()
+
+        assert cfg.exists()
+        assert w._pal["name"] == "light_gray"
+        assert w._last_ringing is not None and w._last_ringing.settle_band == pytest.approx(0.05)
+
+        # Auto-synthesize mode immediately updates without staying in pending state
+        w.sp_cutoff.setValue(5000.0)
+        assert not w._pending_synthesis
+        assert w._last_spec.cutoff_hz == pytest.approx(5000.0)
+
+        # Timestamp setting toggles filename suffix cleanly
+        assert not w._default_export_filename(".pdf", suffix="report").endswith("_000000.pdf")
+        assert w._default_export_filename(".pdf", suffix="report").endswith("_report.pdf")
+
+        # Default R0 setting applies to New Project
+        w.new_project()
+        assert w.sp_r0.value() == pytest.approx(75.0)
+    finally:
+        w.close()
+        w.deleteLater()
+
+    # 5. Re-launching a new window with the same settings_path restores preferences
+    w2 = FilterBenchWindow(settings_path=cfg)
+    try:
+        assert w2._pal["name"] == "light_gray"
+        assert w2._settings.auto_synthesize is True
+        assert w2._settings.ringing_settle_band == pytest.approx(0.05)
+        assert w2._settings.default_r0 == pytest.approx(75.0)
+        assert w2.sp_r0.value() == pytest.approx(75.0)
+    finally:
+        w2.close()
+        w2.deleteLater()
+
+
+def test_left_panel_pdf_button_undo_revert_and_close_prompt(qapp, tmp_path, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QMessageBox
+    import filterbench.ui.main_window as mw
+    from filterbench.ui.component_dialog import ComponentEditResult
+
+    w = FilterBenchWindow(prompt_on_close=True)
+    try:
+        # 1. PDF button moved into Left Inspector Actions card (removed from top toolbar)
+        assert not hasattr(w, "btn_pdf_toolbar")
+        assert w.btn_pdf_panel.parentWidget() is not None
+        assert w.left_pane.isAncestorOf(w.btn_pdf_panel)
+        pdf_out = tmp_path / "via_left_panel.pdf"
+        monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(pdf_out), "")))
+        w.btn_pdf_panel.click()
+        assert pdf_out.exists() and pdf_out.read_bytes().startswith(b"%PDF-")
+
+        # 2. Multi-step Undo / Revert & Redo across presets, parameters, and schematic component edits
+        assert not w.btn_undo.isEnabled() and not w.btn_redo.isEnabled()
+        top_menus = [a.text().replace("&", "") for a in w.menuBar().actions()]
+        assert "Edit" in top_menus
+
+        w._load_example("ellip7_58m")
+        assert w.btn_undo.isEnabled() and w.sp_cutoff.value() == pytest.approx(58e6)
+
+        # Edit parameter (pending state) -> Undo reverts value & clears pending banner
+        w.sp_cutoff.setValue(64e6)
+        assert w._pending_synthesis
+        assert w.undo()
+        assert w.sp_cutoff.value() == pytest.approx(58e6)
+        assert not w._pending_synthesis
+        assert w.btn_redo.isEnabled()
+
+        # Redo restores 64 MHz, then Undo back to 58 MHz
+        assert w.redo()
+        assert w.sp_cutoff.value() == pytest.approx(64e6)
+        assert w.undo()
+        assert w.sp_cutoff.value() == pytest.approx(58e6)
+
+        # Manual component edit on L2 -> Undo reverts L2 -> Redo restores 150 nH manual tune
+        orig_l2 = w.bom_table.item(2, 2).text()
+        assert w.apply_component_edit("L2", ComponentEditResult(value=150e-9))
+        assert "150 nH" in w.bom_table.item(2, 2).text()
+        assert w.undo()
+        assert w.bom_table.item(2, 2).text() == orig_l2
+        assert w.redo()
+        assert "150 nH" in w.bom_table.item(2, 2).text()
+        assert "Manual Tune" in w.lbl_verify.text()
+
+        # Undo back to initial Butterworth N=4 1 kHz
+        assert w.undo()
+        assert w.undo()
+        assert w._current_approx() is Approximation.BUTTERWORTH
+        assert w.sp_cutoff.value() == pytest.approx(1000.0)
+        assert "[UNDO]" in w.log_view.toPlainText()
+
+        # 3. Unsaved-changes closeEvent guard: Cancel, Save (cancel dialog), Save (complete), Discard, Clean
+        assert w._project_dirty
+
+        # Cancel keeps window open
+        monkeypatch.setattr(w, "_ask_save_before_close", lambda: QMessageBox.Cancel)
+        ev_cancel = QCloseEvent()
+        w.closeEvent(ev_cancel)
+        assert not ev_cancel.isAccepted()
+
+        # Save chosen, but user cancels file dialog -> stays open
+        monkeypatch.setattr(w, "_ask_save_before_close", lambda: QMessageBox.Save)
+        monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: ("", "")))
+        ev_save_cancel = QCloseEvent()
+        w.closeEvent(ev_save_cancel)
+        assert not ev_save_cancel.isAccepted()
+
+        # Save chosen and completed -> writes project, clears dirty, accepts close
+        proj_out = tmp_path / "saved_on_close.fbench.json"
+        monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(proj_out), "")))
+        ev_save_ok = QCloseEvent()
+        w.closeEvent(ev_save_ok)
+        assert ev_save_ok.isAccepted()
+        assert proj_out.exists()
+        assert not w._project_dirty
+
+        # Clean project closes without prompting at all
+        def _must_not_prompt():
+            raise AssertionError("Should not prompt when project is clean")
+
+        monkeypatch.setattr(w, "_ask_save_before_close", _must_not_prompt)
+        ev_clean = QCloseEvent()
+        w.closeEvent(ev_clean)
+        assert ev_clean.isAccepted()
+
+        # Dirty project + Don't Save (Discard) accepts close
+        w.sp_cutoff.setValue(2500.0)
+        assert w._project_dirty
+        monkeypatch.setattr(w, "_ask_save_before_close", lambda: QMessageBox.Discard)
+        ev_discard = QCloseEvent()
+        w.closeEvent(ev_discard)
+        assert ev_discard.isAccepted()
+    finally:
+        w._prompt_on_close = False
+        w.close()
+        w.deleteLater()
+
+
+def test_transient_toast_shows_on_save_and_pdf_export_and_auto_hides(win, tmp_path, monkeypatch):
+    import filterbench.ui.main_window as mw
+
+    win.show()
+    assert win.toast.isHidden()
+
+    # Saving a project pops up a transient toast with the saved filename
+    proj_file = tmp_path / "toast_test.fbench.json"
+    win.save_project_file(proj_file)
+    assert not win.toast.isHidden()
+    assert "Project saved" in win.toast.message()
+    assert proj_file.name in win.toast.message()
+    assert win.toast._timer.isActive()
+
+    # Exporting a PDF pops up a transient toast with the PDF filename
+    pdf_file = tmp_path / "toast_report.pdf"
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(pdf_file), "")))
+    win._on_export_pdf()
+    assert not win.toast.isHidden()
+    assert "PDF report exported" in win.toast.message()
+    assert pdf_file.name in win.toast.message()
+    assert win.toast._timer.isActive()
+
+    # Triggering the single-shot timer timeout auto-hides the toast cleanly
+    win.toast._timer.timeout.emit()
+    assert win.toast.isHidden()
+
+
+def test_file_dialogs_default_to_user_documents_folder(win, tmp_path, monkeypatch):
+    from pathlib import Path
+    import filterbench.ui.main_window as mw
+
+    win._load_example("ellip7_58m")
+    win._project_path = None
+    docs_dir = mw.default_documents_dir()
+    assert docs_dir.exists() and docs_dir.is_dir()
+
+    seen_save_paths: list[Path] = []
+    seen_open_dirs: list[Path] = []
+
+    def capture_save(_parent, _title, default_path, _flt=""):
+        seen_save_paths.append(Path(default_path))
+        return ("", "")
+
+    def capture_open(_parent, _title, default_dir, _flt=""):
+        seen_open_dirs.append(Path(default_dir))
+        return ("", "")
+
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(capture_save))
+    monkeypatch.setattr(mw.QFileDialog, "getOpenFileName", staticmethod(capture_open))
+
+    win.save_project_as()
+    win._on_export_pdf()
+    win._on_export_spice()
+    win._on_export_lc_spice()
+    win._on_export_s2p()
+    win._on_export_csv()
+    win._on_export_svg()
+    win._on_export_png()
+    win._save_logs()
+    win.open_project()
+
+    assert len(seen_save_paths) == 9
+    for p in seen_save_paths:
+        assert p.parent == docs_dir, f"Expected {p} to default to Documents ({docs_dir})"
+    assert seen_open_dirs == [docs_dir]
+
+    # Once saved into a project folder, subsequent dialogs follow the project folder
+    custom_dir = tmp_path / "my_rf_project"
+    custom_dir.mkdir()
+    win.save_project_file(custom_dir / "rf_lp.fbench.json")
+    seen_save_paths.clear()
+    seen_open_dirs.clear()
+    win._on_export_pdf()
+    win.save_project_as()
+    win.open_project()
+    assert all(p.parent == custom_dir for p in seen_save_paths)
+    assert seen_open_dirs == [custom_dir]
+
+    # New Project resets the default dialog directory back to Documents
+    win.new_project()
+    assert win._default_save_dir() == docs_dir
+
+
+def test_remove_user_preset_keeps_builtins_protected(qapp, tmp_path):
+    from filterbench.presets import BUILTIN_PRESETS, load_user_presets
+    from filterbench.ui.component_dialog import ManagePresetsDialog
+    from filterbench.ui.docs_dialog import DocsDialog
+
+    store = tmp_path / "user_presets.json"
+    w = FilterBenchWindow(user_presets_path=store)
+    try:
+        w.show()
+
+        # On initial built-in preset, toolbar − button and menu action are disabled
+        assert not w.btn_del_preset.isEnabled()
+        assert not w.act_del_preset.isEnabled()
+        assert w.remove_custom_preset("ellip7_58m") is False
+        assert w.cb_preset.findData("ellip7_58m") >= 0
+
+        # Add two custom presets
+        p1 = w.add_custom_preset("2m Bandpass 144 MHz", "Custom User Presets", "VHF")
+        p2 = w.add_custom_preset("70cm Lowpass 432 MHz", "Custom User Presets", "UHF")
+
+        # Selecting a user preset enables removal controls and shows ★ marker
+        assert w.cb_preset.currentData() == p2["key"]
+        assert "★" in w.cb_preset.currentText()
+        assert w.btn_del_preset.isEnabled()
+        assert w.act_del_preset.isEnabled()
+
+        # DocsDialog shows Remove button ONLY on user preset cards, never on built-in cards
+        docs = DocsDialog(w._pal, w, user_presets_path=store)
+        try:
+            assert p1["key"] in docs._delete_buttons
+            assert p2["key"] in docs._delete_buttons
+            for bp in BUILTIN_PRESETS:
+                assert bp["key"] not in docs._delete_buttons
+        finally:
+            docs.close()
+            docs.deleteLater()
+
+        # ManagePresetsDialog lists ONLY user-added presets and preserves built-in count notice
+        mgr = ManagePresetsDialog(user_presets_path=store, palette=w._pal, parent=w)
+        try:
+            assert set(mgr._remove_buttons.keys()) == {p1["key"], p2["key"]}
+            assert str(len(BUILTIN_PRESETS)) in mgr.lbl_counts.text()
+
+            # Remove p2 and verify p1 + all built-ins remain intact + toast fires
+            assert w.remove_custom_preset(p2["key"]) is True
+            assert w.cb_preset.findData(p2["key"]) == -1
+            assert w.cb_preset.findData(p1["key"]) >= 0
+            assert not w.btn_del_preset.isEnabled()
+            assert not w.toast.isHidden()
+            assert "Preset removed" in w.toast.message()
+
+            mgr.refresh()
+            assert set(mgr._remove_buttons.keys()) == {p1["key"]}
+        finally:
+            mgr.close()
+            mgr.deleteLater()
+
+        # Switching to a built-in preset keeps − disabled and built-ins untouched
+        w._load_example("ellip7_58m")
+        assert not w.btn_del_preset.isEnabled()
+        assert not w.act_del_preset.isEnabled()
+        assert w.remove_custom_preset("ellip7_58m") is False
+        assert [x["key"] for x in load_user_presets(store)] == [p1["key"]]
+        for bp in BUILTIN_PRESETS:
+            assert w.cb_preset.findData(bp["key"]) >= 0
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_preset_alignment_autosave_and_schematic_zoom_controls(qapp, tmp_path):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QCloseEvent, QWheelEvent
+    import filterbench.ui.main_window as mw
+    from filterbench.project import load_project
+    from filterbench.ui.settings_dialog import SettingsDialog
+
+    store = tmp_path / "presets.json"
+    cfg = tmp_path / "settings.json"
+    w = FilterBenchWindow(user_presets_path=store, settings_path=cfg, prompt_on_close=True)
+    try:
+        w.show()
+
+        # 1. Preset dropdown names align vertically in popup; closed combobox fits long titles cleanly
+        p = w.add_custom_preset("Butterworth N=6 1 kHz", "Analog · Passive LC (LP / HP)")
+        idx_user = w.cb_preset.findData(p["key"])
+        idx_builtin = w.cb_preset.findData("ellip7_58m")
+        assert idx_user >= 0 and idx_builtin >= 0
+        txt_user = w.cb_preset.itemText(idx_user)
+        txt_builtin = w.cb_preset.itemText(idx_builtin)
+        assert txt_builtin.startswith("Elliptic")
+        assert txt_user.startswith("Butterworth N=6 1 kHz")
+        assert not txt_user.lstrip().startswith("★")
+        assert txt_user.rstrip().endswith("★")
+        item_user = w.cb_preset.model().item(idx_user)
+        assert item_user.data(mw._PRESET_ROLE_IS_USER) is True
+        assert item_user.data(mw._PRESET_ROLE_IS_ITEM) is True
+        assert item_user.data(mw._PRESET_ROLE_LABEL) == "Butterworth N=6 1 kHz"
+        assert w.cb_preset.minimumWidth() >= 245
+
+        # 1b. Dynamic Topology dropdown adapts to Approximation × Response × Asymmetrical BP
+        w.cb_domain.setCurrentIndex(w.cb_domain.findData("analog"))
+        w.cb_approx.setCurrentIndex(w.cb_approx.findData(Approximation.ELLIPTIC))
+        w.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+        ellip_modes = [w.cb_analog_mode.itemData(i) for i in range(w.cb_analog_mode.count())]
+        assert ellip_modes == ["lc_pi", "lc_t", "active"]
+
+        w.cb_approx.setCurrentIndex(w.cb_approx.findData(Approximation.BESSEL))
+        bessel_modes = [w.cb_analog_mode.itemData(i) for i in range(w.cb_analog_mode.count())]
+        assert "lc_pi" not in bessel_modes and "st_load" in bessel_modes and "active" in bessel_modes
+
+        w.cb_approx.setCurrentIndex(w.cb_approx.findData(Approximation.BUTTERWORTH))
+        w.cb_type.setCurrentIndex(list(FilterType).index(FilterType.BANDPASS))
+        w.ck_asym.setChecked(True)
+        asym_modes = [w.cb_analog_mode.itemData(i) for i in range(w.cb_analog_mode.count())]
+        assert asym_modes == ["active"]
+        w.ck_asym.setChecked(False)
+        w.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+
+        # 2. Schematic toolbar (zoom −/+, Fit, SVG) visible ONLY when Schematic tab is selected
+        assert w.circuit_tabs.currentIndex() == 0
+        assert not w.schematic_toolbar.isHidden()
+        assert not w.btn_max_circuit.isHidden()
+
+        w.circuit_tabs.setCurrentIndex(1)  # BOM
+        assert w.schematic_toolbar.isHidden()
+        assert not w.btn_max_circuit.isHidden()
+
+        w.circuit_tabs.setCurrentIndex(2)  # Logs
+        assert w.schematic_toolbar.isHidden()
+        assert not w.btn_max_circuit.isHidden()
+
+        w.circuit_tabs.setCurrentIndex(0)  # Back to Schematic
+        assert not w.schematic_toolbar.isHidden()
+
+        # 3. Schematic + / − / Fit buttons and smooth gentle scroll-wheel zoom
+        assert w.schematic_view.target_zoom == pytest.approx(1.0)
+        w.btn_zoom_in.click()
+        assert 1.10 <= w.schematic_view.target_zoom <= 1.20
+        w.btn_zoom_out.click()
+        assert w.schematic_view.target_zoom == pytest.approx(1.0, abs=1e-3)
+        w.btn_zoom_in.click()
+        w.btn_fit.click()
+        assert w.schematic_view.target_zoom == pytest.approx(1.0)
+
+        # Tiny macOS trackpad pixelDelta produces a very gentle <2% nudge (not a sudden 12% jump)
+        ev_trackpad = QWheelEvent(
+            QPointF(100, 100), QPointF(100, 100),
+            QPoint(0, 6), QPoint(0, 15),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
+        )
+        w.schematic_view.wheelEvent(ev_trackpad)
+        assert 1.005 < w.schematic_view.target_zoom < 1.025
+
+        # Discrete mouse wheel notch zooms gently (~6-7%)
+        w.schematic_view.reset_zoom(animate=False)
+        ev_mouse = QWheelEvent(
+            QPointF(100, 100), QPointF(100, 100),
+            QPoint(0, 0), QPoint(0, 120),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
+        )
+        w.schematic_view.wheelEvent(ev_mouse)
+        assert 1.04 < w.schematic_view.target_zoom < 1.09
+
+        # 4. Auto-Save Project After First Save in SettingsDialog
+        dlg = SettingsDialog(w._settings, w._pal, w)
+        dlg.settings_changed.connect(w.apply_settings)
+        dlg.sw_auto_save.setChecked(True)
+        dlg.close()
+        assert w._settings.auto_save_project is True
+        assert w.act_auto_save.isChecked() is True
+
+        # Unsaved brand-new project does NOT auto-save anywhere
+        w.new_project()
+        assert w._project_path is None
+        w.sp_cutoff.setValue(3300.0)
+        assert w._project_dirty is True
+        assert not w._autosave_timer.isActive()
+
+        # Once saved somewhere, subsequent edits auto-save cleanly to that file
+        proj_path = tmp_path / "autosave_proj.fbench.json"
+        assert w.save_project_file(proj_path) == proj_path
+        assert not w._project_dirty
+
+        w.sp_cutoff.setValue(4200.0)
+        assert w._project_dirty is True
+        assert w._autosave_timer.isActive()
+        w._autosave_timer.timeout.emit()
+        assert not w._project_dirty
+        assert load_project(proj_path).params["cutoff_hz"] == pytest.approx(4200.0)
+
+        # Closing while auto-save is pending flushes silently without prompting
+        w.sp_cutoff.setValue(7700.0)
+        assert w._project_dirty is True
+        ev_close = QCloseEvent()
+        w.closeEvent(ev_close)
+        assert ev_close.isAccepted()
+        assert not w._project_dirty
+        assert load_project(proj_path).params["cutoff_hz"] == pytest.approx(7700.0)
+    finally:
+        w._prompt_on_close = False
+        w.close()
+        w.deleteLater()
+
+
+def test_hardened_exports_realized_csv_st_spice_and_lossless_s2p(win, tmp_path, monkeypatch):
+    import numpy as np
+    import filterbench.ui.main_window as mw
+
+    # 1. CSV export on finite-Q Passive LC writes realized ABCD S21 + S11 (not ideal prototype)
+    win._load_example("ellip7_58m")
+    csv_out = tmp_path / "realized.csv"
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(csv_out), "")))
+    win._on_export_csv()
+    assert csv_out.exists()
+    header = csv_out.read_text(encoding="utf-8").splitlines()[0]
+    assert header == "f_hz,mag_db,phase_deg,group_delay_s,s11_db"
+    arr = np.loadtxt(csv_out, delimiter=",", skiprows=1)
+    assert arr.shape[1] == 5 and np.all(np.isfinite(arr[:, 0]))
+
+    # 2. Lossless Elliptic Touchstone .s2p export succeeds cleanly (auto-excluding finite notches)
+    win.ck_ql.setChecked(False)
+    win.ck_qc.setChecked(False)
+    win.on_design()
+    s2p_out = tmp_path / "ellip_lossless.s2p"
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(s2p_out), "")))
+    win._on_export_s2p()
+    assert s2p_out.exists() and "# HZ S RI R 50" in s2p_out.read_text(encoding="utf-8")
+
+    # 3. Singly-Terminated LC SPICE export succeeds cleanly
+    win._load_example("st_bessel5_1m")
+    cir_out = tmp_path / "st_bessel.cir"
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(cir_out), "")))
+    win._on_export_lc_spice()
+    assert cir_out.exists() and ".ac " in cir_out.read_text(encoding="utf-8").lower()
+
+
+
+

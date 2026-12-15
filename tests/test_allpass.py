@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.allpass import (
+from filterbench.allpass import (
     AllPassSection,
     allpass_1st,
     allpass_2nd,
@@ -218,7 +218,7 @@ def test_describe(a, needle):
 # ---------------------------------------------------------------------------
 
 def test_cli_allpass_2nd_q(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["allpass", "--f0", "1000", "--q", "2"])
     out = capsys.readouterr().out
     assert rc == 0
@@ -228,7 +228,7 @@ def test_cli_allpass_2nd_q(capsys):
 
 
 def test_cli_allpass_delay_rule(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["allpass", "--f0", "1000", "--delay", "1e-3"])
     out = capsys.readouterr().out
     assert rc == 0
@@ -236,7 +236,7 @@ def test_cli_allpass_delay_rule(capsys):
 
 
 def test_cli_allpass_1st(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["allpass", "--f0", "1000", "--order", "1"])
     out = capsys.readouterr().out
     assert rc == 0
@@ -245,7 +245,7 @@ def test_cli_allpass_1st(capsys):
 
 
 def test_cli_allpass_errors(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     # 1st-order must not take q/delay
     rc = main(["allpass", "--f0", "1000", "--order", "1", "--q", "2"])
     assert rc == 2 and "2nd-order" in capsys.readouterr().err

@@ -1,6 +1,6 @@
 """Verification suite for TF readout, time-domain response, and CSV export.
 
-Strategy (same as the rest of FilterLab): every formula is checked against
+Strategy (same as the rest of FilterBench): every formula is checked against
 an independent anchor —
 
 * b/a polynomials vs scipy zpk2tf and vs the log-domain zpk evaluation;
@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from scipy import signal as sig
 
-from filterlab.core import (
+from filterbench.core import (
     Approximation,
     FilterSpec,
     FilterType,
@@ -28,8 +28,8 @@ from filterlab.core import (
     transfer_function,
     tf_from_sos,
 )
-from filterlab.core.tf import format_poly, format_poly_zinv
-from filterlab.digital import design_fir, design_iir
+from filterbench.core.tf import format_poly, format_poly_zinv
+from filterbench.digital import design_fir, design_iir
 
 FS = 48000.0
 
@@ -280,3 +280,71 @@ def test_csv_roundtrip(tmp_path):
     assert np.allclose(data[:, 3], r.group_delay, rtol=1e-8)
     header = p.read_text().splitlines()[0]
     assert header == "f_hz,mag_db,phase_deg,group_delay_s"
+
+
+# ---------------------------------------------------------------------------
+# Filter Ringing (impulse response) & timestamped filename helper
+# ---------------------------------------------------------------------------
+
+def test_analyze_ringing_family_ordering_and_physics():
+    from filterbench.core import analyze_ringing
+
+    # 1st-order RC and Gaussian LP are monotonic / aperiodic -> 0% ringing
+    rc_imp = impulse_response(design_prototype(_lp(Approximation.BUTTERWORTH, 1)), points=1000)
+    r_rc = analyze_ringing(rc_imp)
+    assert r_rc.ringing_ratio_pct == 0.0
+    assert r_rc.ringing_energy_pct == 0.0
+    assert r_rc.severity == "None (Aperiodic)"
+
+    g_imp = impulse_response(design_prototype(_lp(Approximation.GAUSSIAN, 5)), points=1000)
+    r_g = analyze_ringing(g_imp)
+    assert r_g.ringing_ratio_pct < 0.25
+    assert r_g.severity == "None (Aperiodic)"
+
+    # Bessel < Butterworth < Elliptic in impulse ringing ratio
+    bess_imp = impulse_response(design_prototype(_lp(Approximation.BESSEL, 5)), points=1000)
+    butt_imp = impulse_response(design_prototype(_lp(Approximation.BUTTERWORTH, 4)), points=1000)
+    ellip_imp = impulse_response(
+        design_prototype(_lp(Approximation.ELLIPTIC, 7, fc=58e6, rp_db=0.08, rs_db=50.0)),
+        points=1200,
+    )
+    r_bess = analyze_ringing(bess_imp)
+    r_butt = analyze_ringing(butt_imp)
+    r_ellip = analyze_ringing(ellip_imp)
+
+    assert r_bess.severity == "Minimal"
+    assert r_butt.severity == "Moderate"
+    assert r_ellip.severity == "High"
+    assert r_g.ringing_ratio_pct < r_bess.ringing_ratio_pct < r_butt.ringing_ratio_pct < r_ellip.ringing_ratio_pct
+    # Elliptic 58 MHz ringing frequency lands close to cutoff
+    assert r_ellip.ringing_freq_hz == pytest.approx(58e6, rel=0.15)
+    assert r_ellip.ringing_cycles >= 4.0
+    assert "Filter Ringing" in r_ellip.describe()
+    assert "High" in r_ellip.short_summary()
+
+
+def test_analyze_ringing_fir_symmetric_pre_and_post_ringing():
+    from filterbench.core import analyze_ringing
+
+    dig = design_fir(65, 6000.0, 48000.0, window="rectangular")
+    r = analyze_ringing(dig.time_response("impulse", n=128))
+    # Rectangular sinc exhibits symmetric ~21.2% Gibbs pre-ringing & post-ringing
+    assert r.pre_ringing_pct == pytest.approx(r.ringing_ratio_pct, rel=1e-3)
+    assert 18.0 <= r.ringing_ratio_pct <= 24.0
+    assert r.ringing_freq_hz == pytest.approx(6000.0, rel=0.1)
+    assert "Pre" in r.short_summary() and "Post" in r.short_summary()
+
+
+def test_timestamped_filename_format_and_idempotency():
+    import datetime
+    from filterbench.exports import timestamped_filename
+
+    fixed = datetime.datetime(2026, 12, 15, 17, 5, 9)
+    assert timestamped_filename("filterbench_report", ".pdf", now=fixed) == "filterbench_report_20261215_170509.pdf"
+    assert timestamped_filename("my design/1", "s2p", now=fixed) == "my_design_1_20261215_170509.s2p"
+    # Never double-stamp an already-stamped stem
+    assert (
+        timestamped_filename("filterbench_report_20261215_170509", ".pdf", now=fixed)
+        == "filterbench_report_20261215_170509.pdf"
+    )
+

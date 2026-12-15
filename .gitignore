@@ -25,6 +25,8 @@ uv.lock
 outputs/
 *.png
 !docs/*.png
+!src/filterbench/ui/assets/*.png
 
-# Extracted third-party documentation text (proprietary — never commit)
+# Extracted third-party documentation / proprietary PDFs (never commit)
 .analysis/
+*.pdf

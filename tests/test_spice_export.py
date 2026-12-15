@@ -24,7 +24,7 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.spice_sim import (SpiceParseError, SpiceSingularError,
+from filterbench.spice_sim import (SpiceParseError, SpiceSingularError,
                                  SpiceVerificationError, parse_spice_netlist)
 
 TOL = 1e-12   # simulator-vs-closed-form tolerance (measured worst ~3e-15)
@@ -207,7 +207,7 @@ def test_ac_sweep_parsing_and_grids():
         ".print ac vm(0)\n.end\nR2 garbage after end\n")
     assert circ.ac_sweep == ("dec", 10, 100.0, 100e3)   # suffixed f2 parsed
     f = circ.sweep_freqs()
-    # FilterLab convention: endpoint-inclusive, npts = points/decade·decades
+    # FilterBench convention: endpoint-inclusive, npts = points/decade·decades
     assert len(f) == 30
     assert f[0] == 100.0
     assert f[-1] == pytest.approx(1e5)
@@ -257,13 +257,13 @@ def test_summary_reports_shape():
 # 2. active-stage export — every stage type, every gain mode, tamper checks
 # ---------------------------------------------------------------------------
 
-from filterlab.active_cascade import (ActiveCascade, GainStage,
+from filterbench.active_cascade import (ActiveCascade, GainStage,
                                       active_cascade)
-from filterlab.core import (Approximation, FilterSpec, FilterType,
+from filterbench.core import (Approximation, FilterSpec, FilterType,
                             design_prototype)
-from filterlab.exports import (active_spice_netlist, verify_active_spice,
+from filterbench.exports import (active_spice_netlist, verify_active_spice,
                                write_active_spice)
-from filterlab.topology import sallen_key_lp
+from filterbench.topology import sallen_key_lp
 
 
 def _cascade(**kw):
@@ -377,7 +377,7 @@ def test_tampered_resistor_fails_verification():
     for i, ln in enumerate(lines):
         t = ln.split()
         if t and t[0] == "Rf2":                 # notch summer feedback
-            from filterlab.spice_sim import _parse_value
+            from filterbench.spice_sim import _parse_value
             val = _parse_value(t[-1], "R", 0)
             lines[i] = " ".join(t[:-1] + [f"{val * 1.01:.17e}"])
             hit = True
@@ -391,7 +391,7 @@ def test_verify_rejects_foreign_netlist():
     """A netlist without the in/vout contract is not an active export."""
     casc = _cascade(approx=Approximation.BUTTERWORTH,
                     ftype=FilterType.LOWPASS, order=3, cutoff_hz=1e3)
-    with pytest.raises(SpiceVerificationError, match="not a FilterLab"):
+    with pytest.raises(SpiceVerificationError, match="not a FilterBench"):
         verify_active_spice(casc, "V1 a 0 AC 1\nR1 a 0 1k\n", n_grid=64)
 
 
@@ -447,7 +447,7 @@ def test_passive_chain_is_buffered():
     hand — must deviate loudly: that measurement is *why* the buffers
     exist (the engine's product contract assumes ideal inter-stage
     drive)."""
-    from filterlab.active_cascade import (ActiveCascade, FirstOrderHP,
+    from filterbench.active_cascade import (ActiveCascade, FirstOrderHP,
                                           first_order_hp, first_order_rc,
                                           gain_stage)
     s1 = first_order_hp(2 * np.pi * 900, C=10e-9)
@@ -513,9 +513,9 @@ def test_mfb_slot_exports_tow_thomas_block():
 # 3. LC retro-verification — the passive family through the same engine
 # ---------------------------------------------------------------------------
 
-from filterlab.exports import write_spice_netlist
-from filterlab.lc import lc_highpass, lc_lowpass, ladder_transfer
-from filterlab.lc_band import band_transform
+from filterbench.exports import write_spice_netlist
+from filterbench.lc import lc_highpass, lc_lowpass, ladder_transfer
+from filterbench.lc_band import band_transform
 
 
 def _simulate_ladder_netlist(lad, text):
@@ -581,7 +581,7 @@ def test_lc_netlist_default_precision_is_readable_and_simulatable(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_cli_spice_writes_and_verifies(tmp_path, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     p = tmp_path / "out.cir"
     rc = main(["design", "--approx", "chebyshev2", "--type", "bandpass",
                "--asym", "--order", "3", "--order-hi", "3", "--cutoff",
@@ -597,7 +597,7 @@ def test_cli_spice_writes_and_verifies(tmp_path, capsys):
 
 
 def test_cli_spice_with_components(tmp_path, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     p = tmp_path / "both.cir"
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--asym", "--order", "3", "--order-hi", "5", "--cutoff",
@@ -610,7 +610,7 @@ def test_cli_spice_with_components(tmp_path, capsys):
 
 
 def test_cli_spice_refuses_lc(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--lc", "--spice",
                "x.cir"])
@@ -619,7 +619,7 @@ def test_cli_spice_refuses_lc(capsys):
 
 
 def test_cli_spice_refuses_st(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "lowpass",
                "--order", "4", "--cutoff", "1000", "--lc", "--st", "load",
                "--spice", "x.cir"])

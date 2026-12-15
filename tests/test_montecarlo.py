@@ -18,8 +18,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.lc import LCLadder, LCElement, ladder_gt_db, lc_lowpass
-from filterlab.montecarlo import monte_carlo_gt, sensitivity
+from filterbench.lc import LCLadder, LCElement, ladder_gt_db, lc_lowpass
+from filterbench.montecarlo import monte_carlo_gt, sensitivity
 
 FC = 1e3
 R0 = 50.0
@@ -173,7 +173,7 @@ def test_sensitivity_order_of_magnitude_sane():
 
 def test_sensitivity_on_lossy_ladder():
     """Finite-Q ladders (series R carried) sensitize without breaking."""
-    from filterlab.lc import with_coil_q
+    from filterbench.lc import with_coil_q
     lad = with_coil_q(_lad(3), q=100.0)
     s = sensitivity(lad, np.array([FC]))
     assert s.shape == (3, 1)

@@ -38,8 +38,8 @@ import math
 import numpy as np
 import pytest
 
-from filterlab.lc import LCLadder, LCElement, ladder_gt_db
-from filterlab.lc_chebyshev import (
+from filterbench.lc import LCLadder, LCElement, ladder_gt_db
+from filterbench.lc_chebyshev import (
     LCSynthesisError,
     chebyshev_g,
     chebyshev_highpass,
@@ -127,7 +127,7 @@ def test_recursion_even_load_identity():
 def _extraction_g(n: int, rp_db: float):
     """The structural route transcribed independently of the module's
     chebyshev_g: poles -> pairwise polynomial -> S11 -> Z_in -> Cauer."""
-    from filterlab.lc_chebyshev import (_cauer_extract, _cn_in_s, _I_CYCLE,
+    from filterbench.lc_chebyshev import (_cauer_extract, _cn_in_s, _I_CYCLE,
                                         _poles, _poly_from_poles)
     eps = _eps(rp_db)
     poles = _poles(n, eps)
@@ -158,7 +158,7 @@ def test_extraction_breakdown_downgrades_not_refuses(monkeypatch):
     downgrades to "unavailable" and the artifact gate vouches for the
     recursion on its own.  Pinned deterministically by making the
     extraction raise — the same contract the real N=25 breakdown follows."""
-    import filterlab.lc_chebyshev as mod
+    import filterbench.lc_chebyshev as mod
 
     def _breakdown(*args, **kwargs):
         raise LCSynthesisError("element 9: expected a pole at infinity "
@@ -365,7 +365,7 @@ def test_band_prototypes_inherit_high_orders():
     """lc_band's Chebyshev prototype goes through chebyshev_lowpass —
     the wall used to cap band designs at prototype N ~ 14; a 15th-order
     prototype (30 realized elements) must now build and verify."""
-    from filterlab.lc_band import chebyshev_bandpass, verify_band
+    from filterbench.lc_band import chebyshev_bandpass, verify_band
     f1, f2 = 900.0, 1100.0
     lad = chebyshev_bandpass(15, R0, 0.5, f1, f2)
     assert lad.order == 30
@@ -378,7 +378,7 @@ def test_band_prototypes_inherit_high_orders():
 # ---------------------------------------------------------------------------
 
 def test_poles_are_hurwitz_and_match_formula():
-    from filterlab.lc_chebyshev import _poles
+    from filterbench.lc_chebyshev import _poles
     n, rp = 5, 0.5
     eps = _eps(rp)
     p = _poles(n, eps)
@@ -397,7 +397,7 @@ def test_poles_are_hurwitz_and_match_formula():
 def test_kappa_identity():
     """1 + eps^2 C_N^2(s/j) = eps^2 4^(N-1) P(s) P(-s) — the spectral
     factorization the S11 branch is built on."""
-    from filterlab.lc_chebyshev import _cn_in_s, _poles
+    from filterbench.lc_chebyshev import _cn_in_s, _poles
     rng = np.random.default_rng(7)
     for n in (1, 2, 3, 4, 5):
         rp = 0.5
@@ -416,7 +416,7 @@ def test_kappa_identity():
 def test_chebyshev_t_real_matches_polynomials():
     """cos(N arccos x) inside / cosh(N arccosh x) outside == the recurrence
     polynomial, on and beyond the band."""
-    from filterlab.lc_chebyshev import _cheb_t_desc
+    from filterbench.lc_chebyshev import _cheb_t_desc
     for n in (1, 2, 3, 4, 5, 6):
         cd = _cheb_t_desc(n)
         x = np.array([-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 1.7, 3.0])
@@ -443,7 +443,7 @@ def test_crosscheck_catches_wrong_g(monkeypatch):
     """The cross-check is not decorative: a recursion route returning a
     wrong g must be caught by the Cauer extraction wherever the
     extraction runs — here N=4, where it completes."""
-    import filterlab.lc_chebyshev as mod
+    import filterbench.lc_chebyshev as mod
     g_ok, rl_ok = mod._recursion_g(4, 0.5)
     g_bad = g_ok.copy()
     g_bad[0] *= 1.01                        # +1% first coil
@@ -457,7 +457,7 @@ def test_artifact_gate_catches_wrong_g(monkeypatch):
     artifact gate is the only guard — and it has teeth: a wrong g must
     be caught by the ABCD re-analysis against the defining spec, at an
     order where the cross-check is unavailable."""
-    import filterlab.lc_chebyshev as mod
+    import filterbench.lc_chebyshev as mod
     g_ok, rl_ok = mod._recursion_g(25, 0.5)
     g_bad = g_ok.copy()
     g_bad[0] *= 1.01
@@ -489,7 +489,7 @@ def test_input_validation():
 # ---------------------------------------------------------------------------
 
 def test_eseries_rounding_preserves_unequal_termination():
-    from filterlab.eseries import round_ladder
+    from filterbench.eseries import round_ladder
     lad = chebyshev_lowpass(4, R0, 0.5, FC)          # even N: R_L != R_S
     rounded, report = round_ladder(lad, "E24")
     assert rounded.r_load == pytest.approx(lad.r_load, rel=1e-12)
@@ -503,18 +503,18 @@ def test_chebyshev_fc_shift_is_the_rounding_shift_not_the_band_offset():
     not the natural edge-to-(-3 dB) offset (which for small ripple is
     itself many percent and would dominate a cutoff-referenced number)."""
     lad = chebyshev_lowpass(5, R0, 0.5, FC)
-    from filterlab.eseries import round_ladder
+    from filterbench.eseries import round_ladder
     _, report = round_ladder(lad, "E24")
     assert abs(report.fc_shift_pct) < 5.0            # pure rounding effect
     # ...while the nominal -3 dB point is genuinely away from fc:
-    from filterlab.eseries import _minus3db_point
+    from filterbench.eseries import _minus3db_point
     pt = _minus3db_point(lad, FC, -3.0102999566398140)
     assert pt > FC * 1.02                            # beyond the band edge
 
 
 def test_coil_q_and_spice_handle_unequal_terminations():
-    from filterlab.lc import with_coil_q
-    from filterlab.exports import write_spice_netlist
+    from filterbench.lc import with_coil_q
+    from filterbench.exports import write_spice_netlist
     lad = chebyshev_lowpass(4, R0, 0.5, FC)
     lossy = with_coil_q(lad, q=100.0)
     assert lossy.r_load == pytest.approx(lad.r_load)
@@ -526,7 +526,7 @@ def test_coil_q_and_spice_handle_unequal_terminations():
 def test_touchstone_refuses_unequal_terminations(tmp_path):
     """v1.0 allows one reference resistance — even-N Chebyshev must be
     refused honestly, odd-N must export."""
-    from filterlab.exports import write_touchstone_s2p
+    from filterbench.exports import write_touchstone_s2p
     even = chebyshev_lowpass(4, R0, 0.5, FC)
     with pytest.raises(ValueError, match="single reference"):
         write_touchstone_s2p(even, np.geomspace(10.0, 1e5, 50),
@@ -543,7 +543,7 @@ def test_describe_shows_unequal_terminations():
     assert "Chebyshev lowpass" in text
     assert f"R_S={R0:g}, R_L={lad.r_load:g}" in text
     # default label unchanged for Butterworth ladders
-    from filterlab.lc import lc_lowpass
+    from filterbench.lc import lc_lowpass
     assert lc_lowpass(3, R0, FC).describe().startswith("Butterworth")
 
 
@@ -555,7 +555,7 @@ def test_cli_lc_chebyshev_large_order(capsys):
     """N=25 used to die in synthesis with LCSynthesisError; the CLI must
     now print the ladder, the odd-order equal terminations, and the
     ABCD verification line."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "25", "--rp", "0.5", "--cutoff", "1000",
                "--lc", "--r0", "50"])
@@ -569,7 +569,7 @@ def test_cli_lc_chebyshev_large_order(capsys):
 def test_cli_lc_chebyshev_even_order_note(capsys):
     """Even order past the old wall: the closed-form load denormalizes
     (1.98406 · 50 = 99.2028) and the CLI must explain why R_L != R_S."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
                "--order", "30", "--rp", "0.5", "--cutoff", "1000",
                "--lc", "--r0", "50"])

@@ -11,7 +11,7 @@ lower edge = HP-leg cutoff).  Anchors:
 * **closed-form magnitude**: Butterworth cascade = the exact product of the
   two Butterworth magnitude formulas; Chebyshev-I cascade = the product with
   T_N written from its trig/hyperbolic definition — both independent of
-  FilterLab's own Chebyshev machinery;
+  FilterBench's own Chebyshev machinery;
 * **scipy cross-check** of each leg (analog butter / cheb1ap + lp2lp/lp2hp);
 * zero structure: order_hi zeros at the origin, order zeros at infinity,
   poles = union of the legs' poles, all LHP, realized order = n_lo + n_hi;
@@ -40,16 +40,16 @@ import numpy as np
 import pytest
 from scipy import signal as sgn
 
-from filterlab.core.prototype import Prototype, design_prototype
-from filterlab.core.response import analyze
-from filterlab.core.spec import Approximation, FilterSpec, FilterType
-from filterlab.digital import design_iir
+from filterbench.core.prototype import Prototype, design_prototype
+from filterbench.core.response import analyze
+from filterbench.core.spec import Approximation, FilterSpec, FilterType
+from filterbench.digital import design_iir
 
 TWO_PI = 2.0 * np.pi
 
 
 # ---------------------------------------------------------------------------
-# helpers — written independently of FilterLab's internals
+# helpers — written independently of FilterBench's internals
 # ---------------------------------------------------------------------------
 
 def _eval(pr: Prototype, w) -> np.ndarray:
@@ -360,7 +360,7 @@ def test_auto_order_guard():
     import dataclasses
     sp = _asym_spec()
     sp.order = None                        # bypasses __post_init__
-    from filterlab.core.autoorder import auto_order
+    from filterbench.core.autoorder import auto_order
     with pytest.raises(NotImplementedError, match="joint search"):
         auto_order(sp)
     # and construction-time refusal
@@ -385,7 +385,7 @@ def test_describe_and_symmetric_unaffected():
 # ---------------------------------------------------------------------------
 
 def test_cli_design_asym(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandpass",
                "--order", "3", "--order-hi", "5", "--cutoff", "1000",
                "--cutoff2", "10000", "--rp", "0.5", "--asym"])
@@ -399,7 +399,7 @@ def test_cli_design_asym_lc_refusal_and_component_cascade(capsys):
     """--lc on asym still refuses (no LC chain); --components now goes
     through the verified active-cascade engine (roadmap #13) instead of
     the old stage-bank roadmap refusal."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--order-hi", "5", "--cutoff", "1000",
                "--cutoff2", "10000", "--asym", "--lc", "--components"])
@@ -414,7 +414,7 @@ def test_cli_design_asym_lc_refusal_and_component_cascade(capsys):
 
 
 def test_cli_iir_asym(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["iir", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--order-hi", "5", "--cutoff", "1000",
                "--cutoff2", "10000", "--fs", "100000", "--asym"])
@@ -429,7 +429,7 @@ def test_cli_iir_asym(capsys):
 def test_cli_asym_all_families(capsys, approx):
     """The old Butterworth/Cheb-I-only CLI gate is gone: every family's
     asym design runs end-to-end (explicit leg orders, shared rp/rs)."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", approx, "--type", "bandpass",
                "--order", "3", "--order-hi", "5", "--cutoff", "1000",
                "--cutoff2", "10000", "--rp", "0.5", "--rs", "40",
@@ -444,7 +444,7 @@ def test_cli_asym_cheb2_components(capsys):
     """--components on a cheb2 asym cascade: the zero budget (LP-leg jω
     zeros above w2, HP-leg mapped zeros below w1, origin zeros) is consumed
     exactly by the notch/CR-HP/SK-HP/MFB assignment."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "chebyshev2", "--type", "bandpass",
                "--order", "3", "--order-hi", "3", "--cutoff", "1000",
                "--cutoff2", "3000", "--rs", "40", "--asym", "--components",
@@ -456,7 +456,7 @@ def test_cli_asym_cheb2_components(capsys):
 
 
 def test_cli_asym_missing_order_hi(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["design", "--approx", "butterworth", "--type", "bandpass",
                "--order", "3", "--cutoff", "1000", "--cutoff2", "10000",
                "--asym"])
@@ -523,7 +523,7 @@ def _new_family_leg_zpk(approx, n, rp, rs):
 ])
 def test_scipy_leg_crosscheck_new_families(approx):
     """LP leg against scipy's own analog design; HP leg through scipy's
-    lp2hp of the same design (the transform FilterLab's _lp_to_hp
+    lp2hp of the same design (the transform FilterBench's _lp_to_hp
     implements); the composite against the product of the two scipy legs."""
     n_lo, n_hi, f1, f2, rp, rs = 3, 4, 1e3, 1e4, 0.5, 40.0
     w1, w2 = TWO_PI * f1, TWO_PI * f2
@@ -565,14 +565,14 @@ def test_cheb2_asym_edge_semantics():
     scipy leg product.  Measured: −43.0539 dB at both edges for 3+3,
     rs=40, f2/f1=3."""
     import math
-    from filterlab.core.response import analyze as _an
+    from filterbench.core.response import analyze as _an
     n_lo, n_hi, f1, f2, rs = 3, 3, 1e3, 3e3, 40.0
     w1, w2 = TWO_PI * f1, TWO_PI * f2
     spec = _asym_spec(Approximation.CHEBYSHEV2, n_lo, n_hi, f1, f2, rs=rs)
     casc = design_prototype(spec)
     # scipy legs: LP leg with edge w2 (ba mode, direct evaluation);
     # HP leg through scipy's lp2hp of the normalized design — the same
-    # transform FilterLab's _lp_to_hp implements (pinned separately).
+    # transform FilterBench's _lp_to_hp implements (pinned separately).
     b_lp, a_lp = sgn.cheby2(n_lo, rs, w2, "low", analog=True,
                             output="ba")
     z, p, k = sgn.cheby2(n_hi, rs, 1.0, "low", analog=True, output="zpk")
@@ -601,7 +601,7 @@ def test_elliptic_asym_passband_containment():
     """Equiripple families: the composite in-band attenuation stays under
     2·Rp (the two legs' ripple peaks coincide worst case — measured
     −0.953 dB for rp=0.5, 3+3, bound 1.0)."""
-    from filterlab.core.response import analyze as _an
+    from filterbench.core.response import analyze as _an
     for rp in (0.5, 1.0):
         spec = _asym_spec(Approximation.ELLIPTIC, 3, 3, 1e3, 3e3, rp=rp)
         casc = design_prototype(spec)
@@ -629,7 +629,7 @@ ALL_FAMILIES_CASCADE = [
 def test_active_cascade_all_families(approx, n_lo, n_hi):
     """The component engine consumes every family's zero budget exactly —
     coefficient identity, root sets, and response grid all verify."""
-    from filterlab.active_cascade import active_cascade
+    from filterbench.active_cascade import active_cascade
     spec = _asym_spec(approx, n_lo, n_hi, 1e3, 3e3)
     casc = design_prototype(spec)
     comp = active_cascade(casc.poles, casc.zeros, casc.gain, cap=10e-9)

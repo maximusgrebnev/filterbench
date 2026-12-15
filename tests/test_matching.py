@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.matching import (
+from filterbench.matching import (
     MatchL,
     MatchPi,
     MatchT,
@@ -322,7 +322,7 @@ def test_describe_is_informative(m):
 # ---------------------------------------------------------------------------
 
 def test_cli_l_match(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["match", "--rs", "50", "--rl", "100", "--f0", "100e6"])
     out = capsys.readouterr().out
     assert rc == 0
@@ -332,7 +332,7 @@ def test_cli_l_match(capsys):
 
 
 def test_cli_pi_and_t_match(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["match", "--rs", "50", "--rl", "100", "--f0", "100e6",
                "--topology", "pi", "--q", "2"])
     out = capsys.readouterr().out
@@ -345,7 +345,7 @@ def test_cli_pi_and_t_match(capsys):
 
 
 def test_cli_match_equal_resistances_error(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["match", "--rs", "50", "--rl", "50", "--f0", "100e6"])
     err = capsys.readouterr().err
     assert rc == 2
@@ -353,7 +353,7 @@ def test_cli_match_equal_resistances_error(capsys):
 
 
 def test_cli_match_pi_needs_q_or_rv(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["match", "--rs", "50", "--rl", "100", "--f0", "100e6",
                "--topology", "pi"])
     err = capsys.readouterr().err

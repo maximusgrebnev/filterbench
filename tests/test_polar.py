@@ -10,9 +10,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.core import Approximation, FilterSpec, FilterType, analyze
-from filterlab.core.prototype import design_prototype
-from filterlab.plotting import plot_polar_response
+from filterbench.core import Approximation, FilterSpec, FilterType, analyze
+from filterbench.core.prototype import design_prototype
+from filterbench.plotting import plot_polar_response
 
 
 def _lp_response(order=5, cutoff=1e3):
@@ -36,7 +36,7 @@ def test_polar_data_matches_response():
 
 def test_polar_dc_at_unit_radius_zero_phase():
     """A response sample at DC plots at r = 1, theta = 0 exactly."""
-    from filterlab.core.response import FrequencyResponse
+    from filterbench.core.response import FrequencyResponse
     resp = FrequencyResponse(w=np.array([0.0, 1.0, 10.0]),
                              f_hz=np.array([0.0, 1.0, 10.0]),
                              mag_db=np.array([0.0, -6.0206, -40.0]),
@@ -94,8 +94,8 @@ def test_polar_savefig(tmp_path):
 
 def test_polar_digital_response_renders():
     """Polar display works for digital designs too (same FrequencyResponse)."""
-    from filterlab.core import FilterSpec as _S
-    from filterlab.digital import design_iir
+    from filterbench.core import FilterSpec as _S
+    from filterbench.digital import design_iir
     spec = _S(approx=Approximation.BUTTERWORTH, ftype=FilterType.LOWPASS,
               order=4, cutoff_hz=1e3)
     dig = design_iir(spec, fs=20e3)

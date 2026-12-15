@@ -15,9 +15,9 @@ import re
 import numpy as np
 import pytest
 
-from filterlab.exports import (_spice_value, ladder_s_matrix,
+from filterbench.exports import (_spice_value, ladder_s_matrix,
                                write_spice_netlist, write_touchstone_s2p)
-from filterlab.lc import lc_highpass, lc_lowpass
+from filterbench.lc import lc_highpass, lc_lowpass
 
 
 def _parse_s2p(path):
@@ -103,7 +103,7 @@ def test_s2p_column_major_order_pinned_by_asymmetric_ladder(tmp_path):
 
 
 def test_s2p_rejects_unequal_terminations(tmp_path):
-    from filterlab.lc import LCLadder, LCElement
+    from filterbench.lc import LCLadder, LCElement
     lad = LCLadder([LCElement("L_series", 1e-3), LCElement("C_shunt", 1e-9)],
                    50.0, 75.0, 1e3, 2, "lowpass")
     with pytest.raises(ValueError, match="single reference"):

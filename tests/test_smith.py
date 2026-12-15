@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.smith import (
+from filterbench.smith import (
     constant_r_circle,
     constant_x_circle,
     gamma_to_z,
@@ -132,15 +132,15 @@ def _close(fig):
 
 
 def test_plot_single_impedance():
-    from filterlab.plotting import plot_smith_chart
+    from filterbench.plotting import plot_smith_chart
     fig = plot_smith_chart(50.0 + 0j, z0=50.0)
     assert len(fig.axes) == 1
     _close(fig)
 
 
 def test_plot_trajectory_with_freqs(tmp_path):
-    from filterlab.plotting import plot_smith_chart
-    from filterlab.matching import l_match
+    from filterbench.plotting import plot_smith_chart
+    from filterbench.matching import l_match
 
     w0 = 2 * np.pi * 100e6
     m = l_match(50.0, 500.0, w0)
@@ -154,7 +154,7 @@ def test_plot_trajectory_with_freqs(tmp_path):
 
 def test_plot_match_point_at_center():
     """A perfectly matched load plots at Γ = 0 (chart centre)."""
-    from filterlab.plotting import plot_smith_chart
+    from filterbench.plotting import plot_smith_chart
     fig = plot_smith_chart(np.array([50.0 + 0j, 25.0 + 0j]), z0=50.0)
     lines = [ln for ln in fig.axes[0].get_lines()
              if ln.get_color() == "#1f77b4"]
@@ -165,13 +165,13 @@ def test_plot_match_point_at_center():
 
 
 def test_plot_rejects_negative_reference():
-    from filterlab.plotting import plot_smith_chart
+    from filterbench.plotting import plot_smith_chart
     with pytest.raises(ValueError):
         plot_smith_chart(50.0 + 0j, z0=0.0)
 
 
 def test_plot_rejects_minus_z0():
-    from filterlab.plotting import plot_smith_chart
+    from filterbench.plotting import plot_smith_chart
     with pytest.raises(ValueError, match="-Z0"):
         plot_smith_chart(-50.0 + 0j, z0=50.0)
 
@@ -181,7 +181,7 @@ def test_plot_rejects_minus_z0():
 # ---------------------------------------------------------------------------
 
 def test_cli_match_smith(tmp_path, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     out = tmp_path / "chart.png"
     rc = main(["match", "--rs", "50", "--rl", "500", "--f0", "1e8",
                "--topology", "pi", "--q", "4", "--smith", str(out)])
@@ -191,7 +191,7 @@ def test_cli_match_smith(tmp_path, capsys):
 
 
 def test_cli_match_without_smith_unchanged(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["match", "--rs", "50", "--rl", "500", "--f0", "1e8"])
     assert rc == 0
     assert "Smith chart" not in capsys.readouterr().out

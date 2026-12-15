@@ -1,6 +1,6 @@
 """Verification suite for the digital (FIR/IIR) module.
 
-Strategy (same as the rest of FilterLab):
+Strategy (same as the rest of FilterBench):
 * Cross-check against scipy: bilinear_zpk, iirfilter-family designs
   (via SOS frequency response), firwin taps, cont2discrete (ZOH) for the
   step-invariant identity.
@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from scipy import signal as sig
 
-from filterlab.core import Approximation, FilterSpec, FilterType, analyze, design_prototype
-from filterlab.digital import (
+from filterbench.core import Approximation, FilterSpec, FilterType, analyze, design_prototype
+from filterbench.digital import (
     DIGITAL_METHODS,
     WINDOWS,
     DigitalFilter,
@@ -86,19 +86,18 @@ def _scipy_sos(approx, ftype, order, fc, fc2, rp, rs):
         return sig.cheby2(order, rs, wn, btype=bt, fs=FS, output="sos")
     if approx is Approximation.ELLIPTIC:
         return sig.ellip(order, rp, rs, wn, btype=bt, fs=FS, output="sos")
-    # FilterLab's Bessel is scaled so -3 dB lands at the cutoff — that is
+    # FilterBench's Bessel is scaled so -3 dB lands at the cutoff — that is
     # scipy's norm='mag' convention (its default 'phase' differs).
     return sig.bessel(order, wn, btype=bt, fs=FS, norm="mag", output="sos")
 
 
-@pytest.mark.parametrize("approx", list(Approximation))
+@pytest.mark.parametrize(
+    "approx",
+    [a for a in Approximation if a not in (Approximation.GAUSSIAN, Approximation.LEGENDRE)],
+)
 @pytest.mark.parametrize("ftype", list(FilterType))
 def test_iir_matches_scipy(approx, ftype):
     """Digital SOS frequency response must match scipy's design everywhere."""
-    if approx in (Approximation.GAUSSIAN, Approximation.LEGENDRE):
-        pytest.skip("scipy has no Gaussian/Legendre designer; these families "
-                    "are verified against their defining identities in "
-                    "tests/test_gaussian_lp.py and tests/test_legendre_lp.py")
     fc, fc2 = 1000.0, 3000.0
     rp, rs = 0.5, 45.0
     is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
@@ -115,6 +114,34 @@ def test_iir_matches_scipy(approx, ftype):
     db_our = 20 * np.log10(np.maximum(np.abs(h_our), 1e-15))
     err = float(np.max(np.abs(db_ref - db_our)))
     assert err < 1e-6, f"{approx.value}/{ftype.value}: {err} dB vs scipy"
+
+
+@pytest.mark.parametrize("approx", [Approximation.GAUSSIAN, Approximation.LEGENDRE])
+@pytest.mark.parametrize("ftype", list(FilterType))
+def test_iir_gaussian_legendre_match_prewarped_analog(approx, ftype):
+    """Gaussian & Legendre digital IIR must be stable and match their
+    prewarped analog response under the bilinear frequency mapping."""
+    fc, fc2 = 1000.0, 3000.0
+    is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
+    order = 4 if not is_band else 3
+    spec = FilterSpec(approx=approx, ftype=ftype, order=order, cutoff_hz=fc,
+                      cutoff2_hz=fc2 if is_band else None)
+    dig = design_iir(spec, FS)
+    assert dig.metrics()["poles_inside_unit_circle"]
+    # Compare against prewarped analog prototype at f -> wa = 2*fs*tan(pi*f/fs)
+    wa1 = prewarp(fc, FS)
+    wa2 = prewarp(fc2, FS) if is_band else None
+    proto = design_prototype(FilterSpec(
+        approx=approx, ftype=ftype, order=order,
+        cutoff_hz=wa1 / (2.0 * np.pi),
+        cutoff2_hz=(wa2 / (2.0 * np.pi)) if wa2 else None,
+    ))
+    f = np.linspace(50.0, FS / 2 - 50.0, 400)
+    wa = 2.0 * FS * np.tan(np.pi * f / FS)
+    a_db = analyze(proto, w=wa).mag_db
+    d_db = dig.response(f).mag_db
+    keep = a_db > -100.0
+    assert np.max(np.abs(d_db[keep] - a_db[keep])) < 1e-6
 
 
 @pytest.mark.parametrize("ftype", list(FilterType))
@@ -475,7 +502,8 @@ def test_impulse_invariance_time_identity(name, kw):
     x = np.zeros(n)
     x[0] = 1.0
     hd = sig.sosfilt(dig.sos, x)
-    ha = np.real((q[None, :] ** np.arange(n)[:, None]) @ r)
+    # Standard DSP impulse invariance: h_d[n] = T * h_a(nT) (+ direct*delta[n])
+    ha = np.real((q[None, :] ** np.arange(n)[:, None]) @ (r / FS_S))
     ha[0] += direct.real
     assert _rel(hd, ha) < 1e-8
     rd = len(p) - len(z)          # relative degree of the analog H_a
@@ -485,13 +513,11 @@ def test_impulse_invariance_time_identity(name, kw):
         # from origin-zero padding, would show up right here)
         assert abs(hd[0]) < 1e-8
     elif rd == 1:
-        # relative degree 1 (elliptic): the analog impulse response jumps
-        # to h_a(0+) = k at the origin, and the n=0 sample carries it
-        assert hd[0] == pytest.approx(g, rel=1e-6)
+        # relative degree 1 (elliptic): h_a(0+) = k, scaled by T = 1/fs
+        assert hd[0] == pytest.approx(g / FS_S, rel=1e-6)
     else:
-        # proper-but-not-strictly-proper (highpass): the analog delta is
-        # sampled as a discrete impulse of weight k at n = 0
-        assert hd[0] == pytest.approx(direct + float(np.sum(r).real), abs=1e-8)
+        # proper-but-not-strictly-proper (highpass): direct delta + T * h_a(0+)
+        assert hd[0] == pytest.approx(direct + float(np.sum(r / FS_S).real), abs=1e-8)
 
 
 @pytest.mark.parametrize("name,kw", _sampled_cases())
@@ -531,9 +557,9 @@ def test_sampled_sos_matches_parallel_form(name, kw):
     q = np.exp(p / FS_S)
     zz = np.exp(1j * np.linspace(0.01, np.pi, 120))
     u = (1.0 / zz)[None, :]
-    # impulse-invariant: const = direct, c_i = r_i, u_factor = 1
+    # impulse-invariant: const = direct, c_i = r_i / fs (T-scaled), u_factor = 1
     dig = design_iir(spec, FS_S, method="impulse-invariant")
-    Ht = direct + np.sum(r[:, None] / (1.0 - q[:, None] * u), axis=0)
+    Ht = direct + np.sum((r / FS_S)[:, None] / (1.0 - q[:, None] * u), axis=0)
     assert _rel(_sos_eval(dig.sos, zz), Ht) < 1e-7
     # step-invariant: const = direct + r0, c_i = r_i/p_i, u_factor = 1 - u
     if np.any(np.abs(p) < 1e-12):
@@ -586,7 +612,7 @@ def test_matched_z_gain_anchor():
         g = float(proto.gain)
         dig = design_iir(spec, FS_S, method="matched-z")
         fa = dig.info["gain_anchor_hz"]
-        assert fa is not None and fa > 0.0
+        assert fa is not None and 0.0 <= fa <= FS_S / 2.0
         wc = 2.0 * np.pi * fc
         ws = np.geomspace(wc * 1e-6, wc * 1e7, 60001)   # independent scan
         amax = float(np.max(_zpk_mag(1j * ws, z, p, g)))
@@ -645,7 +671,7 @@ def test_step_invariance_rejects_origin_pole():
 # ---------------------------------------------------------------------------
 
 def test_cli_iir_default_is_bilinear(capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["iir", "--type", "lowpass", "--order", "4",
                "--cutoff", "1000", "--fs", "20000"])
     out = capsys.readouterr().out
@@ -656,7 +682,7 @@ def test_cli_iir_default_is_bilinear(capsys):
 @pytest.mark.parametrize("method",
                          ["impulse-invariant", "step-invariant", "matched-z"])
 def test_cli_iir_method_flag(method, capsys):
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["iir", "--type", "lowpass", "--order", "4",
                "--cutoff", "1000", "--fs", "20000", "--method", method])
     out = capsys.readouterr().out
@@ -670,7 +696,7 @@ def test_cli_iir_method_flag(method, capsys):
 def test_cli_iir_sampled_refusal_exits_2(capsys):
     """A critical frequency at Nyquist under a sampled transform: the
     core's named refusal must surface as rc 2, not a traceback."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     rc = main(["iir", "--type", "lowpass", "--order", "4",
                "--cutoff", "10000", "--fs", "20000",
                "--method", "matched-z"])
@@ -681,7 +707,7 @@ def test_cli_iir_sampled_refusal_exits_2(capsys):
 
 def test_cli_iir_unknown_method_rejected(capsys):
     """argparse choices gate: an unknown transform never reaches the core."""
-    from filterlab.cli import main
+    from filterbench.cli import main
     with pytest.raises(SystemExit):
         main(["iir", "--type", "lowpass", "--order", "4",
               "--cutoff", "1000", "--fs", "20000", "--method", "marten-z"])

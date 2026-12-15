@@ -22,8 +22,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.montecarlo import monte_carlo_stage, stage_elements, stage_sensitivity
-from filterlab.topology import (
+from filterbench.montecarlo import monte_carlo_stage, stage_elements, stage_sensitivity
+from filterbench.topology import (
     TowThomas,
     pole_pair_to_omega0_q,
     tow_thomas,

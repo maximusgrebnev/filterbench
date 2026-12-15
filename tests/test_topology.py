@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.core import Approximation, FilterSpec, FilterType, design_prototype
-from filterlab.topology import (
+from filterbench.core import Approximation, FilterSpec, FilterType, design_prototype
+from filterbench.topology import (
     bandstop_pair,
     first_order_rc,
     mfb_bp,
@@ -227,7 +227,7 @@ def test_mfb_bp_equals_tow_thomas_bandpass():
     where the physical 1-op-amp MFB would go.  Pins R1 identity, the
     shared denominator coefficients, the centre gain, and the full
     band-pass response on a grid."""
-    from filterlab.active_cascade import _stage_poly
+    from filterbench.active_cascade import _stage_poly
     for w0, q, gain in [(2 * np.pi * 1000, 1.0, 1.0),
                         (2 * np.pi * 866.0254, 2.0, 0.9),
                         (2 * np.pi * 3464.1, 5.0, 0.5)]:

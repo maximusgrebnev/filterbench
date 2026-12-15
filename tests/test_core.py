@@ -1,4 +1,4 @@
-"""Verification suite for the FilterLab synthesis core.
+"""Verification suite for the FilterBench synthesis core.
 
 Each test checks a filter against the *defining property* of its approximation,
 so a wrong pole formula fails loudly instead of silently producing bad designs.
@@ -8,14 +8,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.core import (
+from filterbench.core import (
     Approximation,
     FilterSpec,
     FilterType,
     analyze,
     design_prototype,
 )
-from filterlab.core.prototype import _reverse_bessel_coeffs, prototype_for_approx
+from filterbench.core.prototype import _reverse_bessel_coeffs, prototype_for_approx
 
 
 def _lp_spec(approx, order, cutoff_hz=1000.0, **kw) -> FilterSpec:
@@ -56,20 +56,25 @@ def test_bessel_recurrence_known_coeffs():
     assert np.allclose(_reverse_bessel_coeffs(2), [3.0, 3.0, 1.0])
 
 
-def test_bessel_root_wall_named_refusal():
-    """np.roots on the reverse-Bessel coefficients silently loses roots
-    from order 27 up (coefficient dynamic range ~(2n-1)!! ~ 1e34 —
-    measured: 21 of 27 roots at n=27); the guard turns that pathology
-    into a named refusal instead of a silently wrong lower-order filter.
-    Orders <= 26 keep every root (verified to ~1e-28 residual against the
-    exact-Fraction theta recurrence)."""
-    from filterlab.core.prototype import _bessel_lp
-    with pytest.raises(ValueError, match="numerically reliable root"):
-        _bessel_lp(27)
-    poles = _bessel_lp(26)[1]           # just under the wall: clean
-    assert len(poles) == 26
-    assert np.all(np.real(poles) < 0.0)
-    assert np.all(np.abs(poles) > 0.0)
+def test_bessel_high_order_exact_no_root_wall():
+    """The balanced skew-tridiagonal + kve Aberth-Ehrlich solver eliminates the
+    historical np.roots wall (orders >= 27) and the n=20..26 monomial drift,
+    reproducing scipy.signal.besselap(n, norm='mag') accurately to high order."""
+    from scipy import signal as _sig
+    from filterbench.core.prototype import _bessel_lp
+
+    for n in (20, 26, 27, 30, 40):
+        _, poles, _ = _bessel_lp(n)
+        assert len(poles) == n
+        assert np.all(np.isfinite(poles))
+        assert np.all(np.real(poles) < 0.0)
+        # Even orders must have zero spurious real poles.
+        real_cnt = int(np.sum(np.abs(poles.imag) < 1e-10))
+        assert real_cnt == (n % 2)
+        _, p_sp, _ = _sig.besselap(n, norm="mag")
+        np.testing.assert_allclose(
+            np.sort_complex(poles), np.sort_complex(p_sp), rtol=1e-11, atol=1e-11
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +189,7 @@ def test_bandpass_peaks_at_center():
 # ---------------------------------------------------------------------------
 
 def _cheby2_zpk(n, rs):
-    from filterlab.core.prototype import _chebyshev2_lp
+    from filterbench.core.prototype import _chebyshev2_lp
     return _chebyshev2_lp(n, rs)
 
 
@@ -244,7 +249,7 @@ def test_chebyshev2_monotonic_passband():
 def test_chebyshev2_rejects_bad_rs():
     with pytest.raises(ValueError):
         _lp_spec(Approximation.CHEBYSHEV2, 4, rs_db=0.0)
-    from filterlab.core.prototype import _chebyshev2_lp
+    from filterbench.core.prototype import _chebyshev2_lp
     with pytest.raises(ValueError):
         _cheby2_zpk(4, 0.0)
 
@@ -258,7 +263,7 @@ def test_chebyshev2_rejects_bad_rs():
 def test_elliptic_matches_scipy(n, rp, rs):
     """Poles/zeros/gain must match scipy.signal.ellip (verified reference)."""
     from scipy import signal as _sig
-    from filterlab.core.prototype import _elliptic_lp
+    from filterbench.core.prototype import _elliptic_lp
     z, p, g = _elliptic_lp(n, rp, rs)
     z2, p2, g2 = _sig.ellip(n, rp, rs, 1.0, "low", analog=True, output="zpk")
     assert np.allclose(np.sort_complex(z), np.sort_complex(z2), atol=1e-9)
@@ -305,7 +310,7 @@ def test_elliptic_equiripple_both_bands(n):
 
 @pytest.mark.parametrize("n", [3, 4, 5])
 def test_elliptic_zeros_on_jw_axis(n):
-    from filterlab.core.prototype import _elliptic_lp
+    from filterbench.core.prototype import _elliptic_lp
     z, p, g = _elliptic_lp(n, 1.0, 50.0)
     assert np.all(np.abs(np.real(z)) < 1e-12)
     assert len(z) == (n - 1 if n % 2 else n)
@@ -314,7 +319,7 @@ def test_elliptic_zeros_on_jw_axis(n):
 def test_elliptic_odd_dc_unity_even_dc_minus_rp():
     """Odd order: |H(0)| = 1; even order: |H(0)| = -Rp (the passband touches
     its minimum at DC).  Evaluated from the zpk model, not the raw gain k."""
-    from filterlab.core.prototype import _elliptic_lp
+    from filterbench.core.prototype import _elliptic_lp
     rp = 2.0
 
     def dc_gain(n):
@@ -328,7 +333,7 @@ def test_elliptic_odd_dc_unity_even_dc_minus_rp():
 
 
 def test_elliptic_rejects_bad_specs():
-    from filterlab.core.prototype import _elliptic_lp
+    from filterbench.core.prototype import _elliptic_lp
     with pytest.raises(ValueError):
         _elliptic_lp(4, 0.0, 40.0)     # rp must be > 0
     with pytest.raises(ValueError):
@@ -344,7 +349,7 @@ def test_elliptic_rejects_bad_specs():
 def test_bandstop_equals_lp_composition(approx):
     """H_BS(s) must equal H_LP(bw·s/(s²+w0²)) pointwise — verifies the zero
     mapping in _lp_to_bandstop for prototypes with finite jw zeros."""
-    from filterlab.core.prototype import prototype_for_approx
+    from filterbench.core.prototype import prototype_for_approx
     spec = FilterSpec(approx=approx, ftype=FilterType.BANDSTOP, order=3,
                       cutoff_hz=500, cutoff2_hz=2000,
                       rp_db=1.0, rs_db=40, fstop_hz=3000)

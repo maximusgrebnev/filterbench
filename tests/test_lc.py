@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from filterlab.lc import (
+from filterbench.lc import (
     LCElement,
     LCLadder,
     butterworth_g,
@@ -158,7 +158,7 @@ def test_rejects_bad_inputs():
 # S-parameters, image impedances, finite-Q analysis
 # ---------------------------------------------------------------------------
 
-from filterlab.lc import (  # noqa: E402
+from filterbench.lc import (  # noqa: E402
     ladder_abcd,
     ladder_image_impedances,
     ladder_s_params,
