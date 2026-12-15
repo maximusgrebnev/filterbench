@@ -31,7 +31,7 @@ from .core import (
 )
 from .core.tf import format_poly, format_poly_zinv
 from .plotting import plot_design
-from .digital import WINDOWS
+from .digital import DIGITAL_METHODS, WINDOWS
 from .active_cascade import ActiveSynthesisError, active_cascade, user_notch_pz
 
 
@@ -145,7 +145,8 @@ def _build_parser() -> argparse.ArgumentParser:
     fi.add_argument("--time", type=Path, default=None,
                     help="write a step/impulse response figure")
 
-    ii = sub.add_parser("iir", help="design a digital IIR filter (bilinear transform)")
+    ii = sub.add_parser("iir",
+                        help="design a digital IIR filter (s-to-z transform)")
     ii.add_argument("--approx", default="butterworth",
                     choices=[a.value for a in Approximation])
     ii.add_argument("--type", default="lowpass", choices=[f.value for f in FilterType])
@@ -165,6 +166,13 @@ def _build_parser() -> argparse.ArgumentParser:
     ii.add_argument("--fstop", type=float, default=None,
                     help="stopband edge (Hz), required for --order auto")
     ii.add_argument("--fs", type=float, required=True, help="sample rate (Hz)")
+    ii.add_argument("--method", default="bilinear",
+                    choices=list(DIGITAL_METHODS),
+                    help="s-to-z transform: bilinear (default — edges are "
+                         "prewarped onto the unit circle) or a sampled "
+                         "transform (impulse-invariant / step-invariant / "
+                         "matched-z — no prewarping; every critical "
+                         "frequency must lie strictly inside (0, fs/2))")
     ii.add_argument("--plot", type=Path, default=None, help="output PNG path")
     ii.add_argument("--csv", type=Path, default=None,
                     help="write the response sweep to CSV")
@@ -1015,7 +1023,7 @@ def cmd_iir(args: argparse.Namespace) -> int:
             asymmetric=args.asym,
             order_hi=order_hi,
         )
-        dig = design_iir(spec, args.fs)
+        dig = design_iir(spec, args.fs, method=args.method)
     except (ValueError, NotImplementedError, MaxOrderError, OverflowError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -1037,6 +1045,12 @@ def cmd_iir(args: argparse.Namespace) -> int:
     # Exact -Rp / band-edge readout at the digital cutoff.
     r = dig.response(np.array([args.cutoff]))
     print(f"  |H({args.cutoff:g} Hz)| = {r.mag_db[0]:.3f} dB")
+    anchor = dig.info.get("gain_anchor_hz")
+    if anchor is not None:
+        # matched-z: the digital gain equals the analog maximum at this
+        # (analog) frequency — disclose where the anchor sits
+        print(f"  matched-z gain anchor: analog max gain matched at "
+              f"{anchor:.6g} Hz")
 
     if args.csv:
         rr = dig.response()

@@ -638,3 +638,50 @@ def test_step_invariance_rejects_origin_pole():
     with pytest.raises(NotImplementedError, match="origin"):
         step_invariance_zpk(np.array([], dtype=complex),
                             np.array([0.0 + 0j, -1.0 + 0j]), 1.0, FS_S)
+
+
+# ---------------------------------------------------------------------------
+# CLI: the iir subcommand exposes every transform
+# ---------------------------------------------------------------------------
+
+def test_cli_iir_default_is_bilinear(capsys):
+    from filterlab.cli import main
+    rc = main(["iir", "--type", "lowpass", "--order", "4",
+               "--cutoff", "1000", "--fs", "20000"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "bilinear, prewarped" in out      # describe() tag, unchanged
+
+
+@pytest.mark.parametrize("method",
+                         ["impulse-invariant", "step-invariant", "matched-z"])
+def test_cli_iir_method_flag(method, capsys):
+    from filterlab.cli import main
+    rc = main(["iir", "--type", "lowpass", "--order", "4",
+               "--cutoff", "1000", "--fs", "20000", "--method", method])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert method in out                     # describe() carries the method
+    if method == "matched-z":
+        # the anchor is disclosed, not hidden
+        assert "gain anchor" in out
+
+
+def test_cli_iir_sampled_refusal_exits_2(capsys):
+    """A critical frequency at Nyquist under a sampled transform: the
+    core's named refusal must surface as rc 2, not a traceback."""
+    from filterlab.cli import main
+    rc = main(["iir", "--type", "lowpass", "--order", "4",
+               "--cutoff", "10000", "--fs", "20000",
+               "--method", "matched-z"])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "aliases beyond recognition" in err
+
+
+def test_cli_iir_unknown_method_rejected(capsys):
+    """argparse choices gate: an unknown transform never reaches the core."""
+    from filterlab.cli import main
+    with pytest.raises(SystemExit):
+        main(["iir", "--type", "lowpass", "--order", "4",
+              "--cutoff", "1000", "--fs", "20000", "--method", "marten-z"])

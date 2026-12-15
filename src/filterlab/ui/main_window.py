@@ -46,7 +46,7 @@ from ..core import (
     analyze,
     design_prototype,
 )
-from ..digital import WINDOWS, design_fir, design_iir
+from ..digital import DIGITAL_METHODS, WINDOWS, design_fir, design_iir
 
 # Approximations the current engine can synthesize (others shown but disabled).
 _ENABLED = {
@@ -175,9 +175,10 @@ HELP = {
         "Analog — continuous-time (s-plane) filter: Sallen-Key / MFB stages, "
         "LC ladders.\n"
         "Digital IIR — infinite-impulse-response digital filter from an "
-        "analog prototype via the bilinear transform. The cutoff frequencies "
-        "are digital (Hz) and are prewarped so they land exactly where you "
-        "asked. Must be < fs/2.\n"
+        "analog prototype via an s-to-z transform (see the Transform row: "
+        "bilinear prewarps the critical frequencies so they land exactly "
+        "where you asked; the sampled transforms do not). Digital "
+        "frequencies must be < fs/2.\n"
         "Digital FIR — finite-impulse-response windowed-sinc filter: always "
         "stable, linear phase (constant group delay). Highpass/bandstop need "
         "an odd number of taps."
@@ -185,8 +186,26 @@ HELP = {
     "fs": (
         "Sample rate fs (Hz)\n\n"
         "The digital sample rate. All digital frequencies must lie below "
-        "fs/2 (Nyquist). For IIR the bilinear transform maps the analog "
-        "design onto the unit circle at this rate."
+        "fs/2 (Nyquist). For IIR the chosen s-to-z transform maps the "
+        "analog design onto the unit circle at this rate."
+    ),
+    "method": (
+        "s-to-z transform (IIR)\n\n"
+        "How the analog prototype becomes a digital filter.\n"
+        "Bilinear — the default. Warps the whole analog response onto the "
+        "unit circle; the critical frequencies are prewarped so they land "
+        "exactly where you asked. No aliasing, mild frequency distortion "
+        "elsewhere.\n"
+        "Impulse-invariant — samples the analog impulse response: "
+        "h[n] = h_a(nT) exactly. No frequency warping, but anything at or "
+        "above fs/2 aliases.\n"
+        "Step-invariant — the digital step response equals the analog one "
+        "at every sample point (the zero-order-hold equivalent).\n"
+        "Matched-z — maps every analog pole and zero individually, "
+        "z = e^(sT); the gain is matched to the analog filter's maximum "
+        "gain, and the anchor frequency is reported with the design.\n"
+        "The sampled transforms do NOT prewarp: cutoff / stopband edges "
+        "must lie strictly inside (0, fs/2), or the design is refused."
     ),
     "taps": (
         "Number of taps\n\n"
@@ -230,6 +249,23 @@ HELP = {
         "objects with no analog circuit to netlist. The same export is "
         "available headlessly as 'design --spice PATH' on the CLI."
     ),
+}
+
+# One-line chart-caption blurbs per s-to-z transform (IIR domain).
+_METHOD_BLURB = {
+    "bilinear": ("bilinear transform of the analog prototype — critical "
+                 "frequencies prewarped onto the unit circle, so the cutoff "
+                 "lands exactly where you asked."),
+    "impulse-invariant": ("impulse-invariant sampling of the analog "
+                          "prototype — h[n] = h_a(nT) at every sample "
+                          "point; no prewarping, edges at/above fs/2 are "
+                          "refused (they would alias)."),
+    "step-invariant": ("step-invariant sampling — the digital step response "
+                       "equals the analog one at every sample point (the "
+                       "zero-order-hold equivalent)."),
+    "matched-z": ("matched-z — every analog pole and zero maps "
+                  "individually (z = e^(sT)); gain matched to the analog "
+                  "maximum at the disclosed anchor frequency."),
 }
 
 CHART_HELP = (
@@ -482,7 +518,7 @@ class FilterLabWindow(QMainWindow):
 
         self.cb_domain = QComboBox()
         self.cb_domain.addItem("Analog (s-plane)", "analog")
-        self.cb_domain.addItem("Digital IIR (bilinear)", "iir")
+        self.cb_domain.addItem("Digital IIR (s-to-z)", "iir")
         self.cb_domain.addItem("Digital FIR (windowed-sinc)", "fir")
         self.cb_domain.currentIndexChanged.connect(self._on_domain_changed)
         self._row(form, "Domain", self.cb_domain, "domain")
@@ -564,6 +600,11 @@ class FilterLabWindow(QMainWindow):
         self.sp_fs.setValue(48000)
         self.sp_fs.setSuffix(" Hz")
         self._row(form, "Sample rate", self.sp_fs, "fs")
+
+        self.cb_method = QComboBox()
+        for m in DIGITAL_METHODS:
+            self.cb_method.addItem(m, m)
+        self._row(form, "Transform", self.cb_method, "method")
 
         self.sp_taps = QSpinBox()
         self.sp_taps.setRange(1, 9999)
@@ -650,7 +691,7 @@ class FilterLabWindow(QMainWindow):
     # Which parameter rows belong to which domain (key = _row key).
     _ROWS_ANALOG = {"approx", "type", "order", "cutoff", "cutoff2", "rp",
                     "rs", "fstop"}
-    _ROWS_IIR = _ROWS_ANALOG | {"fs"}
+    _ROWS_IIR = _ROWS_ANALOG | {"fs", "method"}
     _ROWS_FIR = {"type", "cutoff", "cutoff2", "fs", "taps", "window"}
 
     def _on_window_changed(self):
@@ -835,7 +876,8 @@ class FilterLabWindow(QMainWindow):
 
             if domain == "iir":
                 spec = self._spec_from_form()
-                dig = design_iir(spec, self.sp_fs.value())
+                dig = design_iir(spec, self.sp_fs.value(),
+                                 method=self.cb_method.currentData())
             else:
                 spec = self._spec_from_form()
                 proto = design_prototype(spec)
@@ -851,13 +893,17 @@ class FilterLabWindow(QMainWindow):
             resp = dig.response()
             self._render_all(dig, resp, dig.info.get("cutoff_hz"), digital=True)
             m = dig.metrics()
-            self.lbl_info.setText(
-                f"{dig.describe()}<br>sections: {m['sections']}, stable: "
-                f"{m['poles_inside_unit_circle']}")
+            info = (f"{dig.describe()}<br>sections: {m['sections']}, stable: "
+                    f"{m['poles_inside_unit_circle']}")
+            anchor = dig.info.get("gain_anchor_hz")
+            if anchor is not None:
+                # matched-z discloses where its gain anchor sits
+                info += (f"<br>gain anchor: analog max gain matched at "
+                         f"{anchor:.6g} Hz")
+            self.lbl_info.setText(info)
+            blurb = _METHOD_BLURB.get(dig.info.get("method", "bilinear"), "")
             self.lbl_chart_desc.setText(
-                "IIR: bilinear transform of the analog prototype (poles "
-                "prewarped onto the unit circle). Pole-zero tab shows the "
-                "z-plane.")
+                f"IIR: {blurb} Pole-zero tab shows the z-plane.")
         except (ValueError, NotImplementedError, MaxOrderError,
                 OverflowError) as e:
             self._fail(e)

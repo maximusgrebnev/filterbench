@@ -56,6 +56,36 @@ def test_iir_mode(win):
     assert "stable: True" in win.lbl_info.text()
 
 
+def test_iir_method_selector(win):
+    """The transform selector shows in the IIR domain only; the default is
+    bilinear (unchanged behavior), and matched-z discloses its gain anchor
+    on the info line."""
+    _set_domain(win, "iir")
+    assert not win.rows["method"].isHidden()
+    assert win.cb_method.currentData() == "bilinear"
+    win.cb_method.setCurrentIndex(win.cb_method.findData("matched-z"))
+    win.on_design()
+    assert "matched-z" in win.lbl_info.text()
+    assert "gain anchor" in win.lbl_info.text()
+    assert "stable: True" in win.lbl_info.text()
+    _set_domain(win, "analog")
+    assert win.rows["method"].isHidden()
+    _set_domain(win, "fir")
+    assert win.rows["method"].isHidden()
+
+
+def test_iir_sampled_nyquist_refusal_shows_red(win):
+    """A sampled transform with a critical frequency at Nyquist: the core's
+    named refusal surfaces as the red caption — no crash, no stale plot."""
+    _set_domain(win, "iir")
+    win.cb_method.setCurrentIndex(
+        win.cb_method.findData("impulse-invariant"))
+    win.sp_cutoff.setValue(24000)                # default fs/2 → aliasing
+    win.on_design()
+    assert "red" in win.lbl_info.text()
+    assert "aliases beyond recognition" in win.lbl_info.text()
+
+
 def test_fir_mode_and_kaiser_beta_visibility(win):
     _set_domain(win, "fir")
     assert win.rows["approx"].isHidden()
