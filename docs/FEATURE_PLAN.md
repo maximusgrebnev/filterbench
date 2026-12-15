@@ -90,7 +90,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ missing · ⛔ out of scope (
 | Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
 | Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I ✅ (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB; **636adc2 — restructured recursion-primary + artifact gate: no order wall, ships any N with ABCD gate ≤1e-8 dB at every order**).  Elliptic / Chebyshev-II **odd n realizable** (d631ed3 + 0a7c6f9 — corrected theorem: the old "not realizable" claim was an artifact of a wrong component census + optimizer stalls on near-degenerate quadratics + an ω-doubling verification bug; odd n admits a **square** system — k tuned resonators + k+1 pure arms, 3k+1 components — with exact closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃] syntheses, ABCD-verified ~1e-11, LP/HP, CLI-wired = Commercial Filter CAD' "Classic LC Tank").  **Even n structurally impossible** (elliptic: S21(0) = 10^(−Rp/20) ∉ {0,1}; Cheb2: S21(∞) = 10^(−Rs/20) ∉ {0,1} — exact proofs, honest refusals).  **Order 5 realizable** (19c9fb0 — no compact closed form, but the square 5×5 system ships as a deterministic numeric solver: fixed-seed multi-start on the coefficient identity + polish + ABCD engine gate, π + T dual, engine errors 1e-7…1e-11, LP/HP, CLI-wired).  Remaining: n≥7 (full-budget probe floors at ~1e-5 — open question, not proof), band forms (LP→BP transform) |
 | Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I BP/BS, resonators at f0, ABCD-verified ≤1.2e-12 dB for n=1..6 × 3 ripples; even-order load theorem survives the mapping) |
-| Singly-terminated / equally-terminated variants | ⬜ missing (Tier 2) |
+| Singly-terminated / equally-terminated variants | ✅ done (9e0f0cb — `singly_terminated.py`: Cauer method I, load/source/current × Butterworth LP/HP/BP/BS; 956379b + 4f73573 — Chebyshev-I all responses, DC theorem refuses even N by name; **a5894fc — ceiling odd N ≤ 33 via sorted factor-tree spectral factor**, worst 2.2e-4 dB, N=35+ refused with measured numbers).  Equally-terminated = current-driven mode ✅; other families (Bessel/Legendre/Gaussian) + complex terminations open |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
 | Coupled-resonator / tubular / cross-coupled / quadruplet / zigzag BP | ⬜ missing (Tier 3 — coupling-matrix synthesis) |
 | Finite-Q analysis (coil Q as series R) | ✅ done (ba78e53 — `LCElement.r_series` + `with_coil_q`; Q→∞ recovers the ideal ladder <1e-6 dB; passivity G_T+|S11|²≤1) |
@@ -272,9 +272,11 @@ defining property always (edge exactness, stability, symmetry, limits).
      construction) in place of B_N; the DC theorem — every lossless LC
      ladder has ABCD(0) = I, so even-N specs with |H(0)| = 1/√(1+ε²) < 1
      are unreachable in all three ST modes and refused with the theorem
-     named; odd order realizable, verified odd N ≤ 17 — measured
-     conditioning ceiling of the monomial-basis spectral factor, 6.7e-9 dB
-     worst, N=19+ refused with the measured numbers; all sides × LP/HP,
+     named; odd order realizable, verified odd N ≤ 33 — the ceiling
+     lifted from 17 by a5894fc (sorted factor-tree spectral factor
+     replaces np.poly's sequential convolution: 13–1200× better across
+     n = 15–35, worst 2.2e-4 dB at n=33, N=35+ refused with the measured
+     numbers); all sides × LP/HP,
      independent np.roots cross-build, grid-free H = 1/P identity,
      Z_t = r0·H + mirror-g carried over digit-for-digit); ST Chebyshev
      bands ✅ (4f73573 — the band transform is family-agnostic (element-
@@ -283,7 +285,9 @@ defining property always (edge exactness, stability, symmetry, limits).
      synthesis math; target 1/(1+eps²·T_N(Omega)²), band edges exactly
      −rp dB; the even-N +rp shift SURVIVES the transform — pinned: BP
      edges at 0 dB, BS |H(0)| = 1 vs the demanded 1/√(1+ε²) — odd
-     prototype order ≤ 17 here too, N=17 verified to 6.7e-9 dB-ohm);
+     prototype order ≤ 33 here too (ceiling rides along — the band
+     mapping does not touch P's coefficients), N=33 verified to 2.2e-4
+     dB-ohm);
      ST other families + complex terminations ⬜; element splitting
      ✅ (089b10f).
 17. **Zmatch** lumped impedance matching: L (double) ✅, Pi/T (triple) ✅
@@ -927,4 +931,16 @@ Design notes worth keeping: (a) the zpk2sos trap is the kind of bug that *ships 
 
 Design notes worth keeping: (a) the disclosure travels with the method — `describe()` already carried the transform tag, so the CLI needed zero new formatting logic for it; the only *new* output is the matched-z anchor line, because that number is otherwise invisible and is the whole gain contract; (b) renaming the domain entry was the honesty fix — "Digital IIR (bilinear)" would have been a lie the moment the selector shipped; (c) no new error handling anywhere: both affordances reuse the refusal channels that already existed (rc 2 / red caption), which is why the diff is small — the core's named refusals are the affordance's error UX.
 
-**Next:** ST other families/complex terminations (rest of #16), multi-band/diplexer proper (blocked on compensator equations existing only in manual figures — needs first-principles derivation), modified impulse/step-invariant variants (manual ~15400); separately, the pre-existing doubly-terminated Chebyshev `LCSynthesisError` at N=25 rp=0.5 deserves its own look.
+**Next:** ST other families/complex terminations (rest of #16), multi-band/diplexer proper (blocked on compensator equations existing only in manual figures — needs first-principles derivation), modified impulse/step-invariant variants (manual ~15400). [Later note: the "doubly-terminated Chebyshev N=25 LCSynthesisError" this line used to list was resolved by 636adc2 — recursion-primary + artifact-gated; the same `np.poly` lesson then lifted the ST Chebyshev ceiling, see the next entry.]
+
+### 2026-12-15 — ST Chebyshev ceiling 17 → 33: the np.poly lesson, again — sorted factor-tree spectral factor (a5894fc)
+
+| Item | Commit | What shipped | Verification anchor |
+|---|---|---|---|
+| Factor-tree spectral factor | a5894fc | `singly_terminated.py` — `_chebyshev1_poly` no longer expands ∏(1 − s/p_k) through np.poly's sequential convolution.  The diagnosis is the LC-Chebyshev wall's (636adc2), verbatim: the ellipse poles spread over \|p\| ∈ [sinh β, cosh β] (~20× at n=29, rp=0.5), and np.poly mixes tiny/huge reciprocal-root scales — measured relative error of the expanded factor at jω vs the root-product ground truth (accurate to 2.3e-13 at every order): 1.16e-3 at n=29, 1.23 at n=35 (**123% — the coefficient vector is garbage there**).  The fix is a balanced binary tree over the linear factors (1 − s/p_k), **sorted by descending \|1/p\|** so like scales meet like scales: measured 13× better than np.poly at n=17, 213× at n=21, 338× at n=25, 1128× at n=29; n=35 drops from 123% to 3.2e-4.  Sorting is the key, not the tree — the unsorted tree tracks np.poly (measured side by side, both columns in the experiment log).  P(0) = 1 exact by construction (every factor's constant term is 1.0). | Ground-truth comparison is a root-form product `np.prod(1 − s/p_k)` evaluated at jω — shares no polynomial arithmetic with either construction; 20001-point sweep over 1e-4…1e4. |
+| Ceiling 17 → 33 | a5894fc | `_ST_CHEB_MAX_ORDER` 17 → 33; refusal message and module/tolerance docstrings carry the new measured numbers; CLI `--st` help + `cmd_design` docstring updated.  The cap is set by **absolute fidelity, not tolerance margin**: the order-aware tolerance grows with coefficient scale, so at n=41 a 252× "margin" coexists with 0.92 dB of error — *past the 0.5 dB ripple itself*.  Measured worst across rp ∈ [0.1, 3] (all shapes × all sides, bands included — the transform passes P's error through unchanged, as documented): 2.2e-4 dB at n=33, ≥ 1100× under tolerance; n=37 error ≥ 10% of the minimum ripple (1.0e-2 dB at rp=0.1); n=41 exceeds the ripple (0.92 dB).  Error growth ~30× per +4 orders. | Full-chain measurement ran the *real* engine (Cauer extraction + ABCD re-analysis via `verify(tol_db=inf)`) at n ∈ {17…41} × rp ∈ {0.1, 0.5, 1, 3} × LP/HP/BP/BS × load/source/current before the cap was chosen — the cap is the last order whose worst error stays ≤ 0.2% of the minimum ripple. |
+| Tests | a5894fc | Cap/fidelity/band-cap/CLI-cap tests rebased to 33 with the new measured bounds; new pin `test_chebyshev1_poly_factor_tree_beats_np_poly` (tree vs root-product truth at n=25: rel < 1e-6 where np.poly measures 1.4e-5 — a regression to sequential accumulation fails with 200× margin); stale ≤17 references in module/test docstrings swept (grep-pinned). | Suite **1884 passed, 14 skipped**; CLI e2e `design --approx chebyshev1 --type lowpass --order 33 --rp 0.5 --lc --st load` → rc 0, verified 1.6e-4 dB, 33 elements out. |
+
+Design notes worth keeping: (a) the experiment was the increment — four constructions (np.poly, unsorted tree, descending-sorted tree, ascending-sorted tree) measured against a ground truth that shares no arithmetic with any of them; the ranking (sorting ≫ tree ≫ np.poly) was not guessable from conditioning theory alone, and the unsorted-tree result killed the tempting "just use a tree" story; (b) the cap lesson generalizes: a *relative* margin over a scale-aware tolerance can be huge while the absolute error exceeds the spec's own ripple — fidelity caps must be set against the spec being approximated, which here meant comparing to rp, not to the tolerance law; (c) root-rescaling and longdouble failed under the old sequential construction (documented before this increment) — the basis *representation* was never the problem, the accumulation *order* was; (d) the docs' "Next:" pointers rot: the N=25 LC wall pointer in the previous entry's Next: line was already stale (resolved by 636adc2 two entries ago) — annotated in place with a later note rather than silently rewritten, keeping the append-only history honest.
+
+**Next:** ST other families/complex terminations (rest of #16 — Bessel/Legendre/Gaussian ST need their own spectral factors; complex terminations absorb reactive source/load per the manual's impedance-matching note), multi-band/diplexer proper (blocked on compensator equations existing only in manual figures — needs first-principles derivation), modified impulse/step-invariant variants (manual ~15400).
