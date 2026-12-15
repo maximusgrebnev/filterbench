@@ -129,15 +129,26 @@ The parity that makes the split exact is the same — but only for ODD N:
      edges at 0 dB where the spec demands −rp dB (T_N(±1)² = 1 for every
      N).  Odd N is the realizable band family too.
 
-Precision ceiling (measured, not assumed): the monomial-basis expansion
-prod(1 − s/p_k) is the limiting step — the direct product form reproduces
-|P(jw)|² to 2.3e-13 at every order, while the expanded coefficients drift
-(closed-form re-check: 2.8e-9 dB at N=15, 6.7e-9 at N=17, 2.9e-6 at N=21,
-1.0e-4 at N=25, 9.0e-3 at N=29 for rp=0.5).  ST Chebyshev-I is therefore
-verified for odd N ≤ 17 with a ≥ 25× tolerance margin, and higher orders
-are refused with the measured numbers — root-rescaling and longdouble were
-tried and do not fix the basis representation (longdouble is also
-platform-dependent: 64-bit on the target Windows builds).
+Precision ceiling (measured, not assumed): the expansion prod(1 − s/p_k)
+is the limiting step, and the *order of multiplication* matters — the
+ellipse poles spread over |p| ∈ [sinh β, cosh β] (a factor of ~20 at
+n=29, rp=0.5), so np.poly's sequential convolution mixes tiny and huge
+reciprocal-root scales and loses digits badly (relative error of the
+expanded factor at jw reaches 123% at n=35 — the coefficient vector is
+garbage there).  The spectral factor is therefore built by a balanced
+binary tree over the linear factors (1 − s/p_k), largest |1/p| first:
+like scales meet like scales.  Measured against the root-product ground
+truth (accurate to 2.3e-13 at every order): 13x better than np.poly at
+n=17, 213x at n=21, 338x at n=25, 1128x at n=29; n=35 drops from 123%
+to 3.2e-4.  ST Chebyshev-I is therefore verified for odd N ≤ 33 —
+measured re-analysis fidelity ≤ 2.2e-4 dB across rp ∈ [0.1, 3] dB
+(worst at n=33, ≥ 1100x under the order-aware tolerance) — and higher
+orders are refused with the measured numbers (the error grows ~30x per
++4 orders: 1.0e-2 dB at n=37 rp=0.1, 0.92 dB at n=41 — past the ripple
+itself).  Root-rescaling and longdouble were tried under the old
+sequential construction and did not fix the basis representation
+(longdouble is also platform-dependent: 64-bit on the target Windows
+builds); the tree construction is the fix.
 
 Verification chain (every synthesis re-analyzes itself before returning):
   * the Cauer quotients reconstruct A + B (load) / A + C (source) = P
@@ -199,7 +210,7 @@ load-side engine holds to 1.2e-15), verified in dB-ohm with the same
 order-aware tolerance.
 
 Scope: Butterworth (all orders, all sides, all four responses) and
-Chebyshev-I (odd order ≤ 17, all three sides, all four responses — the
+Chebyshev-I (odd order ≤ 33, all three sides, all four responses — the
 band ladders are the band transform of the ST Chebyshev prototype, same
 g-tables, same verify chain).  Other families are roadmap — not stubbed with
 unverified formulas.  Finite-Q / E-series / Monte-Carlo analysis rides on
@@ -233,7 +244,7 @@ _SIDES = ("load", "source", "current")
 _SERIES_KINDS = ("L_series", "C_series")
 _SHUNT_KINDS = ("C_shunt", "L_shunt")
 _APPROX = ("butterworth", "chebyshev1")
-_ST_CHEB_MAX_ORDER = 17
+_ST_CHEB_MAX_ORDER = 33
 
 
 class STSynthesisError(ValueError):
@@ -351,10 +362,12 @@ def _chebyshev1_poly(n: int, eps: float) -> np.ndarray:
     root has a negative real part by construction (the LHP half needs no
     root-finding).
 
-    Precision: the monomial-basis expansion prod(1 − s/p_k) is the limiting
-    step (measured in the module docstring — ceiling odd n ≤ 17, enforced by
-    `_check_st_family`).  The Cauer fraction needs coefficients, so the
-    (accurate) direct-product form plays no part in synthesis.
+    Precision: the expansion prod(1 − s/p_k) is the limiting step, and the
+    order of multiplication decides how many digits survive (measured in
+    the module docstring — ceiling odd n ≤ 33, enforced by
+    `_check_st_family`).  The Cauer fraction needs coefficients, but the
+    coefficients are built factor-tree-wise, never by np.poly's sequential
+    convolution (the root-product ground truth plays no part in synthesis).
     """
     if n % 2 == 0:
         raise STSynthesisError(
@@ -366,12 +379,27 @@ def _chebyshev1_poly(n: int, eps: float) -> np.ndarray:
     k = np.arange(1, n + 1)
     theta = (2 * k - 1) * np.pi / (2 * n)
     roots = -np.sinh(beta) * np.sin(theta) + 1j * np.cosh(beta) * np.cos(theta)
-    # np.poly gives the monic prod(s - p_k); the ascending reversal scaled
-    # by its constant term is prod(1 - s/p_k), whose P(0) = 1 is exact for
-    # odd n (spec(0) = 1 + eps^2 T_n(0)^2 = 1).  The roots are LHP by
-    # construction (sin θ > 0 on (0, π)) — no runtime half-selection to get
-    # wrong; the ladder's own verify() re-checks the spec end to end.
-    P = np.real(np.poly(roots)[::-1])
+    # Linear factors (1 − s/p_k) in ascending s.  Sorted by descending
+    # |1/p| so the tree convolves like-magnitude factors together: the
+    # ellipse poles span |p| ∈ [sinh β, cosh β], and mixing a |1/p| ~ 20
+    # factor with a |1/p| ~ 1 one is exactly what makes np.poly's
+    # accumulation lose digits at high order (measured: 13x..1200x worse
+    # than this construction across n = 15..35).  The roots are LHP by
+    # construction (sin θ > 0 on (0, π)) — no runtime half-selection to
+    # get wrong; the ladder's own verify() re-checks the spec end to end.
+    fac = [np.array([1.0, -1.0 / r], dtype=complex) for r in roots]
+    fac.sort(key=lambda f: -abs(f[1]))
+    while len(fac) > 1:
+        merged = [np.convolve(fac[i], fac[i + 1])
+                  for i in range(0, len(fac) - 1, 2)]
+        if len(fac) % 2:
+            merged.append(fac[-1])
+        fac = merged
+    # P(0) = prod(1 − 0/p_k) = 1 exactly — every factor's constant term is
+    # 1.0, so the product's is too; the division documents the invariant
+    # and is a no-op.  np.real drops the ~1e-16·scale imaginary residue of
+    # the conjugate-pair structure (the exact product is real).
+    P = np.real(fac[0])
     return P / P[0]
 
 
@@ -380,11 +408,13 @@ def _chebyshev1_tol_db(n: int, eps: float) -> float:
 
     Same shape as the Butterworth law but a 1e3 divisor: the Chebyshev
     spectral factor's coefficients grow faster with n (the ellipse poles
-    spread over |p| ∈ [sinh β, cosh β]), and the measured fidelity degrades
-    accordingly (2.8e-9 dB at n=15, 6.7e-9 at n=17 for rp=0.5).  The
-    divisor keeps ≥ 25× margin over the measured error across the verified
-    odd-n ≤ 17 ceiling for rp ∈ [0.1, 3] dB; a genuine synthesis bug errs
-    by O(rp..100) dB and is caught with wide margin at every order.
+    spread over |p| ∈ [sinh β, cosh β]).  Under the factor-tree
+    construction the measured fidelity is far below the old sequential
+    numbers (4.9e-10 dB at n=17 rp=0.5, 3.0e-7 at n=25, 2.2e-4 at n=33),
+    so the divisor now keeps ≥ 475x margin over the measured error across
+    the verified odd-n ≤ 33 ceiling for rp ∈ [0.1, 3] dB — the 25x floor
+    is the design rule, not the measured value.  A genuine synthesis bug
+    errs by O(rp..100) dB and is caught with wide margin at every order.
     """
     scale = float(np.max(np.abs(_chebyshev1_poly(n, eps))))
     return 1e-9 * max(1.0, scale / 1e3)
@@ -418,11 +448,12 @@ def _check_st_family(approx: str, n: int,
     if n > _ST_CHEB_MAX_ORDER:
         raise ValueError(
             f"singly-terminated Chebyshev-I is verified for odd order ≤ "
-            f"{_ST_CHEB_MAX_ORDER} (measured re-analysis fidelity ≤ 6.7e-9 "
-            f"dB there); beyond, the monomial-basis spectral factor loses "
-            f"double-precision digits (measured closed-form re-check at "
-            f"rp=0.5: 2.9e-6 dB at n=21, 1.0e-4 dB at n=25, 9.0e-3 dB at "
-            f"n=29) and the Cauer quotients inherit it — use odd order ≤ "
+            f"{_ST_CHEB_MAX_ORDER} (measured re-analysis fidelity ≤ "
+            f"2.2e-4 dB across rp ∈ [0.1, 3] dB there, ≥ 1100× under the "
+            f"order-aware tolerance); beyond, the coefficient→Cauer chain "
+            f"degrades ~30× per +4 orders (measured: 1.0e-2 dB at n=37 "
+            f"rp=0.1, 6.7e-3 at n=37 rp=0.5, 0.92 dB at n=41 — past the "
+            f"ripple itself) and the g-values inherit it — use odd order ≤ "
             f"{_ST_CHEB_MAX_ORDER}, or Butterworth ST (verified to N=30).")
 
 
@@ -791,7 +822,7 @@ class STBandLadder:
     The highpass prototype plays no part: a *band* response is the
     lowpass characteristic polynomial composed with the band mapping,
     H(s) = 1/P(Omega(s)) with P = B_N (Butterworth) or the Chebyshev-I
-    spectral factor (``approx="chebyshev1"``, odd prototype order ≤ 17),
+    spectral factor (``approx="chebyshev1"``, odd prototype order ≤ 33),
     and both voltage-driven sides realize the identical H(s) (the mirror
     theorem at band level), the networks being duals.
 
@@ -1107,7 +1138,7 @@ def st_lowpass_g(n: int, side: str, approx: str = "butterworth",
     side="current" shares the "load" g-table (J-dual: the transimpedance
     requirement C + D reads off the same continued fraction); its kinds are
     the load-side kinds dualized in place, so the ladder starts shunt.
-    ``approx`` "chebyshev1" (odd order ≤ 17) swaps B_N for the Chebyshev-I
+    ``approx`` "chebyshev1" (odd order ≤ 33) swaps B_N for the Chebyshev-I
     spectral factor — same continued fraction, same side rules.
     """
     _check_order_side(n, side)
@@ -1141,7 +1172,7 @@ def st_lowpass(n: int, r0: float, fc: float, side: str,
     transimpedance Z_t = V_out/I_src (dB-ohm).
     ``side`` "source": R_S = r0, R_L = ∞ (open load).
     ``approx`` "butterworth": target 1/(1+(w/wc)^2N); "chebyshev1"
-    (odd order ≤ 17, ``rp_db`` ripple): 1/(1+eps²·T_N(w/wc)²) — the DC
+    (odd order ≤ 33, ``rp_db`` ripple): 1/(1+eps²·T_N(w/wc)²) — the DC
     theorem refuses even orders, see the module docstring.
     """
     _check_order_side(n, side)
@@ -1220,7 +1251,7 @@ def st_bandpass(n: int, r0: float, f1: float, f2: float,
     J-dual of the load side).  Realized order = 2·n; the verified metric
     for the voltage-driven sides is |H|² = 1/(1+|P(Omega)|²),
     Omega = (w²−w0²)/(B·w).  ``approx`` "chebyshev1" (odd prototype order
-    ≤ 17, ``rp_db`` ripple) swaps B_N for the Chebyshev-I spectral factor —
+    ≤ 33, ``rp_db`` ripple) swaps B_N for the Chebyshev-I spectral factor —
     the DC theorem carries over (the band transform preserves the even-N
     +rp shift; see the module docstring).
     """

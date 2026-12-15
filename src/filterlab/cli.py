@@ -93,7 +93,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="emit a passive LC ladder (Butterworth lowpass/highpass)")
     d.add_argument("--st", default=None, choices=["load", "source", "current"],
                    help="singly-terminated LC ladder (Butterworth LP/HP/"
-                         "BP/BS + Chebyshev-I LP/HP/BP/BS, odd order <= 17 "
+                         "BP/BS + Chebyshev-I LP/HP/BP/BS, odd order <= 33 "
                          "for Chebyshev — even order is impossible: the DC "
                          "theorem; see the singly_terminated docstring): "
                          "'load' = R_S 0 (shorted — ideal voltage source) "
@@ -453,7 +453,7 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
     mapped frequency — P = B_N (Butterworth) or the Chebyshev-I spectral
     factor.  Chebyshev-I (all four responses) verifies against
     1/(1+eps²·T_N(·)²) — LP: T_N(w/wc), HP: T_N(wc/w), bands: T_N(Omega) —
-    odd order ≤ 17; the DC theorem refuses even orders (cmd_design gates it
+    odd order ≤ 33; the DC theorem refuses even orders (cmd_design gates it
     with rc 2).
     """
     from .lc_band import BandTransformError

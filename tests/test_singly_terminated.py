@@ -49,8 +49,9 @@ spectral factorization (the engine uses the explicit ellipse pole formula);
 the exact spec 1/(1+eps²·T_N²) on a four-decade grid for all sides × both
 responses (≤ 1.1e-12 dB for N ≤ 9); the grid-free identity H = 1/P(s); the
 cross-identities Z_t = r0·H(load), H(source) = H(load), and the mirror
-g_source = reverse(g_load); the measured conditioning ceiling (odd N ≤ 17,
-6.7e-9 dB worst — N=19 refused with the measured numbers).
+g_source = reverse(g_load); the measured conditioning ceiling (odd N ≤ 33
+under the factor-tree spectral factor, 2.2e-4 dB worst — N=35 refused with
+the measured numbers).
 
 Chebyshev-I bands inherit all of it: the band transform acts element-wise
 on *normalized* immittances, so the g-tables, side rules, J-dual current
@@ -62,7 +63,7 @@ spectral factor; the band spec 1/(1+eps²·T_N(Omega)²) built from the
 definition (T_N by recurrence, Omega inline in Hz and in s) for all sides ×
 both responses; band-edge anchors |metric| = −rp / 20·log10(r0) − rp
 exactly (|Omega| = 1 at the edges, T_N(±1)² = 1); grid-free
-H = 1/P(Omega(s)); the N ≤ 17 ceiling on bands (6.7e-9 dB-ohm worst).
+H = 1/P(Omega(s)); the N ≤ 33 ceiling on bands (2.2e-4 dB-ohm worst).
 """
 from __future__ import annotations
 
@@ -893,7 +894,7 @@ def test_cli_bandstop_source(capsys):
 
 
 def test_cli_band_st_refuses_non_butterworth(capsys):
-    # Chebyshev-I bands are now WIRED (odd prototype order ≤ 17) — the
+    # Chebyshev-I bands are now WIRED (odd prototype order ≤ 33) — the
     # refusal below is for the truly-unsupported families
     from filterlab.cli import main
     rc = main(["design", "--approx", "bessel", "--type", "bandpass",
@@ -1501,7 +1502,7 @@ def test_cli_current_band_refuses_undefined_tools(capsys):
 
 
 # ---------------------------------------------------------------------------
-# Chebyshev-I — odd order only (the DC theorem), measured ceiling N <= 17.
+# Chebyshev-I — odd order only (the DC theorem), measured ceiling N <= 33.
 #
 # The synthesis is the SAME Cauer continued fraction with the Chebyshev-I
 # spectral factor P of 1 + eps^2 T_N(s/j)^2 in place of B_N (P(0) = 1 for
@@ -1703,35 +1704,77 @@ def test_chebyshev1_dc_theorem_even_order():
 
 
 def test_chebyshev1_order_cap():
-    """Odd N <= 17 verified (measured worst 6.7e-9 dB at N=17 rp=0.5,
-    1.8e-8 at N=17 rp=3); N=19 refused with the measured numbers."""
+    """Odd N <= 33 verified (measured worst 2.2e-4 dB at N=33 rp=0.5,
+    3.0e-7 at N=25, 8.0e-6 at N=29); N=35 refused with the measured
+    numbers — the refusal quotes the degradation past the ceiling, where
+    the error grows ~30x per +4 orders and passes the ripple itself."""
     for rp_db in (0.5, 3.0):
-        lad = st_lowpass(17, 50.0, 1000.0, "load", "chebyshev1", rp_db)
-        assert lad.verify() <= 1e-7
-    hp = st_highpass(17, 75.0, 500.0, "current", "chebyshev1", 0.5)
-    assert hp.verify() <= 1e-7
-    with pytest.raises(ValueError, match=r"verified for odd order ≤ 17"):
-        st_lowpass(19, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+        for n, bound in ((17, 5e-9), (25, 2.5e-6), (29, 7e-5),
+                         (33, 1.1e-3)):
+            lad = st_lowpass(n, 50.0, 1000.0, "load", "chebyshev1", rp_db)
+            assert lad.verify() <= bound
+    hp = st_highpass(33, 75.0, 500.0, "current", "chebyshev1", 0.5)
+    assert hp.verify() <= 1.1e-3
+    with pytest.raises(ValueError, match=r"verified for odd order ≤ 33"):
+        st_lowpass(35, 50.0, 1000.0, "load", "chebyshev1", 0.5)
     msg = ""
     try:
-        st_lowpass(19, 50.0, 1000.0, "load", "chebyshev1", 0.5)
+        st_lowpass(35, 50.0, 1000.0, "load", "chebyshev1", 0.5)
     except ValueError as e:
         msg = str(e)
-    assert "2.9e-6" in msg and "1.0e-4" in msg   # the measured degradation
+    assert "1.0e-2" in msg and "0.92" in msg   # the measured degradation
     # the tolerance law keeps >= 25x margin over the measured worst error
-    # (6.7e-9 dB at N=17 rp=0.5 -> tol 2.4e-7)
-    assert _chebyshev1_tol_db(17, _chebyshev1_eps(0.5)) >= 1e-7
+    # (2.2e-4 dB at N=33 rp=0.5 -> tol 0.243, margin ~1100x)
+    assert _chebyshev1_tol_db(33, _chebyshev1_eps(0.5)) >= 1e-2
 
 
 def test_chebyshev1_high_order_fidelity():
-    """The fidelity law across the ceiling (measured: 5.9e-12 @ N=11,
-    2.8e-9 @ N=15, 6.7e-9 @ N=17 for rp=0.5; same shape at rp=3)."""
+    """The fidelity law across the ceiling (factor-tree construction;
+    measured rp=0.5: 5.9e-12 @ N=11, ~1e-9 @ N=15-17, 1.4e-8 @ N=21,
+    3.0e-7 @ N=25, 8.0e-6 @ N=29, 2.1e-4 @ N=33; same shape at rp=3).
+    Bounds sit 5-9x over the measured worst across rp ∈ {0.5, 3} — a
+    regression that grows the error 5x fails here long before verify()'s
+    order-aware tolerance would notice."""
     r0, fc = 50.0, 1000.0
+    bounds = {11: 1e-7, 13: 1e-7, 15: 1e-7, 17: 1e-7,
+              21: 1e-7, 25: 2.5e-6, 29: 7e-5, 33: 1.1e-3}
     for rp_db in (0.5, 3.0):
-        for n in (11, 13, 15, 17):
+        for n, bound in bounds.items():
             for side in ("load", "current"):
                 lad = st_lowpass(n, r0, fc, side, "chebyshev1", rp_db)
-                assert lad.verify() <= 1e-7
+                assert lad.verify() <= bound
+    # bands inherit the law (the transform acts on normalized immittances):
+    # measured BP/BS worst 2.2e-4 dB at N=33 — same bound
+    for rp_db in (0.5, 3.0):
+        bp = st_bandpass(33, 50.0, 800.0, 2000.0, "load", "chebyshev1", rp_db)
+        assert bp.verify() <= 1.1e-3
+
+
+def test_chebyshev1_poly_factor_tree_beats_np_poly():
+    """The spectral factor's construction is load-bearing: np.poly's
+    sequential convolution loses digits at high order (the ellipse poles
+    spread over |p| ~ 20x at n=29), the sorted factor tree does not.
+    Pinned against the root-product ground truth (accurate to 2.3e-13 at
+    every order): at n=25 the tree measures ~6e-8 relative where np.poly
+    measures ~1.4e-5 — a regression to sequential accumulation fails here
+    with 200x margin, long before verify()'s order-aware tolerance would
+    notice at any order the gate allows."""
+    eps = _chebyshev1_eps(0.5)
+    n = 25
+    P = _chebyshev1_poly(n, eps)
+    beta = math.asinh(1.0 / eps) / n
+    k = np.arange(1, n + 1)
+    th = (2 * k - 1) * np.pi / (2 * n)
+    roots = -np.sinh(beta) * np.sin(th) + 1j * np.cosh(beta) * np.cos(th)
+    Om = np.geomspace(1e-3, 1e3, 4001)
+    s = 1j * Om
+    truth = np.prod(1.0 - s[None, :] / roots[:, None], axis=0)
+    got = np.polyval(P[::-1], s)
+    rel = float(np.max(np.abs(got / truth - 1.0)))
+    assert rel < 1e-6
+    # and the normalization invariant: P(0) = 1 exactly (every factor's
+    # constant term is 1.0, so the product's is too)
+    assert P[0] == 1.0
 
 
 def test_chebyshev1_family_and_rp_gates():
@@ -1863,10 +1906,10 @@ def test_cli_chebyshev_even_order_refused(capsys):
 def test_cli_chebyshev_cap_refused(capsys):
     from filterlab.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "lowpass",
-               "--order", "19", "--cutoff", "1000", "--rp", "0.5",
+               "--order", "35", "--cutoff", "1000", "--rp", "0.5",
                "--lc", "--st", "load", "--r0", "50"])
     assert rc == 2
-    assert r"verified for odd order ≤ 17" in capsys.readouterr().err
+    assert r"verified for odd order ≤ 33" in capsys.readouterr().err
 
 
 def test_cli_chebyshev_auto_order_refuses_even(capsys):
@@ -1903,7 +1946,7 @@ def test_cli_chebyshev_st_refuses_undefined_tools(capsys):
 # unchanged: odd prototype order only (the even-N +rp shift survives the
 # transform — bandstop |H(0)| = 1 where the spec demands 1/sqrt(1+eps²),
 # bandpass edges at 0 dB where the spec demands −rp dB, since T_N(±1)² = 1
-# for every N), measured ceiling N ≤ 17.  The band spec is the LP spec at
+# for every N), measured ceiling N ≤ 33.  The band spec is the LP spec at
 # the mapped frequency: |H|² = 1/(1 + eps²·T_N(Omega)²), Omega =
 # (w²−w0²)/(B·w) (BP) or B·w/(w0²−w²) (BS); current side + 20·log10(r0)
 # dB-ohm.  Omega mappings below are written inline from the definition (Hz
@@ -2176,17 +2219,21 @@ def test_chebyshev_band_dc_theorem_even_order():
 
 
 def test_chebyshev_band_order_cap():
-    """Odd N ≤ 17 verified on bands (measured worst 6.7e-9 dB-ohm at N=17);
-    N=19 refused with the measured numbers."""
+    """Odd N ≤ 33 verified on bands (measured worst 2.2e-4 dB-ohm at N=33);
+    N=35 refused with the measured numbers."""
     r0, f1, f2 = 50.0, 900.0, 1100.0
     for rp_db in (0.5, 3.0):
         for side in ("load", "current"):
             bp = st_bandpass(17, r0, f1, f2, side, "chebyshev1", rp_db)
             bs = st_bandstop(17, r0, f1, f2, side, "chebyshev1", rp_db)
-            assert bp.verify() <= 1e-7
-            assert bs.verify() <= 1e-7
-    with pytest.raises(ValueError, match=r"verified for odd order ≤ 17"):
-        st_bandpass(19, r0, f1, f2, "load", "chebyshev1", 0.5)
+            assert bp.verify() <= 1e-8
+            assert bs.verify() <= 1e-8
+            bp = st_bandpass(33, r0, f1, f2, side, "chebyshev1", rp_db)
+            bs = st_bandstop(33, r0, f1, f2, side, "chebyshev1", rp_db)
+            assert bp.verify() <= 1.1e-3
+            assert bs.verify() <= 1.1e-3
+    with pytest.raises(ValueError, match=r"verified for odd order ≤ 33"):
+        st_bandpass(35, r0, f1, f2, "load", "chebyshev1", 0.5)
 
 
 def test_chebyshev_band_structural_gates():
@@ -2280,10 +2327,10 @@ def test_cli_chebyshev_st_bandstop_current(capsys):
 def test_cli_chebyshev_band_cap_refused(capsys):
     from filterlab.cli import main
     rc = main(["design", "--approx", "chebyshev1", "--type", "bandstop",
-               "--order", "19", "--cutoff", "900", "--cutoff2", "1100",
+               "--order", "35", "--cutoff", "900", "--cutoff2", "1100",
                "--rp", "0.5", "--lc", "--st", "load", "--r0", "50"])
     assert rc == 2
-    assert r"verified for odd order ≤ 17" in capsys.readouterr().err
+    assert r"verified for odd order ≤ 33" in capsys.readouterr().err
 
 
 def test_cli_chebyshev_band_refuses_undefined_tools(capsys):
