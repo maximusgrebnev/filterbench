@@ -392,7 +392,7 @@ HELP: dict[str, str] = {
         "and Right Context Help (<b>Shift+F1</b>) toolbar buttons to toggle sidebars."
     ),
     "theme": (
-        "<b>Visual Theme</b>: switch between Dark (Navy), Dark Gray, Light, and Light Gray palettes "
+        "<b>Visual Theme</b>: switch between Dark, Dark Gray, Light, and Light Gray palettes "
         "across all panels, schematics, charts, and documentation."
     ),
     "bode_view": (
@@ -1491,7 +1491,7 @@ class FilterBenchWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # --- Top Unified Xcode 27 Toolbar -----------------------------------
+        # --- Top Unified Toolbar --------------------------------------------
         header = QFrame(self)
         header.setObjectName("HeaderBar")
         header.setFixedHeight(48)
@@ -1499,7 +1499,7 @@ class FilterBenchWindow(QMainWindow):
         hlay.setContentsMargins(10, 6, 10, 6)
         hlay.setSpacing(6)
 
-        # Xcode-style Left Sidebar Toggle at far-left edge (crisp vector icon)
+        # Left Sidebar Toggle at far-left edge (crisp vector icon)
         self.btn_toggle_left = QPushButton("", header)
         self.btn_toggle_left.setObjectName("ToolButton")
         self.btn_toggle_left.setCheckable(True)
@@ -1516,7 +1516,7 @@ class FilterBenchWindow(QMainWindow):
         lbl_brand.setToolTip(f"FilterBench v{__version__}")
         hlay.addWidget(lbl_brand)
 
-        # Xcode-style Play / Synthesize trigger right in the toolbar
+        # Play / Synthesize trigger right in the toolbar
         self.btn_run_toolbar = QPushButton("▶", header)
         self.btn_run_toolbar.setObjectName("RunButton")
         self.btn_run_toolbar.setFixedSize(30, 26)
@@ -1598,7 +1598,7 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.btn_del_preset, "preset")
         hlay.addWidget(self.btn_del_preset)
 
-        # Center Xcode Activity / Build-Status Pill
+        # Center Activity / Build-Status Pill
         self.activity_pill = QFrame(header)
         self.activity_pill.setObjectName("ActivityPill")
         self.activity_pill.setFixedHeight(28)
@@ -1612,7 +1612,7 @@ class FilterBenchWindow(QMainWindow):
         act_lay.addWidget(self.lbl_activity, 1)
         hlay.addWidget(self.activity_pill, 1)
 
-        # Layout switcher pills inside Xcode recessed SegTrack
+        # Layout switcher pills inside recessed SegTrack
         seg_lay_track = QFrame(header)
         seg_lay_track.setObjectName("SegTrack")
         seg_lay_track.setFixedHeight(28)
@@ -1656,7 +1656,7 @@ class FilterBenchWindow(QMainWindow):
         self.btn_settings.clicked.connect(self.open_settings)
         hlay.addWidget(self.btn_settings)
 
-        # Xcode-style Right Inspector / Context Help Sidebar Toggle at far-right edge (crisp vector icon)
+        # Right Inspector / Context Help Sidebar Toggle at far-right edge (crisp vector icon)
         self.btn_context_help = QPushButton("", header)
         self.btn_context_help.setObjectName("ToolButton")
         self.btn_context_help.setCheckable(True)
@@ -5082,7 +5082,7 @@ class FilterBenchWindow(QMainWindow):
             self._docs_dialog.apply_language(lang)
 
     # ------------------------------------------------------------------
-    # Application Settings (Xcode-Style Dialog + Persistent Preferences)
+    # Application Settings (Grouped-Card Dialog + Persistent Preferences)
     # ------------------------------------------------------------------
 
     def _sync_settings_menu_checks(self) -> None:
@@ -5201,7 +5201,7 @@ class FilterBenchWindow(QMainWindow):
             self._rebuild_current_schematic()
 
     def open_settings(self) -> None:
-        """Open the Xcode-style FilterBench Settings dialog."""
+        """Open the FilterBench Settings dialog."""
         if self._settings_dialog is None:
             self._settings_dialog = SettingsDialog(self._settings, self._pal, self)
             self._settings_dialog.settings_changed.connect(self.apply_settings)

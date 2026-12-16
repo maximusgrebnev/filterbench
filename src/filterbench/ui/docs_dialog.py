@@ -140,15 +140,15 @@ def _overview_html() -> str:
       <li><b>IDE Left &amp; Right Sidebar Toggles</b>: Use the top-left <b>Left Sidebar</b>
           (<code>Ctrl/Cmd+B</code>) and top-right <b>Right Context Help</b> (<code>Shift+F1</code>)
           toolbar buttons to show or hide sidebars. All splitter dividers are freely draggable.</li>
-      <li><b>Xcode-Style Settings (<code>Ctrl/Cmd+,</code>)</b>: Open <b>Settings</b> from the top
+      <li><b>Settings (<code>Ctrl/Cmd+,</code>)</b>: Open <b>Settings</b> from the top
           menu bar or toolbar gear icon to customize <b>Interface Language (EN / RU)</b>, color theme,
           default layout, reference impedance <code>R0</code>, component display precision (3/4/5 digits),
           ringing settling band (1% / 2% / 5%), auto-synthesize, auto-save, and filename timestamping.</li>
       <li><b>Live EN / RU Interface &amp; Help Localization</b>: Switch instantaneously between English
           and Russian via <b>Settings → Language</b> without restarting. Preset names, SI units,
           E-series (<code>E6</code>–<code>E96</code>), CLI commands, and export filenames remain in English.</li>
-      <li><b>Four Calibrated Themes</b>: Switch anytime between <b>Dark (Xcode)</b>,
-          <b>Dark Gray</b>, <b>Light (Xcode)</b>, and <b>Light Gray</b>.</li>
+      <li><b>Four Calibrated Themes</b>: Switch anytime between <b>Dark</b>,
+          <b>Dark Gray</b>, <b>Light</b>, and <b>Light Gray</b>.</li>
       <li><b>Sync, Validation &amp; One-Click Fixes</b>: The top status strip shows green when synced,
           amber when parameters have changed (press <code>▶</code> or <code>Ctrl/Cmd+Return</code>),
           and highlights invalid fields in red with a recommended value and one-click fix button.</li>

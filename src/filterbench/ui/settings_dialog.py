@@ -1,9 +1,9 @@
-"""Xcode 26/27-style Settings dialog for FilterBench.
+"""Grouped-card Settings dialog for FilterBench.
 
-Matches modern macOS / Xcode grouped-card Settings UI:
+Features modern grouped-card Settings UI:
   • Section headers above rounded cards with 1px hairline dividers
   • Primary title + subtle muted description on the left
-  • iOS pill ToggleSwitch controls and clean borderless up/down chevron selectors on the right
+  • Pill ToggleSwitch controls and clean borderless up/down chevron selectors on the right
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from .theme import DARK_PALETTE, THEME_ORDER, THEMES, build_qss
 
 
 class SettingsDialog(QDialog):
-    """Modern Xcode-style grouped Settings dialog with live apply."""
+    """Modern grouped-card Settings dialog with live apply."""
 
     settings_changed = Signal(object)
 
@@ -87,7 +87,7 @@ class SettingsDialog(QDialog):
                 "Switch UI, Context Help, and Documentation between English and Russian. Preset names, units, E-series, and filenames remain in English.",
                 self.cb_language,
             ),
-            ("Color Theme", "Switch between Xcode Midnight Dark, Dark Gray, Clean Light, and Light Gray.", self.cb_theme),
+            ("Color Theme", "Switch between Dark, Dark Gray, Light, and Light Gray.", self.cb_theme),
             ("Default Panel Layout", "Preferred arrangement for Circuit Schematic/BOM/Logs and Analysis Charts.", self.cb_layout),
             ("Show Left Inspector on Startup", "Keep the filter specification & real-world parts sidebar open.", self.sw_left_pane),
             ("Show Right Context Help on Startup", "Display live hover/focus engineering reference beside the workbench.", self.sw_right_pane),

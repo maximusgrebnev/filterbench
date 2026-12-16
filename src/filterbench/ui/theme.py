@@ -1,10 +1,10 @@
-"""Modern Xcode 26/27 ("Liquid Glass" macOS IDE) themes for FilterBench's PySide6 GUI.
+"""Modern calibrated desktop IDE themes for FilterBench's PySide6 GUI.
 
 Provides four calibrated palettes:
-- ``dark``       — Xcode Midnight Dark (Apple System Blue #0A84FF)
-- ``dark_gray``  — Xcode Graphite Dark (Neutral Studio Charcoal)
-- ``light``      — Xcode Clean Light (Apple System Blue #007AFF)
-- ``light_gray`` — Xcode Studio Aluminum (Low-Glare Light Gray)
+- ``dark``       — Midnight Dark (System Blue #0A84FF)
+- ``dark_gray``  — Graphite Dark (Neutral Studio Charcoal)
+- ``light``      — Clean Light (System Blue #007AFF)
+- ``light_gray`` — Studio Aluminum (Low-Glare Light Gray)
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _asset_url(name: str) -> str:
 
 DARK_PALETTE = {
     "name": "dark",
-    "label": "Dark (Xcode)",
+    "label": "Dark",
     "is_dark": True,
     "window_bg": "#141519",
     "panel_bg": "#1C1D22",
@@ -114,7 +114,7 @@ DARK_GRAY_PALETTE = {
 
 LIGHT_PALETTE = {
     "name": "light",
-    "label": "Light (Xcode)",
+    "label": "Light",
     "is_dark": False,
     "window_bg": "#ECEEF2",
     "panel_bg": "#F5F6F8",
@@ -224,7 +224,7 @@ def get_palette(name: str) -> dict:
 
 
 def build_qss(pal: dict) -> str:
-    """Generate the modern Xcode 27 Liquid-Glass Qt6 stylesheet from a theme palette."""
+    """Generate the modern Qt6 stylesheet from a theme palette."""
     accent_fg = pal.get("accent_fg", "#FFFFFF")
     warn_bg = pal.get("warn_bg", "#3A280A")
     warn_fg = pal.get("warn_fg", "#FFD60A")
@@ -299,7 +299,7 @@ def build_qss(pal: dict) -> str:
         margin: 4px 8px;
     }}
 
-    /* Unified Xcode 27 Frosted Toolbar */
+    /* Unified Frosted Toolbar */
     QFrame#HeaderBar {{
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                     stop:0 {tb_top}, stop:1 {tb_bot});
@@ -387,7 +387,7 @@ def build_qss(pal: dict) -> str:
         border: none;
     }}
 
-    /* Sleek macOS/Xcode Overlay-Style Thin Pill Scrollbars */
+    /* Sleek Overlay-Style Thin Pill Scrollbars */
     QScrollBar:vertical {{
         background: transparent;
         width: 8px;
@@ -425,7 +425,7 @@ def build_qss(pal: dict) -> str:
         width: 0px;
     }}
 
-    /* Xcode Inspector Sections */
+    /* Inspector Sections */
     QGroupBox {{
         background-color: {pal['card_bg']};
         border: 1px solid {hairline};
@@ -503,7 +503,7 @@ def build_qss(pal: dict) -> str:
         font-weight: 600;
     }}
 
-    /* Inputs & Controls — crisp Xcode rounded fields with zero overlapping Fusion borders */
+    /* Inputs & Controls — crisp rounded fields with zero overlapping Fusion borders */
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{
         background-color: {pal['input_bg']};
         color: {pal['text']};
@@ -637,7 +637,7 @@ def build_qss(pal: dict) -> str:
         color: {err_fg};
     }}
 
-    /* Xcode Settings Dialog (grouped cards + right-aligned up/down pickers) */
+    /* Settings Dialog (grouped cards + right-aligned up/down pickers) */
     QFrame#SettingsCard {{
         background-color: {pal['card_bg']};
         border: 1px solid {hairline};
@@ -714,7 +714,7 @@ def build_qss(pal: dict) -> str:
         padding: 1px 2px;
     }}
 
-    /* Buttons: Xcode Pill & Liquid-Glass Style */
+    /* Buttons: Clean Pill & Elevated Style */
     QPushButton {{
         background-color: {pill_bg};
         color: {pal['text']};
@@ -813,7 +813,7 @@ def build_qss(pal: dict) -> str:
         color: {"rgba(242, 242, 247, 0.25)" if is_dark else "rgba(29, 29, 31, 0.28)"};
     }}
 
-    /* Modern Flat Xcode Document Tabs */
+    /* Modern Flat Document Tabs */
     QTabWidget::pane {{
         background-color: {pal['card_bg']};
         border: 1px solid {hairline};

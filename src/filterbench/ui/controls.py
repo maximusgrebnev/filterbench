@@ -1,10 +1,10 @@
-"""Custom Apple/Xcode-styled PySide6 controls for FilterBench.
+"""Custom modern desktop PySide6 controls for FilterBench.
 
 Provides:
-- :class:`ToggleSwitch`: iOS / macOS Xcode pill toggle switch (``QCheckBox`` subclass)
-- :class:`BlueCheckBox`: macOS Apple-Blue rounded checkbox with crisp white checkmark
+- :class:`ToggleSwitch`: modern pill toggle switch (``QCheckBox`` subclass)
+- :class:`BlueCheckBox`: crisp blue rounded checkbox with white checkmark
 - :class:`CleanComboBox`: ``QComboBox`` with zero black popup-frame artifacts on macOS
-- Vector icon generators for SF-Symbol-style Left/Right sidebar toggles and Settings gear
+- Vector icon generators for Left/Right sidebar toggles and Settings gear
 """
 from __future__ import annotations
 
@@ -47,10 +47,10 @@ def _theme_colors(pal: dict[str, Any]) -> dict[str, str]:
 
 
 class ToggleSwitch(QCheckBox):
-    """iOS / macOS Xcode-style pill toggle switch (100% QCheckBox API compatible).
+    """Modern pill toggle switch (100% QCheckBox API compatible).
 
     Supports both compact inline switches (track on left, optional text on right)
-    and Xcode Settings-row switches (switch-only or label on left).
+    and Settings-row switches (switch-only or label on left).
     """
 
     def __init__(
@@ -463,7 +463,7 @@ def make_undo_icon(color: str, size: int = 16, *, redo: bool = False) -> QIcon:
 
 
 class ToastNotification(QFrame):
-    """Floating macOS/Xcode-style transient confirmation pill that auto-hides."""
+    """Floating transient confirmation pill that auto-hides."""
 
     def __init__(self, parent: QWidget, *, palette: dict[str, Any] | None = None):
         super().__init__(parent)
