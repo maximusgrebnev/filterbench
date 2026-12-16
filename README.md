@@ -107,8 +107,18 @@ FilterBench supports zero-install portable packaging for Windows 10/11 (x64):
   ```powershell
   .\packaging\build_windows_portable.ps1 -Mode both
   ```
-  Outputs both a single-file portable executable (`dist\release\FilterBench-Portable-v0.1.0-win64.exe`) and a fast-launch portable archive (`dist\release\FilterBench-Portable-v0.1.0-win64.zip`) with `SHA256SUMS.txt`.
+  Outputs both a single-file portable executable (`dist\release\FilterBench-Portable-v0.1.1-win64.exe`) and a fast-launch portable archive (`dist\release\FilterBench-Portable-v0.1.1-win64.zip`) with `SHA256SUMS.txt`.
 - **Automated Cloud Build (from macOS/Linux):** trigger the GitHub Actions workflow [.github/workflows/build-windows-portable.yml](.github/workflows/build-windows-portable.yml) (`Run workflow` or push a `v*` tag) to build and smoke-test native Windows x64 binaries on `windows-latest`.
+
+## macOS Application Bundle (`.app` / `.dmg`)
+
+Build a native macOS `.app` and compressed drag-to-Applications `.dmg` directly on macOS:
+
+```bash
+./packaging/build_macos_dmg.sh
+```
+
+Outputs `dist/release/FilterBench-v0.1.1-macos-<arch>.dmg` and `SHA256SUMS-macos.txt`. Inside a macOS `.app` bundle, settings and custom presets persist in `~/.filterbench/` across upgrades without modifying the signed `.app` bundle.
 
 ## License
 

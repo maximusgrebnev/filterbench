@@ -21,6 +21,7 @@ from pathlib import Path
 
 __all__ = [
     "is_frozen",
+    "is_macos_app_bundle",
     "is_portable_mode",
     "executable_dir",
     "ui_assets_dir",
@@ -41,18 +42,34 @@ def executable_dir() -> Path:
     return Path.cwd().resolve()
 
 
+def is_macos_app_bundle() -> bool:
+    """Return ``True`` when running inside a macOS ``.app/Contents/MacOS`` bundle."""
+    if not is_frozen() or sys.platform != "darwin":
+        return False
+    exe_dir = executable_dir()
+    return (
+        exe_dir.name == "MacOS"
+        and exe_dir.parent.name == "Contents"
+        and exe_dir.parent.parent.suffix == ".app"
+    )
+
+
 def is_portable_mode() -> bool:
     """Return ``True`` if FilterBench should store user data beside the app.
 
-    Enabled automatically for frozen executables (``FilterBench.exe``), when
-    ``FILTERBENCH_PORTABLE=1``, or when a ``portable.flag`` / ``FilterBench_Data``
-    marker exists next to the executable.
+    Enabled automatically for standalone frozen executables (such as Windows
+    portable ``FilterBench.exe``), or when ``FILTERBENCH_PORTABLE=1``.
+    Disabled by default inside a macOS ``.app`` bundle so user settings and
+    presets persist in ``~/.filterbench/`` across app updates without mutating
+    the signed ``.app`` bundle.
     """
     env_flag = os.environ.get("FILTERBENCH_PORTABLE", "").strip().lower()
     if env_flag in ("0", "false", "no", "off"):
         return False
     if env_flag in ("1", "true", "yes", "on"):
         return True
+    if is_macos_app_bundle():
+        return False
     if is_frozen():
         return True
     return False
@@ -111,10 +128,17 @@ def ui_assets_dir() -> Path:
 
 
 def configure_portable_environment() -> Path | None:
-    """Keep Matplotlib's font cache inside the portable data directory when frozen."""
+    """Keep Matplotlib's font cache inside the portable or macOS cache directory when frozen."""
     data_dir = portable_data_dir()
     if data_dir is not None and "MPLCONFIGDIR" not in os.environ:
         mpl_dir = data_dir / "mplconfig"
+        try:
+            mpl_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["MPLCONFIGDIR"] = str(mpl_dir)
+        except OSError:
+            pass
+    elif is_macos_app_bundle() and "MPLCONFIGDIR" not in os.environ:
+        mpl_dir = Path.home() / "Library" / "Caches" / "FilterBench" / "mplconfig"
         try:
             mpl_dir.mkdir(parents=True, exist_ok=True)
             os.environ["MPLCONFIGDIR"] = str(mpl_dir)

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from filterbench import presets, runtime, settings
-from filterbench.ui.branding import LOGO_ICO_PATH
+from filterbench.ui.branding import LOGO_ICNS_PATH, LOGO_ICO_PATH
 from filterbench.ui.theme import _asset_url
 
 
@@ -97,3 +97,40 @@ def test_pyinstaller_spec_and_windows_build_scripts_present():
     assert "FilterBench_Data" in ps1_txt
     assert "build_windows_portable.ps1" in bat_txt
     assert "windows-latest" in yml_txt
+
+
+def test_macos_icns_and_dmg_packaging_present():
+    """Verify macOS Retina .icns icon and PyInstaller .app / .dmg build files exist."""
+    assert LOGO_ICNS_PATH.is_file()
+    raw = LOGO_ICNS_PATH.read_bytes()
+    assert raw[:4] == b"icns"
+    assert len(raw) > 10_000
+
+    root = Path(__file__).resolve().parents[1]
+    spec_txt = (root / "packaging" / "filterbench_macos.spec").read_text(encoding="utf-8")
+    sh_txt = (root / "packaging" / "build_macos_dmg.sh").read_text(encoding="utf-8")
+    assert "filterbench_icon.icns" in spec_txt
+    assert "BUNDLE(" in spec_txt
+    assert "org.filterbench.workbench" in spec_txt
+    assert "hdiutil create" in sh_txt
+
+
+def test_macos_app_bundle_uses_user_home_not_bundle_interior(tmp_path, monkeypatch):
+    """Frozen macOS .app bundle must NOT write FilterBench_Data inside Contents/MacOS."""
+    fake_exe = tmp_path / "Applications" / "FilterBench.app" / "Contents" / "MacOS" / "FilterBench"
+    fake_exe.parent.mkdir(parents=True)
+    fake_exe.write_bytes(b"")
+
+    monkeypatch.delenv("FILTERBENCH_DATA_DIR", raising=False)
+    monkeypatch.delenv("FILTERBENCH_PORTABLE", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+
+    assert runtime.is_macos_app_bundle()
+    assert not runtime.is_portable_mode()
+    assert runtime.portable_data_dir() is None
+    assert settings.default_settings_path() == Path.home() / ".filterbench" / "settings.json"
+    assert presets.default_user_presets_path() == Path.home() / ".config" / "filterbench" / "presets.json"
+    assert not str(settings.default_settings_path()).startswith(str(tmp_path))
+    assert not str(presets.default_user_presets_path()).startswith(str(tmp_path))

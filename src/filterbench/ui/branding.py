@@ -26,6 +26,7 @@ ASSETS_DIR = ui_assets_dir()
 LOGO_SVG_PATH = ASSETS_DIR / "filterbench_icon.svg"
 LOGO_PNG_PATH = ASSETS_DIR / "filterbench_icon.png"
 LOGO_ICO_PATH = ASSETS_DIR / "filterbench_icon.ico"
+LOGO_ICNS_PATH = ASSETS_DIR / "filterbench_icon.icns"
 
 
 def render_logo_pixmap(size: int = 128, *, dpr: float = 1.0) -> QPixmap:

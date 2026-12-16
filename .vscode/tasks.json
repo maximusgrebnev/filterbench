@@ -24,16 +24,16 @@
             "problemMatcher": []
         },
         {
-            "label": "FilterBench: Build Windows Portable (.exe)",
+            "label": "FilterBench: Build Installer (.exe on Windows / .dmg on macOS)",
             "type": "shell",
             "windows": {
                 "command": "powershell -ExecutionPolicy Bypass -File packaging\\build_windows_portable.ps1"
             },
             "osx": {
-                "command": "echo 'Run this task on Windows or trigger .github/workflows/build-windows-portable.yml in GitHub Actions.'"
+                "command": "bash packaging/build_macos_dmg.sh"
             },
             "linux": {
-                "command": "echo 'Run this task on Windows or trigger .github/workflows/build-windows-portable.yml in GitHub Actions.'"
+                "command": "echo 'Use build_windows_portable.ps1 on Windows or build_macos_dmg.sh on macOS.'"
             },
             "group": {
                 "kind": "build",

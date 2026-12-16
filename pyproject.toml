@@ -1,6 +1,6 @@
 [project]
 name = "filterbench"
-version = "0.1.0"
+version = "0.1.1"
 description = "Open-source multi-domain filter synthesis, analysis & verification suite (Passive LC, Active, Digital IIR/FIR, RF)"
 readme = "README.md"
 license = "Apache-2.0"
