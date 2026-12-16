@@ -134,3 +134,28 @@ def test_macos_app_bundle_uses_user_home_not_bundle_interior(tmp_path, monkeypat
     assert presets.default_user_presets_path() == Path.home() / ".config" / "filterbench" / "presets.json"
     assert not str(settings.default_settings_path()).startswith(str(tmp_path))
     assert not str(presets.default_user_presets_path()).startswith(str(tmp_path))
+
+
+def test_branding_icon_is_monochrome_and_dock_scalable():
+    """App icon renders purely monochrome pixels with macOS HIG safe margin up to 1024 px."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from filterbench.ui.branding import APP_ICON_SIZES, create_app_icon, render_logo_pixmap
+
+    app = QApplication.instance() or QApplication([])
+    assert 512 in APP_ICON_SIZES and 1024 in APP_ICON_SIZES
+    icon = create_app_icon()
+    assert not icon.isNull()
+    assert not icon.pixmap(512, 512).isNull()
+
+    img = render_logo_pixmap(256).toImage()
+    # Outer corners inside the ~10% macOS HIG safe Dock margin must be transparent
+    assert img.pixelColor(4, 4).alpha() == 0
+    assert img.pixelColor(251, 251).alpha() == 0
+    # Every visible pixel must be monochrome / neutral grayscale (R ≈ G ≈ B)
+    for y in range(0, 256, 4):
+        for x in range(0, 256, 4):
+            c = img.pixelColor(x, y)
+            if c.alpha() >= 64:
+                assert max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) <= 8

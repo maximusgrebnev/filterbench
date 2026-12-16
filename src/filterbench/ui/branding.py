@@ -1,13 +1,12 @@
-"""FilterBench vector logo renderer and Qt application icon factory.
+"""FilterBench monochrome vector logo renderer and Qt application icon factory.
 
-Renders the FilterBench emblem directly with anti-aliased QPainter primitives
-(matching ``assets/filterbench_icon.svg``) so the app icon and header badge
-work crisply across macOS, Linux, Windows, Retina displays, and headless CI
-without depending on optional QtSvg image-format plugins.
+Renders the FilterBench monochrome RF-filter emblem directly with anti-aliased
+QPainter primitives (matching ``assets/filterbench_icon.svg``) using macOS HIG
+squircle proportions (~10% safe canvas margin) so it scales crisply across every
+macOS Dock size (16 px to 1024 px Retina magnification), Windows Taskbar, Linux
+desktops, and headless CI without depending on optional QtSvg plugins.
 """
 from __future__ import annotations
-
-from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -28,9 +27,12 @@ LOGO_PNG_PATH = ASSETS_DIR / "filterbench_icon.png"
 LOGO_ICO_PATH = ASSETS_DIR / "filterbench_icon.ico"
 LOGO_ICNS_PATH = ASSETS_DIR / "filterbench_icon.icns"
 
+# Full multi-resolution icon ladder (16 px toolbar/menu up to 1024 px Retina Dock)
+APP_ICON_SIZES: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
+
 
 def render_logo_pixmap(size: int = 128, *, dpr: float = 1.0) -> QPixmap:
-    """Render the FilterBench rounded RF-filter emblem at ``size`` logical px."""
+    """Render the monochrome FilterBench squircle emblem at ``size`` logical px."""
     px = max(16, int(round(size * dpr)))
     pm = QPixmap(px, px)
     pm.fill(Qt.transparent)
@@ -40,106 +42,120 @@ def render_logo_pixmap(size: int = 128, *, dpr: float = 1.0) -> QPixmap:
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-    # Draw in a normalized 256×256 coordinate frame
+    # Normalized 256×256 coordinate frame with Apple HIG ~10% safe Dock margin
+    # (206×206 squircle centered at 128,128 -> matches native macOS Dock icons at any size)
     s = float(size) / 256.0
     p.scale(s, s)
 
-    # 1. Rounded app tile with subtle deep-slate -> midnight-blue gradient
-    tile = QRectF(10.0, 10.0, 236.0, 236.0)
-    bg = QLinearGradient(10.0, 10.0, 246.0, 246.0)
-    bg.setColorAt(0.0, QColor("#0F172A"))
-    bg.setColorAt(0.55, QColor("#0B132B"))
-    bg.setColorAt(1.0, QColor("#172554"))
+    tile = QRectF(25.0, 25.0, 206.0, 206.0)
+    tile_r = 46.0
 
-    rim = QLinearGradient(10.0, 10.0, 246.0, 246.0)
-    rim.setColorAt(0.0, QColor(56, 189, 248, 200))
-    rim.setColorAt(0.5, QColor(51, 65, 85, 175))
-    rim.setColorAt(1.0, QColor(250, 204, 21, 185))
+    # 1. Monochrome obsidian / graphite squircle tile (OS Dock supplies soft native shadow)
+    bg = QLinearGradient(25.0, 25.0, 231.0, 231.0)
+    bg.setColorAt(0.0, QColor("#2C2C2E"))
+    bg.setColorAt(0.5, QColor("#1C1C1E"))
+    bg.setColorAt(1.0, QColor("#0E0E10"))
+
+    rim = QLinearGradient(25.0, 25.0, 231.0, 231.0)
+    rim.setColorAt(0.0, QColor(255, 255, 255, 88))
+    rim.setColorAt(0.45, QColor(142, 142, 147, 56))
+    rim.setColorAt(1.0, QColor(255, 255, 255, 42))
 
     p.setBrush(bg)
-    p.setPen(QPen(rim, 5.5))
-    p.drawRoundedRect(tile, 52.0, 52.0)
+    p.setPen(QPen(rim, 3.2))
+    p.drawRoundedRect(tile, tile_r, tile_r)
 
-    # Clip inner graphics gently inside the rounded tile
+    # Clip inner graphics cleanly inside the squircle tile
     clip_path = QPainterPath()
-    clip_path.addRoundedRect(QRectF(14.0, 14.0, 228.0, 228.0), 48.0, 48.0)
+    clip_path.addRoundedRect(tile.adjusted(2.0, 2.0, -2.0, -2.0), tile_r - 2.0, tile_r - 2.0)
     p.setClipPath(clip_path)
 
-    # 2. Subtle RF graticule
-    if size >= 24:
-        p.setPen(QPen(QColor(56, 189, 248, 36), 1.8))
-        for y in (74.0, 120.0, 166.0):
-            p.drawLine(QPointF(40.0, y), QPointF(216.0, y))
-        for x in (88.0, 142.0, 190.0):
-            p.drawLine(QPointF(x, 42.0), QPointF(x, 208.0))
+    # Subtle top-half glass specular sheen
+    sheen = QLinearGradient(0.0, 25.0, 0.0, 132.0)
+    sheen.setColorAt(0.0, QColor(255, 255, 255, 22))
+    sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+    p.setPen(Qt.NoPen)
+    p.setBrush(sheen)
+    p.drawRect(QRectF(25.0, 25.0, 206.0, 108.0))
+
+    # 2. Subtle monochrome RF graticule (omitted below 32 px for clean tiny-icon legibility)
+    if size >= 32:
+        p.setPen(QPen(QColor(255, 255, 255, 22), 1.6))
+        for y in (82.0, 124.0, 166.0):
+            p.drawLine(QPointF(48.0, y), QPointF(208.0, y))
+        for x in (92.0, 140.0, 184.0):
+            p.drawLine(QPointF(x, 52.0), QPointF(x, 202.0))
 
         # Cutoff vertical dashed reference
-        dash_pen = QPen(QColor(148, 163, 184, 115), 2.2, Qt.DashLine)
+        dash_pen = QPen(QColor(209, 209, 214, 96), 2.0, Qt.DashLine)
         p.setPen(dash_pen)
-        p.drawLine(QPointF(142.0, 46.0), QPointF(142.0, 208.0))
+        p.drawLine(QPointF(140.0, 56.0), QPointF(140.0, 202.0))
 
-    # 3. Primary S21 elliptic magnitude curve path
-    s21_path = QPainterPath(QPointF(36.0, 82.0))
-    s21_path.cubicTo(62.0, 75.0, 84.0, 87.0, 106.0, 80.0)
-    s21_path.cubicTo(122.0, 75.0, 134.0, 79.0, 142.0, 96.0)
-    s21_path.cubicTo(150.0, 118.0, 158.0, 176.0, 168.0, 194.0)
-    s21_path.cubicTo(176.0, 206.0, 184.0, 166.0, 196.0, 168.0)
-    s21_path.cubicTo(206.0, 170.0, 212.0, 184.0, 220.0, 192.0)
+    # 3. Primary S21 elliptic magnitude response curve
+    s21_path = QPainterPath(QPointF(46.0, 90.0))
+    s21_path.cubicTo(68.0, 84.0, 88.0, 94.0, 108.0, 88.0)
+    s21_path.cubicTo(122.0, 84.0, 133.0, 88.0, 140.0, 103.0)
+    s21_path.cubicTo(148.0, 122.0, 154.0, 174.0, 164.0, 189.0)
+    s21_path.cubicTo(171.0, 199.0, 178.0, 165.0, 189.0, 167.0)
+    s21_path.cubicTo(198.0, 169.0, 203.0, 180.0, 210.0, 188.0)
 
-    # Soft cyan glow fill under passband/rolloff
+    # Soft silver-white vertical area fill under passband/rolloff
     fill_path = QPainterPath(s21_path)
-    fill_path.lineTo(220.0, 212.0)
-    fill_path.lineTo(36.0, 212.0)
+    fill_path.lineTo(210.0, 208.0)
+    fill_path.lineTo(46.0, 208.0)
     fill_path.closeSubpath()
-    glow = QLinearGradient(0.0, 76.0, 0.0, 210.0)
-    glow.setColorAt(0.0, QColor(56, 189, 248, 84))
-    glow.setColorAt(1.0, QColor(56, 189, 248, 0))
+    glow = QLinearGradient(0.0, 84.0, 0.0, 204.0)
+    glow.setColorAt(0.0, QColor(255, 255, 255, 42))
+    glow.setColorAt(1.0, QColor(255, 255, 255, 0))
     p.setPen(Qt.NoPen)
     p.setBrush(glow)
     p.drawPath(fill_path)
 
-    # 4. Emerald S11 return-loss curve
-    s11_path = QPainterPath(QPointF(36.0, 148.0))
-    s11_path.cubicTo(56.0, 144.0, 68.0, 158.0, 76.0, 196.0)
-    s11_path.cubicTo(84.0, 156.0, 98.0, 144.0, 110.0, 156.0)
-    s11_path.cubicTo(118.0, 164.0, 124.0, 198.0, 130.0, 156.0)
-    s11_path.cubicTo(138.0, 110.0, 154.0, 84.0, 220.0, 82.0)
-    s11_pen = QPen(QColor(52, 211, 153, 225), 6.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    # 4. Secondary S11 return-loss curve (muted brushed silver)
+    s11_path = QPainterPath(QPointF(46.0, 148.0))
+    s11_path.cubicTo(64.0, 145.0, 75.0, 157.0, 82.0, 190.0)
+    s11_path.cubicTo(89.0, 155.0, 101.0, 145.0, 112.0, 156.0)
+    s11_path.cubicTo(119.0, 163.0, 124.0, 192.0, 130.0, 155.0)
+    s11_path.cubicTo(137.0, 115.0, 152.0, 92.0, 210.0, 90.0)
+    s11_w = 5.6 if size >= 32 else 7.2
+    s11_pen = QPen(QColor(152, 152, 157, 205), s11_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     p.setBrush(Qt.NoBrush)
     p.setPen(s11_pen)
     p.drawPath(s11_path)
 
-    # 5. Bold cyan-to-amber S21 trace
-    s21_grad = QLinearGradient(36.0, 80.0, 220.0, 190.0)
-    s21_grad.setColorAt(0.0, QColor("#38BDF8"))
-    s21_grad.setColorAt(0.65, QColor("#7DD3FC"))
-    s21_grad.setColorAt(1.0, QColor("#FACC15"))
-    s21_pen = QPen(s21_grad, 12.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    # 5. Bold pure-white -> platinum S21 trace (slightly bolder at tiny sizes for crispness)
+    s21_grad = QLinearGradient(46.0, 88.0, 210.0, 188.0)
+    s21_grad.setColorAt(0.0, QColor("#FFFFFF"))
+    s21_grad.setColorAt(0.65, QColor("#F2F2F7"))
+    s21_grad.setColorAt(1.0, QColor("#C7C7CC"))
+    s21_w = 10.6 if size >= 32 else 13.5
+    s21_pen = QPen(s21_grad, s21_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     p.setPen(s21_pen)
     p.drawPath(s21_path)
 
-    # 6. Golden inductor coil emblem in upper-right corner
-    coil_pen = QPen(QColor("#FACC15"), 5.2, Qt.SolidLine, Qt.RoundCap)
-    p.setPen(coil_pen)
-    for cx in (164.0, 180.0, 196.0):
-        p.drawArc(QRectF(cx, 46.0, 16.0, 18.0), 0, 180 * 16)
+    # 6. Monochrome silver inductor coil emblem in upper-right corner
+    if size >= 24:
+        coil_pen = QPen(QColor("#D1D1D6"), 4.6, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(coil_pen)
+        for cx in (158.0, 172.0, 186.0):
+            p.drawArc(QRectF(cx, 56.0, 14.0, 16.0), 0, 180 * 16)
 
-    # 7. Cutoff (-3 dB) & transmission-zero highlight nodes
-    p.setBrush(QColor("#0B1120"))
-    p.setPen(QPen(QColor("#38BDF8"), 4.8))
-    p.drawEllipse(QPointF(142.0, 96.0), 8.5, 8.5)
+    # 7. High-contrast monochrome cutoff (-3 dB) & transmission-zero nodes
+    p.setBrush(QColor("#141416"))
+    p.setPen(QPen(QColor("#FFFFFF"), 4.2))
+    p.drawEllipse(QPointF(140.0, 103.0), 7.6, 7.6)
 
-    p.setBrush(QColor("#FACC15"))
-    p.setPen(QPen(QColor("#0B1120"), 3.2))
-    p.drawEllipse(QPointF(168.0, 194.0), 8.0, 8.0)
+    p.setBrush(QColor("#FFFFFF"))
+    p.setPen(QPen(QColor("#141416"), 2.8))
+    p.drawEllipse(QPointF(164.0, 189.0), 7.0, 7.0)
 
     p.end()
     return pm
 
 
 def create_app_icon() -> QIcon:
-    """Create a multi-resolution QIcon for desktop/dock/window chrome."""
+    """Create a multi-resolution monochrome QIcon scalable from 16 px to 1024 px Retina Dock."""
     icon = QIcon()
-    for sz in (16, 24, 32, 48, 64, 128, 256):
+    for sz in APP_ICON_SIZES:
         icon.addPixmap(render_logo_pixmap(sz))
     return icon
