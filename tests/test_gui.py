@@ -620,11 +620,13 @@ def test_context_help_and_integrated_docs_examples(win):
     win.btn_context_help.setChecked(True)
     assert not win.context_help_card.isHidden()
 
-    # Integrated tabbed documentation dialog has 6 tabs (incl. Batch & Production)
+    # Integrated tabbed documentation dialog has 7 tabs (incl. Tools & Tuning + Batch & Production)
     dlg = DocsDialog(win._pal, win)
-    assert dlg.doc_tabs.count() == 6
+    assert dlg.doc_tabs.count() == 7
+    dlg.show_tab("tools")
+    assert dlg.doc_tabs.currentIndex() == 3
     dlg.show_tab("batch")
-    assert dlg.doc_tabs.currentIndex() == 5
+    assert dlg.doc_tabs.currentIndex() == 6
     dlg.example_requested.connect(win._load_example)
     dlg.show_tab("examples")
     dlg._example_buttons["cheb4_742k"].click()

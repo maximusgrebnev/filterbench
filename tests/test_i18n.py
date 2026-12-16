@@ -164,14 +164,21 @@ def test_settings_dialog_and_docs_dialog_in_ru(qt_app, tmp_path: Path):
         assert sdlg.cb_language.currentData() == "ru"
         assert sdlg.btn_done.text() == "Готово"
 
-        # DocsDialog renders all 5 HTML tabs in Russian while keeping preset titles English
+        # DocsDialog renders all 6 HTML tabs + Worked Examples in Russian while keeping preset titles English
         ddlg = DocsDialog(win._pal, win, user_presets_path=tmp_path / "presets.json", language="ru")
+        assert ddlg.doc_tabs.count() == 7
         assert "Документация" in ddlg.windowTitle()
         assert ddlg.doc_tabs.tabText(0) == "Обзор"
-        assert ddlg.doc_tabs.tabText(3) == "Готовые примеры"
+        assert ddlg.doc_tabs.tabText(3) == "Инструменты"
+        assert ddlg.doc_tabs.tabText(4) == "Примеры"
         assert "Добро пожаловать в FilterBench" in ddlg._browsers["overview"].toHtml()
         assert "Семейства аналоговых аппроксимаций" in ddlg._browsers["math"].toHtml()
+        assert "Паразиты (SRF / DCR / ESL)" in ddlg._browsers["realworld"].toHtml()
         assert "Звон фильтра" in ddlg._browsers["realworld"].toHtml()
+        assert "LC-преобразования" in ddlg._browsers["tools"].toHtml()
+        assert "Анализ Монте-Карло" in ddlg._browsers["tools"].toHtml()
+        assert "Согласование импедансов" in ddlg._browsers["tools"].toHtml()
+        assert "Фазовый корректор ГВЗ" in ddlg._browsers["tools"].toHtml()
         assert "Эквивалентные команды CLI" in ddlg._browsers["cli_exports"].toHtml()
         assert "Пакетный CLI" in ddlg._browsers["batch"].toHtml()
         first_ex_key = BUILTIN_PRESETS[0]["key"]
@@ -256,3 +263,34 @@ def test_popup_menu_and_docs_combo_translucent_corners(qt_app, tmp_path: Path):
     finally:
         set_language("en")
         win.close()
+
+
+def test_docs_cover_all_major_features_in_en_and_ru(qt_app, tmp_path: Path):
+    """Main integrated Documentation must document every major FilterBench feature in both EN & RU."""
+    ddlg = DocsDialog(None, None, user_presets_path=tmp_path / "presets.json", language="en")
+    try:
+        en_all = "\n".join(b.toHtml() for b in ddlg._browsers.values()).lower()
+        for kw in (
+            "coupled-resonator", "shunt-c", "series-c", "end coupled", "balanced",
+            "srf", "dcr", "esl", "discrete fit", "sequence zeros",
+            "norton", "star-delta", "split element", "monte carlo", "sensitivity",
+            "impedance matching", "delay equalizer", "all-pass", "pin compare",
+            "touchstone", "auto span", "tow-thomas", "akerberg-mossberg", "svf",
+            "tx zeros", "auto-save", "en / ru", "bom", "reset bom",
+        ):
+            assert kw in en_all, f"Missing {kw!r} in English DocsDialog"
+
+        ddlg.apply_language("ru")
+        ru_all = "\n".join(b.toHtml() for b in ddlg._browsers.values()).lower()
+        for kw in (
+            "связанные резонаторы", "балансный", "паразиты", "srf", "dcr", "esl",
+            "подбор дискретных номиналов", "порядка нулей", "нортон",
+            "звезда–треугольник", "разделение элемента", "монте-карло",
+            "чувствительность", "согласование импедансов", "фазовый корректор",
+            "touchstone", "автодиап", "тау–томас", "акерберг–моссберг",
+            "автосохранении", "en / ru", "сброс bom",
+        ):
+            assert kw in ru_all, f"Missing {kw!r} in Russian DocsDialog"
+    finally:
+        set_language("en")
+        ddlg.close()

@@ -29,6 +29,7 @@ from .i18n import (
     docs_math_ru,
     docs_overview_ru,
     docs_realworld_ru,
+    docs_tools_ru,
     get_language,
     normalize_language,
     tr,
@@ -39,7 +40,7 @@ from .theme import DARK_PALETTE, build_qss
 # Backwards-compatible aliases
 WORKED_EXAMPLES: list[dict[str, Any]] = BUILTIN_PRESETS
 EXAMPLES_BY_KEY: dict[str, dict[str, Any]] = {ex["key"]: ex for ex in BUILTIN_PRESETS}
-DOCS_TAB_ORDER = ("overview", "math", "realworld", "examples", "cli_exports", "batch")
+DOCS_TAB_ORDER = ("overview", "math", "realworld", "tools", "examples", "cli_exports", "batch")
 
 
 def _html_shell(pal: dict[str, Any], body_html: str) -> str:
@@ -140,20 +141,27 @@ def _overview_html() -> str:
           (<code>Ctrl/Cmd+B</code>) and top-right <b>Right Context Help</b> (<code>Shift+F1</code>)
           toolbar buttons to show or hide sidebars. All splitter dividers are freely draggable.</li>
       <li><b>Xcode-Style Settings (<code>Ctrl/Cmd+,</code>)</b>: Open <b>Settings</b> from the top
-          menu bar or toolbar gear icon to customize theme, default layout, impedance, ringing settling
-          band (1% / 2% / 5%), auto-synthesize mode, and filename timestamping.</li>
+          menu bar or toolbar gear icon to customize <b>Interface Language (EN / RU)</b>, color theme,
+          default layout, reference impedance <code>R0</code>, component display precision (3/4/5 digits),
+          ringing settling band (1% / 2% / 5%), auto-synthesize, auto-save, and filename timestamping.</li>
+      <li><b>Live EN / RU Interface &amp; Help Localization</b>: Switch instantaneously between English
+          and Russian via <b>Settings → Language</b> without restarting. Preset names, SI units,
+          E-series (<code>E6</code>–<code>E96</code>), CLI commands, and export filenames remain in English.</li>
       <li><b>Four Calibrated Themes</b>: Switch anytime between <b>Dark (Xcode)</b>,
           <b>Dark Gray</b>, <b>Light (Xcode)</b>, and <b>Light Gray</b>.</li>
-      <li><b>Interactive Schematic &amp; BOM Editing</b>: Click any inductor, capacitor, resistor,
-          or active stage directly on the <b>Circuit Schematic</b> — or double-click any row in the
-          <b>BOM</b> table — to edit values or Q with live Left Panel, BOM, and plot synchronization.</li>
-      <li><b>Derived Special Points &amp; In-Chart Cursor Tracking</b>: Charts automatically plot
-          derived engineering markers (cutoff <code>fc</code>, transmission-zero notches, deepest
-          <code>S11</code> match, peak group delay, dominant pole Q, step overshoot &amp; rise time).
-          Hover anywhere inside a chart to track snapped values in a floating on-chart readout.</li>
-      <li><b>Full-Pane Bode Inspection</b>: On the <b>Bode</b> tab, click
-          <code>All</code>, <code>Mag</code>, <code>Phase</code>, or <code>Delay</code>
-          to inspect any individual Bode plot at 100% pane height.</li>
+      <li><b>Sync, Validation &amp; One-Click Fixes</b>: The top status strip shows green when synced,
+          amber when parameters have changed (press <code>▶</code> or <code>Ctrl/Cmd+Return</code>),
+          and highlights invalid fields in red with a recommended value and one-click fix button.</li>
+      <li><b>Undo / Revert, Auto-Save &amp; Custom Presets</b>: Step back/forward through parameter,
+          preset, or manual part edits (<code>Ctrl/Cmd+Z</code> / <code>Shift+Z</code>). Enable
+          <b>Auto-Save</b> in Settings to automatically update already-saved <code>.fbench.json</code>
+          projects. Click <b>+</b> / <b>−</b> next to the preset selector to save or remove custom presets.</li>
+      <li><b>Interactive Schematic, BOM &amp; Transfer Function (TF)</b>: Click any component on the
+          <b>Schematic</b> — or double-click any row in <b>BOM</b> — to tune values or Q live. Switch to
+          the <b>TF</b> tab for symbolic <code>H(s)</code> / <code>H(z)</code> polynomials and pole-zero tables.</li>
+      <li><b>Full-Pane Bode, Special Points &amp; In-Chart Cursor Tracking</b>: On the <b>Bode</b> tab,
+          click <code>All</code>, <code>Mag</code>, <code>Phase</code>, or <code>Delay</code> to expand any
+          curve to 100% pane height. Hover inside any chart for live snapped on-chart readouts.</li>
       <li><b>Printable PDF Reports &amp; Batch CLI</b>: Press <code>Ctrl/Cmd+P</code> to export
           a complete multi-page vector PDF dossier, or see the <b>Batch &amp; Production</b> tab
           for automated multi-core production synthesis.</li>
@@ -191,45 +199,84 @@ def _math_html() -> str:
 
     <h2>Passive LC Ladder Topologies</h2>
     <ul>
-      <li><b>Butterworth &amp; Chebyshev I (All Orders)</b>: Doubly-terminated Minimum-Inductor (π) and
-          Minimum-Capacitor (T) topologies for LP, HP, BP, and BS. Even-order Chebyshev-I obeys the
+      <li><b>Classical Doubly-Terminated LC (All Orders)</b>: Minimum-Inductor (π) and Minimum-Capacitor (T)
+          topologies for Low-Pass, High-Pass, Band-Pass, and Band-Stop. Even-order Chebyshev I obeys the
           exact DC mismatch theorem (<code>R_L ≠ R_S</code>).</li>
+      <li><b>Coupled-Resonator Band-Pass (Shunt-C / Series-C / Equal Inductors)</b>: Exact
+          all-identical-inductor RF bandpass synthesis using Orchard–Temes / Capacitive T-Norton
+          synthesis (accurate across both narrowband and wideband fractional bandwidths). Enable
+          <b>End Coupled (C)</b> to insert input/output capacitive inverters and pick any custom
+          standard inductor value <code>Coil L</code> (or check <b>Swap End LC</b> to swap end shunt/series roles).</li>
       <li><b>Elliptic &amp; Chebyshev II (Odd Orders N = 3..11)</b>: Exact algebraic Darlington/Fujisawa
           zero-shifting extraction producing classic series parallel-LC tank (Min-Inductor π) or
           shunt series-LC trap (Min-Capacitor T) ladders with exact finite transmission-zero
-          resonance annotations.</li>
+          resonance annotations. Use <b>Sequence Zeros…</b> to optimize tank ordering.</li>
+      <li><b>Balanced (Differential Z/2) LC Mode</b>: Symmetrically splits every series arm
+          (<code>L/2</code>, <code>2·C</code>, <code>R_S/2</code>) across the <b>+</b> and <b>−</b>
+          differential rails while shunt arms and <code>R_L</code> bridge across the rails, keeping
+          <code>S_dd21</code> / <code>S_dd11</code> identical and exporting a differential SPICE netlist.</li>
       <li><b>Singly-Terminated LC (Load / Source / Current)</b>: Cauer-I continued-fraction extraction
-          supporting Butterworth, odd-order Chebyshev-I, Bessel, Gaussian, and Legendre networks.</li>
+          supporting Butterworth, odd-order Chebyshev I, Bessel, Gaussian, and Legendre networks.</li>
     </ul>
 
-    <h2>Active Op-Amp Cascades &amp; Asymmetrical Bandpass</h2>
-    <p>
-      Any analog prototype (including finite-zero Elliptic/Cheb-II, high-order Bessel, and
-      <b>Asymmetrical LP·HP Bandpass</b> cascades with independent LP order N and HP order N_hi)
-      synthesizes into a verified cascade of 1st-order RC/CR, Sallen-Key, MFB, and biquad Notch stages.
-    </p>
+    <h2>Active Op-Amp Cascades, Biquads &amp; Asymmetrical Band-Pass</h2>
+    <ul>
+      <li><b>Five Verified Biquad Architectures</b>: Choose <b>Sallen-Key / Auto</b>, <b>MFB (Inverting)</b>,
+          <b>Tow-Thomas (3 OA)</b>, <b>Akerberg-Mossberg (3 OA)</b>, or <b>State-Variable SVF (3 OA)</b>
+          for 2nd-order stages, with independent <b>Res E-Ser</b> and <b>Cap E-Ser</b> snapping.</li>
+      <li><b>User Transmission Zeros (Tx Zeros)</b>: Enter comma-separated notch frequencies
+          (e.g., <code>60 Hz, 180 Hz</code>) and <b>Notch Q</b> to cascade extra biquad notch sections
+          onto any active filter.</li>
+      <li><b>Asymmetrical Band-Pass</b>: Independent LP (order <code>N</code>) · HP (order <code>N_hi</code>)
+          cascade for unequal lower and upper stopband skirt steepness.</li>
+    </ul>
+
+    <h2>Digital IIR &amp; FIR Filters</h2>
+    <ul>
+      <li><b>Digital IIR</b>: Maps any analog prototype to the z-plane via <b>bilinear</b> (frequency-prewarped),
+          <b>impulse-invariant</b> (<code>T·h_a(nT)</code>), <b>step-invariant</b> (ZOH), or <b>matched-z</b>.</li>
+      <li><b>Digital FIR</b>: Exact linear-phase windowed-sinc filters with Rectangular, Hann, Hamming,
+          Blackman, or Kaiser (tunable <code>β</code>) windows. High-Pass and Band-Stop FIR require an odd tap count.</li>
+    </ul>
     """
 
 
 def _realworld_html() -> str:
     return """
-    <h2>Real-World Component Q Modeling</h2>
+    <h2>Real-World Component Q &amp; Parasitics (SRF / DCR / ESL)</h2>
     <ul>
       <li><b>Constant-Q RF Model (checked, recommended for RF/VHF)</b>:
         <code>R_L(ω) = ω·L / Q_L</code> and <code>G_C(ω) = ω·C / Q_C</code>.
-        Maintains constant Q across the frequency sweep, matching commercial RF EDA suites.</li>
+        Maintains constant Q across the frequency sweep.</li>
       <li><b>Fixed-f0 Linear ESR Model (unchecked, SPICE-exact)</b>:
         Evaluates constant parasitic resistors <code>R_s = ω_0·L / Q_L</code> and
         <code>R_p = Q_C / (ω_0·C)</code> at <code>f_0</code>, matching linear AC SPICE directly.</li>
+      <li><b>Parasitics (SRF / DCR / ESL)</b>: Toggle <b>Parasitics</b> to model inductor winding DC
+        resistance (<b>Coil DCR</b>), inductor self-resonant frequency (<b>Coil SRF</b>, modeled as
+        parallel winding capacitance <code>C_par = 1/((2π·SRF)²·L)</code>), and capacitor lead
+        inductance (<b>Cap ESL</b>, capturing realistic UHF stopband flyback).</li>
+      <li><b>Independent L / C E-Series Snapping</b>: Snap inductors (<b>Inds E-Ser</b>) and capacitors
+        (<b>Caps E-Ser</b>) independently to IEC 60063 series (<code>E6</code>, <code>E12</code>,
+        <code>E24</code>, <code>E48</code>, <code>E96</code>) or leave either component kind
+        <b>Exact (Ideal)</b>.</li>
     </ul>
 
-    <h2>Per-Component Tuning (Click Schematic or BOM)</h2>
+    <h2>Per-Component Editing &amp; Persistent BOM / Schematic Variants</h2>
     <p>
-      Click any component directly on the <b>Circuit Schematic</b> (or double-click its row in
-      <b>BOM</b>) to tune its exact SI value, snap it to E12/E24/E96, adjust its individual or
-      global <code>Q_L</code>/<code>Q_C</code>, or change <code>RS</code>/<code>RL</code>.
-      The real-world curve updates immediately against the ideal <b>Base</b> overlay.
+      Click any component directly on the <b>Schematic</b> (or double-click its row in <b>BOM</b>) to
+      tune its exact SI value, snap it to <code>E12</code>/<code>E24</code>/<code>E96</code>, adjust
+      individual or global <code>Q_L</code>/<code>Q_C</code>, or sync <code>RS</code>/<code>RL</code>.
     </p>
+    <ul>
+      <li><b>Variant Switcher Bar</b> (visible on Schematic &amp; BOM): Switch instantaneously between
+          <b>ABCD Verified</b> (synthesized baseline), <b>Discrete Fit</b> (optimized E-series BOM), and
+          <b>LC Transformed</b> (Norton / π↔T / Split / Scale result). Variants persist when you tweak Q
+          or parasitics and press Synthesize — click <b>Reset BOM</b> (with confirmation) to clear them.</li>
+      <li><b>BOM Table &amp; CSV Copy</b>: Displays <code>RefDes</code>, <code>Element</code>,
+          <code>Value</code>, <code>Q / Loss</code>, <code>Resonance</code>, <code>Qty</code>,
+          <code>Ideal</code>, and <code>Δ / Status</code> (showing exact % delta from ideal). Click
+          <b>Copy CSV</b> to paste straight into spreadsheets.</li>
+    </ul>
 
     <h2>Filter Ringing (Impulse Response)</h2>
     <p>
@@ -246,18 +293,98 @@ def _realworld_html() -> str:
       <li><b>Windowed-Sinc FIR</b>: symmetric pre-ringing and post-ringing; wider windows (Kaiser/Blackman) suppress ringing lobes compared to Rectangular.</li>
     </ul>
     <p>
-      Inspect the <b>Time &amp; Ringing</b> tab for the shaded ±2% settling band, 1st ringing lobe
-      percentage, pre-ringing marker, ringing frequency <code>f_ring</code>, and 2% settling time.
+      Inspect the <b>Time &amp; Ringing</b> tab for the shaded ±1%/±2%/±5% settling band, 1st ringing lobe
+      percentage, pre-ringing marker, ringing frequency <code>f_ring</code>, and settling time.
     </p>
 
-    <h2>Derived Special Points &amp; On-Chart Tracking</h2>
+    <h2>Chart Controls, Custom Span, Compare &amp; Touchstone Overlay</h2>
+    <ul>
+      <li><b>Derived Special Points &amp; On-Chart Tracking</b>: Toggle <b>Points</b> to show or hide
+          <code>fc</code>, notches (<code>fz1..fz3</code>), deepest <code>S11</code> match, Smith
+          <code>Best Match (VSWR)</code>, dominant pole <code>Q_max</code>, peak group delay, and
+          step overshoot / 10–90% rise time. Hover inside any chart for snapped on-chart cursor readouts.</li>
+      <li><b>Custom Sweep Span &amp; Linear Axis</b>: Uncheck <b>Auto Span</b> to enter custom
+          <b>Min</b> / <b>Max</b> sweep limits with inline SI units, or check <b>Lin Freq</b> for a linear frequency axis.</li>
+      <li><b>Pin Compare (Filter-vs-Filter)</b>: Click <b>Pin Compare</b> (or <b>Tools → Pin Current Design</b>)
+          to freeze the current traces as a dashed cyan reference across Bode, Smith, Polar, and Time charts
+          while exploring alternative orders, families, or Q values.</li>
+      <li><b>Measured Touchstone Overlay (<code>.s2p</code> / <code>.s1p</code>)</b>: Use
+          <b>File / Tools → Import / Overlay Touchstone</b> to plot VNA measurements directly on Bode and
+          Smith charts with automatic passivity (<code>σ_max(S)</code>) and reciprocity checks.</li>
+    </ul>
+    """
+
+
+def _tools_html() -> str:
+    return """
+    <h2>Interactive RF &amp; Analog Engineering Tools</h2>
     <p>
-      Toggle <b>Points</b> in the chart overlay bar to display or hide derived engineering markers:
-      cutoff corners (<code>fc</code>), synthesized tank/zero notches (<code>fz1..fz3</code>),
-      deepest <code>S11</code> return-loss match, Smith <code>Best Match (VSWR)</code>, dominant
-      pole <code>Q_max</code> / <code>max |z|</code>, peak group delay, and step overshoot &amp;
-      10%–90% rise time. Hover inside any chart for live snap-to-trace cursor tracking directly
-      within the chart pane.
+      Access FilterBench's verified optimization, transformation, and tolerance-analysis engines from
+      the <b>Tools</b> menu or the Left Inspector action buttons.
+    </p>
+
+    <h3>1. Discrete Fit Optimizer (Lock Coils, Re-Tune Capacitors)</h3>
+    <p>
+      Naive E-series rounding of inductors and capacitors often degrades passband return loss and shifts
+      elliptic stopband notches. <b>Discrete Fit Optimizer</b> locks every inductor to a standard
+      IEC 60063 series (<code>E6</code>–<code>E96</code>) and optimizes capacitor values (continuous
+      or discrete <code>E6</code>–<code>E96</code>) to recover passband flatness (<code>|ΔS21|</code>),
+      worst-case passband <code>|S11|</code>, and notch frequencies. Click <b>Apply Fitted Parts to
+      Workbench</b> to store the result as the <b>Discrete Fit</b> Schematic &amp; BOM variant.
+    </p>
+
+    <h3>2. LC Circuit Transforms (Norton / π↔T / Split / Scale)</h3>
+    <p>
+      Apply exact, S-parameter-preserving circuit transformations to any doubly-terminated LC ladder
+      with live ABCD identity verification (<code>max |ΔS21| &lt; 1e-12 dB</code>) and step-by-step Undo/Reset:
+    </p>
+    <ul>
+      <li><b>Norton Transform</b>: Inserts an equivalent ideal transformer (turns ratio <code>n</code>,
+          Load or Source side) absorbed into an adjacent series/shunt same-family L or C pair to scale
+          internal impedance or match <code>R_S ≠ R_L</code>.</li>
+      <li><b>Star-Delta (<code>π → T</code> and <code>T → π</code>)</b>: Converts 3-element same-family
+          L or C subnetworks to eliminate impractical extreme component values.</li>
+      <li><b>Split Element</b>: Splits any pure series or shunt inductor or capacitor into <code>2..8</code>
+          equal series/parallel parts (e.g., realizing a non-standard value from two standard parts).</li>
+      <li><b>Scale Impedance / Scale Frequency</b>: Scales all elements by factor <code>k</code>
+          (<code>R, L × k; C / k</code> or shifting cutoff &amp; resonances by <code>k</code>).</li>
+    </ul>
+    <p>
+      Click <b>Apply to Workbench</b> to store the transformed network as the <b>LC Transformed</b>
+      Schematic &amp; BOM variant.
+    </p>
+
+    <h3>3. Sequence Zeros Optimizer (Elliptic / Chebyshev II)</h3>
+    <p>
+      For odd-order (<code>N = 3, 5, 7, 9, 11</code>) finite-zero LC ladders, evaluates all realizable
+      <code>k!</code> extraction orderings of the stopband notch tanks and ranks them by:
+      <b>Combined L×C Spread</b>, <b>Min Inductor Spread</b>, <b>Min Capacitor Spread</b>, or
+      <b>Min Passband Edge Loss (Q)</b>. Apply the best ordering directly to the workbench.
+    </p>
+
+    <h3>4. Monte Carlo Yield &amp; Element Sensitivity</h3>
+    <p>
+      Runs randomized component-tolerance trials (<b>Uniform ±tol</b> or <b>Gaussian 3σ=tol</b>) for
+      both <b>Passive LC ladders</b> (Min–Max &amp; p05–p95 magnitude envelopes plus probe table) and
+      <b>Active Op-Amp stages</b> (yield histogram of stage <code>f_0</code> / <code>Q</code>). The
+      <b>Element Sensitivity</b> tab ranks which parts have the highest <code>dB / +1%</code> or
+      normalized Bode sensitivity <code>∂(ln y)/∂(ln x)</code> so you know where tight-tolerance parts matter most.
+    </p>
+
+    <h3>5. Impedance Matching (L / Pi / T Networks)</h3>
+    <p>
+      Synthesizes Low-Pass and High-Pass <b>L-Match</b>, <b>Pi-Match</b>, and <b>T-Match</b> networks
+      between arbitrary <code>R_S</code> and <code>R_L</code> at frequency <code>f_0</code>, enforcing
+      <code>Q &gt; Q_min</code> for Pi/T networks, plotting the live Smith Chart impedance trajectory
+      and return loss, and verifying <code>Z_in(f_0) = R_S</code>.
+    </p>
+
+    <h3>6. Delay Equalizer (All-Pass Group-Delay Flattening)</h3>
+    <p>
+      Designs a cascaded 1–8 section 2nd-order <b>All-Pass</b> equalizer over a user-defined passband
+      <code>[f1, f2]</code> to flatten group delay within a target <b>Max RMS %</b> flatness,
+      plotting before/after group delay and listing each section's <code>f_0</code>, pole <code>Q</code>,
+      and delay share.
     </p>
     """
 
@@ -269,15 +396,22 @@ def _cli_exports_html() -> str:
       Every synthesis automatically records its exact reproducible <code>filterbench</code> CLI
       command in the <b>Logs</b> tab:
     </p>
-<pre># 7th-order 58 MHz RF Elliptic LC ladder with finite Q_L and Q_C
+<pre># 7th-order 58 MHz RF Elliptic LC ladder with finite Q_L, Q_C &amp; parasitics
 filterbench design --approx elliptic --type lowpass --order 7 \
   --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 \
-  --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-s2p ellip7.s2p
+  --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-srf 500e6 --lc-esl 0.5e-9 \
+  --lc-s2p ellip7.s2p --lc-spice ellip7.cir
 
-# Active op-amp cascade with simulation-verified SPICE netlist
+# Wideband Coupled-Resonator Shunt-C RF bandpass (balanced differential mode)
+filterbench design --approx chebyshev1 --type bandpass --order 4 \
+  --cutoff 24e6 --cutoff2 37e6 --rp 0.1 --lc --r0 50 \
+  --lc-coupled shunt-c --lc-balanced --lc-q 150 --lc-q-const
+
+# Active op-amp cascade (Tow-Thomas + user notch + E24/E12 + verified SPICE)
 filterbench design --approx chebyshev2 --type bandpass --asym \
   --order 3 --order-hi 5 --cutoff 1000 --cutoff2 3000 --rs 40 \
-  --components --spice active_3x5.cir
+  --components --active-topo tow_thomas --active-eseries-r E24 --active-eseries-c E12 \
+  --notch-hz 60,180 --notch-q 8 --spice active_3x5.cir
 
 # Digital IIR &amp; FIR
 filterbench iir --approx elliptic --type lowpass --order 5 --cutoff 8000 --fs 48000 --rp 0.3 --rs 60
@@ -297,7 +431,8 @@ filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 4800
       All GUI exports automatically stamp the local date and time (<code>_YYYYMMDD_HHMMSS</code>)
       into default filenames (for <code>.pdf</code>, <code>.cir</code>, <code>.s2p</code>,
       <code>.csv</code>, <code>.svg</code>, <code>.png</code>, <code>.fbench.json</code>, and
-      <code>.txt</code> logs) so repeated iterations never overwrite earlier baselines.
+      <code>.txt</code> logs) so repeated iterations never overwrite earlier baselines, and
+      automatically remember your last chosen export folder.
     </p>
     <ul>
       <li><b>Printable Vector PDF (<code>.pdf</code>)</b>: Multi-page white-paper dossier containing Specs, Vector Schematic, BOM, Bode, Smith, Polar, Pole-Zero/Taps, Time Domain, and paginated App Logs.</li>
@@ -408,7 +543,7 @@ class DocsDialog(QDialog):
         self.setWindowTitle(
             tr_fmt("FilterBench v{ver} — Documentation & Examples", self._language, ver=__version__)
         )
-        self.resize(900, 670)
+        self.resize(980, 690)
         self._tab_indices: dict[str, int] = {}
         self._browsers: dict[str, QTextBrowser] = {}
         self._example_buttons: dict[str, QPushButton] = {}
@@ -447,6 +582,7 @@ class DocsDialog(QDialog):
         self._add_html_tab("overview", "Overview")
         self._add_html_tab("math", "Topologies")
         self._add_html_tab("realworld", "Real-World && Charts")
+        self._add_html_tab("tools", "Tools && Tuning")
         self._add_examples_tab()
         self._add_html_tab("cli_exports", "CLI && Exports")
         self._add_html_tab("batch", "Batch && Production")
@@ -599,12 +735,14 @@ class DocsDialog(QDialog):
             self._browsers["overview"].setHtml(_html_shell(pal, docs_overview_ru()))
             self._browsers["math"].setHtml(_html_shell(pal, docs_math_ru()))
             self._browsers["realworld"].setHtml(_html_shell(pal, docs_realworld_ru()))
+            self._browsers["tools"].setHtml(_html_shell(pal, docs_tools_ru()))
             self._browsers["cli_exports"].setHtml(_html_shell(pal, docs_cli_exports_ru()))
             self._browsers["batch"].setHtml(_html_shell(pal, docs_batch_production_ru()))
         else:
             self._browsers["overview"].setHtml(_html_shell(pal, _overview_html()))
             self._browsers["math"].setHtml(_html_shell(pal, _math_html()))
             self._browsers["realworld"].setHtml(_html_shell(pal, _realworld_html()))
+            self._browsers["tools"].setHtml(_html_shell(pal, _tools_html()))
             self._browsers["cli_exports"].setHtml(_html_shell(pal, _cli_exports_html()))
             self._browsers["batch"].setHtml(_html_shell(pal, _batch_production_html()))
 
@@ -626,6 +764,7 @@ class DocsDialog(QDialog):
             "overview": "Overview",
             "math": "Topologies",
             "realworld": "Real-World && Charts",
+            "tools": "Tools && Tuning",
             "examples": "Worked Examples",
             "cli_exports": "CLI && Exports",
             "batch": "Batch && Production",

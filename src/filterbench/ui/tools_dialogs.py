@@ -994,11 +994,22 @@ class SequenceZerosDialog(QDialog):
         self.last_report: SequenceZerosReport | None = None
         self.selected_zero_order: tuple[int, ...] | None = None
 
+        _ap_map = {
+            "elliptic": "Elliptic (Cauer)",
+            "chebyshev2": "Chebyshev II",
+            "chebyshev1": "Chebyshev I",
+            "butterworth": "Butterworth",
+            "bessel": "Bessel",
+            "gaussian": "Gaussian",
+            "legendre": "Legendre",
+        }
+        ap_disp = tr(_ap_map.get(approx.lower(), approx.title()))
+        ft_disp = tr(ftype.title())
         self.setWindowTitle(
             tr_fmt(
                 "Sequence Zeros — {approx} {ftype} N={order} ({topo})",
-                approx=approx.title(),
-                ftype=ftype.title(),
+                approx=ap_disp,
+                ftype=ft_disp,
                 order=order,
                 topo=topology.upper(),
             )

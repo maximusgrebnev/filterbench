@@ -293,6 +293,66 @@ HELP: dict[str, str] = {
         "Evaluates all realizable permutations of finite transmission-zero tanks (<code>k!</code> orderings) "
         "to minimize inductor/capacitor value spread or finite-Q passband insertion loss."
     ),
+    "lc_transforms": (
+        "<b>LC Circuit Transforms (Norton / π↔T / Split / Scale)</b><br>"
+        "Applies exact S-parameter-preserving circuit transformations to any doubly-terminated LC ladder "
+        "with live ABCD identity verification and step-by-step Undo/Reset:<br>"
+        "• <b>Norton Transform</b>: inserts an equivalent transformer (turns ratio <code>n</code>) to scale internal impedance.<br>"
+        "• <b>Star-Delta (π↔T)</b>: converts 3-element same-family L or C windows.<br>"
+        "• <b>Split Element</b>: splits any pure inductor or capacitor into 2..8 equal parts.<br>"
+        "• <b>Scale Impedance / Frequency</b>: scales the network by factor <code>k</code>."
+    ),
+    "monte_carlo": (
+        "<b>Monte Carlo Yield &amp; Element Sensitivity</b><br>"
+        "Runs randomized tolerance trials (Uniform ±tol or Gaussian 3σ=tol) for Passive LC ladders "
+        "(Min–Max &amp; p05–p95 magnitude envelopes) and Active Op-Amp stages, plus per-element "
+        "sensitivity ranking to pinpoint tolerance-critical parts."
+    ),
+    "imatch": (
+        "<b>Impedance Matching (L / Pi / T Networks)</b><br>"
+        "Synthesizes Low-Pass and High-Pass L, Pi, and T networks between arbitrary <code>R_S</code> "
+        "and <code>R_L</code> at frequency <code>f_0</code>, enforcing <code>Q &gt; Q_min</code>, "
+        "plotting live Smith Chart impedance trajectories, and verifying <code>Z_in(f_0)</code>."
+    ),
+    "delay_eq": (
+        "<b>Delay Equalizer (All-Pass)</b><br>"
+        "Synthesizes 1–8 cascaded 2nd-order all-pass equalizer sections over passband <code>[f1, f2]</code> "
+        "to flatten group delay within a target Max RMS %."
+    ),
+    "bom_variants": (
+        "<b>Schematic &amp; BOM Variants (ABCD / Discrete Fit / LC Transformed)</b><br>"
+        "Switch between the synthesized <b>ABCD Verified</b> baseline, optimized <b>Discrete Fit</b> parts, "
+        "and <b>LC Transformed</b> networks. Stored variants persist when tweaking Q or parasitics; "
+        "click <b>Reset BOM</b> to clear them."
+    ),
+    "compare": (
+        "<b>Filter Compare &amp; Measured Touchstone Overlay (.s2p / .s1p)</b><br>"
+        "• <b>Pin Compare</b>: freezes the current design as a dashed reference overlay across Bode, "
+        "Smith, Polar, and Time charts.<br>"
+        "• <b>Import Touchstone</b>: overlays measured VNA <code>.s2p</code>/<code>.s1p</code> files "
+        "with automatic passivity (<code>σ_max(S)</code>) and reciprocity checks."
+    ),
+    "span": (
+        "<b>Chart Frequency Span</b><br>"
+        "When <b>Auto Span</b> is checked, frequency limits fit automatically around the filter band. "
+        "Uncheck it to set exact <b>Min</b> and <b>Max</b> sweep limits with inline SI units."
+    ),
+    "tf": (
+        "<b>Transfer Function H(s) / H(z) &amp; Pole-Zero Table</b><br>"
+        "Shows symbolic numerator/denominator polynomials, gain, and the complete pole/zero table "
+        "(frequency, Q factor, and |z| radius). Click <b>Copy TF</b> to copy to clipboard."
+    ),
+    "active_topo": (
+        "<b>Active 2nd-Order Biquad Architecture</b><br>"
+        "Choose <b>Sallen-Key / Auto</b>, <b>MFB (Inverting)</b>, <b>Tow-Thomas (3 OA)</b>, "
+        "<b>Akerberg-Mossberg (3 OA)</b>, or <b>State-Variable SVF (3 OA)</b>, with independent "
+        "resistor (Res E-Ser) and capacitor (Cap E-Ser) E-series snapping."
+    ),
+    "notches": (
+        "<b>User Transmission Zeros (Tx Zeros)</b><br>"
+        "Cascades extra biquad notch sections onto any active filter at comma-separated frequencies "
+        "(e.g., <code>60 Hz, 180 Hz</code>) using the specified <b>Notch Q</b>."
+    ),
     "r0": (
         "<b>Reference Impedance R0</b>: source and load termination impedance for passive LC ladders "
         "(selectable <b>mΩ, Ω, kΩ, MΩ</b> — typically 50 Ω RF, 75 Ω video, 600 Ω audio, or kΩ high-Z)."
@@ -408,6 +468,16 @@ HELP_TITLES: dict[str, str] = {
     "parasitics": "Parasitic SRF / DCR / ESL",
     "discrete_fit": "Discrete Fit Optimizer",
     "seq_zeros": "Sequence Zeros Optimizer",
+    "lc_transforms": "LC Circuit Transforms",
+    "monte_carlo": "Monte Carlo & Sensitivity",
+    "imatch": "Impedance Matching (L/Pi/T)",
+    "delay_eq": "Delay Equalizer (All-Pass)",
+    "bom_variants": "Schematic & BOM Variants",
+    "compare": "Compare & Touchstone Overlay",
+    "span": "Chart Frequency Span",
+    "tf": "Transfer Function H(s)/H(z)",
+    "active_topo": "Active Biquad Architecture",
+    "notches": "User Transmission Zeros",
     "r0": "Impedance (R0)",
     "ql": "Inductor Q_L",
     "qc": "Capacitor Q_C",
@@ -448,8 +518,18 @@ HELP_DOCS_TAB: dict[str, str] = {
     "balanced": "realworld",
     "coupled_l": "math",
     "parasitics": "realworld",
-    "discrete_fit": "realworld",
-    "seq_zeros": "math",
+    "discrete_fit": "tools",
+    "seq_zeros": "tools",
+    "lc_transforms": "tools",
+    "monte_carlo": "tools",
+    "imatch": "tools",
+    "delay_eq": "tools",
+    "bom_variants": "realworld",
+    "compare": "realworld",
+    "span": "realworld",
+    "tf": "overview",
+    "active_topo": "math",
+    "notches": "math",
     "r0": "realworld",
     "ql": "realworld",
     "qc": "realworld",
@@ -1371,6 +1451,10 @@ class FilterBenchWindow(QMainWindow):
         act_docs.triggered.connect(lambda: self._show_docs("overview"))
         m_help.addAction(act_docs)
 
+        act_tools_doc = QAction("Engineering Tools && Tuning…", self)
+        act_tools_doc.triggered.connect(lambda: self._show_docs("tools"))
+        m_help.addAction(act_tools_doc)
+
         act_ex = QAction("Worked Examples…", self)
         act_ex.triggered.connect(lambda: self._show_docs("examples"))
         m_help.addAction(act_ex)
@@ -1949,6 +2033,7 @@ class FilterBenchWindow(QMainWindow):
         self.btn_lc_transforms.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_lc_transforms.setToolTip("Apply exact S-parameter-preserving Norton, star-delta (π↔T), element split, or scaling transforms")
         self.btn_lc_transforms.clicked.connect(self._on_open_lc_transforms)
+        self._register_help(self.btn_lc_transforms, "lc_transforms")
         tvlay.addWidget(self.btn_lc_transforms)
 
         self._tune_row = tune_box
@@ -1961,7 +2046,7 @@ class FilterBenchWindow(QMainWindow):
             "Select the 2nd-order op-amp biquad architecture (Sallen-Key, MFB, Tow-Thomas, Akerberg-Mossberg, or State-Variable SVF)"
         )
         form_an.addRow("Biquad Stage", self.cb_active_stage_topo)
-        self._register_help(self.cb_active_stage_topo, "analog_mode")
+        self._register_help(self.cb_active_stage_topo, "active_topo")
 
         self.sp_cap_nf = _UnitSpinBox(
             CAP_NF_UNITS, min_base=1e-3, max_base=1e7, default_base=10.0, decimals=6
@@ -1987,7 +2072,7 @@ class FilterBenchWindow(QMainWindow):
             "(supports Hz, kHz, MHz, GHz suffixes)"
         )
         form_an.addRow("Tx Zeros", self.ed_notches)
-        self._register_help(self.ed_notches, "analog_mode")
+        self._register_help(self.ed_notches, "notches")
 
         self.sp_notch_q = _CleanDoubleSpinBox()
         self.sp_notch_q.setRange(0.25, 1000.0)
@@ -1995,7 +2080,7 @@ class FilterBenchWindow(QMainWindow):
         self.sp_notch_q.setValue(5.0)
         self.sp_notch_q.setToolTip("Pole Q for each user-placed transmission-zero notch section")
         form_an.addRow("Notch Q", self.sp_notch_q)
-        self._register_help(self.sp_notch_q, "analog_mode")
+        self._register_help(self.sp_notch_q, "notches")
 
         slay.addWidget(self.gb_analog)
 
@@ -2062,6 +2147,7 @@ class FilterBenchWindow(QMainWindow):
         row_tools.setSpacing(6)
         self.btn_mc = QPushButton("Monte Carlo")
         self.btn_mc.clicked.connect(self._on_monte_carlo)
+        self._register_help(self.btn_mc, "monte_carlo")
         row_tools.addWidget(self.btn_mc)
 
         self.btn_export_more = QPushButton("More Exports…")
@@ -2202,6 +2288,7 @@ class FilterBenchWindow(QMainWindow):
             vbtn.setFixedHeight(22)
             vbtn.setStyleSheet("padding: 1px 6px;")
             vbtn.clicked.connect(lambda _ck=False, k=vkey: self.switch_lc_variant(k))
+            self._register_help(vbtn, "bom_variants")
             sb_lay.addWidget(vbtn)
         bv_lay.addWidget(seg_bom, 0)
         bv_lay.addStretch(1)
@@ -2214,6 +2301,7 @@ class FilterBenchWindow(QMainWindow):
             "Clear stored Discrete Fit / LC Transformed schematic & BOM variants and revert to ABCD Verified"
         )
         self.btn_reset_bom.clicked.connect(lambda: self.reset_bom_variants(confirm=True))
+        self._register_help(self.btn_reset_bom, "bom_variants")
         bv_lay.addWidget(self.btn_reset_bom, 0)
         self.bom_variant_bar.setVisible(False)
         tlay.addWidget(self.bom_variant_bar)
@@ -2356,6 +2444,7 @@ class FilterBenchWindow(QMainWindow):
         self.tf_view.setObjectName("LogConsole")
         self.tf_view.setReadOnly(True)
         self.tf_view.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self._register_help(self.tf_view, "tf")
         tf_lay.addWidget(self.tf_view, 1)
 
         self.circuit_tabs.addTab(self.tf_tab, "TF")
@@ -2384,6 +2473,7 @@ class FilterBenchWindow(QMainWindow):
         self.btn_pin_compare.setFixedHeight(24)
         self.btn_pin_compare.setToolTip("Pin current filter response as a dashed reference overlay to compare against other designs")
         self.btn_pin_compare.clicked.connect(self.pin_compare_overlay)
+        self._register_help(self.btn_pin_compare, "compare")
         chart_head.addWidget(self.btn_pin_compare)
 
         self.btn_max_charts = QPushButton("⤢", self.chart_panel)
@@ -2437,6 +2527,7 @@ class FilterBenchWindow(QMainWindow):
         self.ck_auto_span.setToolTip("Automatically fit sweep span around filter cutoff / band edges")
         self._themed_toggles.append(self.ck_auto_span)
         self.ck_auto_span.toggled.connect(self._on_span_changed)
+        self._register_help(self.ck_auto_span, "span")
         sp_lay.addWidget(self.ck_auto_span)
 
         lbl_fmin = QLabel("Min:", span_bar)
@@ -2452,6 +2543,7 @@ class FilterBenchWindow(QMainWindow):
         self.sp_fmin.setMaximumWidth(128)
         self.sp_fmin.setEnabled(False)
         self.sp_fmin.valueChanged.connect(self._on_span_changed)
+        self._register_help(self.sp_fmin, "span")
         sp_lay.addWidget(self.sp_fmin)
 
         lbl_fmax = QLabel("Max:", span_bar)
@@ -2467,6 +2559,7 @@ class FilterBenchWindow(QMainWindow):
         self.sp_fmax.setMaximumWidth(128)
         self.sp_fmax.setEnabled(False)
         self.sp_fmax.valueChanged.connect(self._on_span_changed)
+        self._register_help(self.sp_fmax, "span")
         sp_lay.addWidget(self.sp_fmax)
 
         sp_lay.addStretch(1)
@@ -2644,14 +2737,16 @@ class FilterBenchWindow(QMainWindow):
         tgrid.setSpacing(5)
         quick_topics = [
             ("analog_mode", "Topologies"),
-            ("ringing", "Ringing"),
-            ("ql", "Coil Q_L"),
-            ("qc", "Cap Q_C"),
+            ("lc_transforms", "LC Transforms"),
+            ("discrete_fit", "Discrete Fit"),
+            ("monte_carlo", "MC / Sens"),
+            ("parasitics", "Parasitics"),
             ("eseries_l", "E-Series"),
+            ("bom_variants", "BOM Modes"),
+            ("ringing", "Ringing"),
             ("edit_parts", "Edit Parts"),
-            ("bode_view", "Bode Views"),
+            ("compare", "Compare/s2p"),
             ("batch", "Batch CLI"),
-            ("r0", "SI Units"),
             ("export", "SPICE / PDF"),
         ]
         for idx, (tkey, tlabel) in enumerate(quick_topics):
