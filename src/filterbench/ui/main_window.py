@@ -5300,7 +5300,10 @@ class FilterBenchWindow(QMainWindow):
                         finally:
                             self.sp_coupled_l.blockSignals(False)
                     tag = "Coupled Shunt-C" if mode == "lc_coupled_shunt_c" else "Coupled Series-C"
-                    ver_str = f"✓ {tag} (L = {format_si(res.resonator_l_h, 'H', 4)})"
+                    if res.max_error_db is not None and res.max_error_db < 1e-4:
+                        ver_str = f"✓ {tag} (L = {format_si(res.resonator_l_h, 'H', 4)} · {res.max_error_db:.1e} dB)"
+                    else:
+                        ver_str = f"✓ {tag} (L = {format_si(res.resonator_l_h, 'H', 4)})"
                     extra_notes.append(
                         f"{tag}: {spec.order} identical coils L = {format_si(res.resonator_l_h, 'H', 4)} "
                         f"(natural L = {format_si(res.natural_l_h, 'H', 4)}"

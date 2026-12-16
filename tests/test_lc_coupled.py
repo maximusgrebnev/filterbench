@@ -229,3 +229,78 @@ def test_cli_phase2_coupled_equal_l_and_balanced(capsys, tmp_path: Path):
     ])
     out2 = capsys.readouterr().out
     assert rc2 == 0 and "Equal-Inductor (Norton)" in out2 and "exact Norton identity" in out2
+
+
+# ---------------------------------------------------------------------------
+# 5. Wideband Exact Coupled-Resonator Synthesis (Zero Frequency Shift)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("n", [2, 3, 4, 5, 6, 7])
+def test_wideband_coupled_chebyshev1_exact_edges_and_duality(n):
+    """Wideband 24-37 MHz (43.6% fractional BW) Chebyshev-I Shunt-C & Series-C
+    must land dead-on [24, 37] MHz at -Rp dB with exact equiripple and R_S=R_L=50."""
+    f1, f2, rp, r0 = 24e6, 37e6, 0.1, 50.0
+    f0 = math.sqrt(f1 * f2)
+    r_sh = coupled_shunt_c_bandpass("chebyshev1", n, r0, f1, f2, rp_db=rp)
+    r_se = coupled_series_c_bandpass("chebyshev1", n, r0, f1, f2, rp_db=rp)
+
+    for res in (r_sh, r_se):
+        assert res.ladder.r_source == pytest.approx(r0)
+        assert res.ladder.r_load == pytest.approx(r0)
+        assert res.max_error_db is not None and res.max_error_db < 1e-8
+        f_pb = np.linspace(f1, f2, 201)
+        gt = ladder_gt_db(res.ladder, f_pb)
+        assert gt[0] == pytest.approx(-rp, abs=1e-6)
+        assert gt[-1] == pytest.approx(-rp, abs=1e-6)
+        assert float(np.min(gt)) >= -rp - 1e-6
+        assert float(np.max(gt)) == pytest.approx(0.0, abs=1e-4)
+
+    # Exact s -> 1/s frequency-inversion duality: |S21_series(f)| == |S21_shunt(f0^2 / f)|
+    f_chk = np.geomspace(15e6, 55e6, 81)
+    _, s21_se = ladder_s_params(r_se.ladder, f_chk)
+    _, s21_sh_inv = ladder_s_params(r_sh.ladder, (f0 * f0) / f_chk)
+    assert float(np.max(np.abs(np.abs(s21_se) - np.abs(s21_sh_inv)))) < 1e-10
+
+
+@pytest.mark.parametrize("n", [2, 3, 4, 5, 6])
+def test_wideband_coupled_butterworth_exact_3db_edges(n):
+    """Wideband 24-37 MHz Butterworth Shunt-C & Series-C hit exact -3.0103 dB at both edges."""
+    f1, f2, r0 = 24e6, 37e6, 50.0
+    target_3db = -10.0 * math.log10(2.0)
+    for ctor in (coupled_shunt_c_bandpass, coupled_series_c_bandpass):
+        res = ctor("butterworth", n, r0, f1, f2)
+        assert res.max_error_db is not None and res.max_error_db < 1e-8
+        gt_edges = ladder_gt_db(res.ladder, np.array([f1, f2]))
+        assert gt_edges[0] == pytest.approx(target_3db, abs=1e-5)
+        assert gt_edges[1] == pytest.approx(target_3db, abs=1e-5)
+        f_pb = np.linspace(f1, f2, 121)
+        assert float(np.max(ladder_gt_db(res.ladder, f_pb))) == pytest.approx(0.0, abs=1e-4)
+
+
+@pytest.mark.parametrize("approx", ["bessel", "gaussian", "legendre"])
+def test_wideband_coupled_allpole_no_shift_or_negative_cap(approx):
+    """Wideband 24-37 MHz Bessel/Gaussian/Legendre synthesize cleanly with centered -3 dB edges."""
+    f1, f2, r0 = 24e6, 37e6, 50.0
+    target_3db = -10.0 * math.log10(2.0)
+    for ctor in (coupled_shunt_c_bandpass, coupled_series_c_bandpass):
+        res = ctor(approx, 4, r0, f1, f2)
+        gt_edges = ladder_gt_db(res.ladder, np.array([f1, f2]))
+        assert gt_edges[0] == pytest.approx(target_3db, abs=0.05)
+        assert gt_edges[1] == pytest.approx(target_3db, abs=0.05)
+
+
+def test_wideband_coupled_end_coupled_stays_centered_at_custom_l():
+    """End-coupled wideband 24-37 MHz keeps user L_r fixed and edges centered on [24, 37] MHz."""
+    f1, f2, rp, r0 = 24e6, 37e6, 0.1, 50.0
+    r_sh = coupled_shunt_c_bandpass("chebyshev1", 4, r0, f1, f2, rp_db=rp, end_coupled=True)
+    r_se = coupled_series_c_bandpass("chebyshev1", 4, r0, f1, f2, rp_db=rp, end_coupled=True)
+
+    for res in (r_sh, r_se):
+        assert res.ladder.r_source == pytest.approx(r0)
+        assert res.ladder.r_load == pytest.approx(r0)
+        f_pb = np.linspace(f1, f2, 161)
+        gt = ladder_gt_db(res.ladder, f_pb)
+        assert gt[0] == pytest.approx(-rp, abs=0.02)
+        assert gt[-1] == pytest.approx(-rp, abs=0.02)
+        assert float(np.min(gt)) > -rp - 0.03
+

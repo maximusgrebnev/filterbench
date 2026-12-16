@@ -1,0 +1,49 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "FilterBench: Run Full Test Suite",
+            "type": "shell",
+            "osx": {
+                "command": "QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q"
+            },
+            "linux": {
+                "command": "QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q"
+            },
+            "windows": {
+                "command": "$env:QT_QPA_PLATFORM='offscreen'; if (Test-Path .venv-win\\Scripts\\pytest.exe) { .\\.venv-win\\Scripts\\pytest.exe -q } else { .\\.venv\\Scripts\\pytest.exe -q }"
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "FilterBench: Build Windows Portable (.exe)",
+            "type": "shell",
+            "windows": {
+                "command": "powershell -ExecutionPolicy Bypass -File packaging\\build_windows_portable.ps1"
+            },
+            "osx": {
+                "command": "echo 'Run this task on Windows or trigger .github/workflows/build-windows-portable.yml in GitHub Actions.'"
+            },
+            "linux": {
+                "command": "echo 'Run this task on Windows or trigger .github/workflows/build-windows-portable.yml in GitHub Actions.'"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

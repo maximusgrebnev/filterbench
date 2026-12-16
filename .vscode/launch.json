@@ -1,0 +1,102 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "FilterBench: Launch GUI",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "filterbench.ui",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "FilterBench: Debug CLI (Elliptic N=7 58 MHz LC)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "filterbench.cli",
+            "args": [
+                "design",
+                "--approx", "elliptic",
+                "--type", "lowpass",
+                "--order", "7",
+                "--cutoff", "58e6",
+                "--rp", "0.08",
+                "--rs", "50",
+                "--lc",
+                "--r0", "50",
+                "--lc-q", "130",
+                "--lc-q-cap", "300",
+                "--lc-q-const",
+                "--no-plot-file"
+            ],
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "FilterBench: Debug Portable Entrypoint",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/packaging/filterbench_entry.py",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src",
+                "FILTERBENCH_PORTABLE": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "FilterBench: Pytest (Current File)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "pytest",
+            "args": [
+                "${file}",
+                "-v"
+            ],
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src",
+                "QT_QPA_PLATFORM": "offscreen"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "FilterBench: Pytest (Full Suite)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "pytest",
+            "args": [
+                "-q"
+            ],
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src",
+                "QT_QPA_PLATFORM": "offscreen"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "FilterBench: Debug Current Python File",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}

@@ -725,7 +725,13 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         print(f"  common inductor L = {res.resonator_l_h:.6g} H "
               f"(natural L = {res.natural_l_h:.6g} H)")
         if res.max_error_db is not None:
-            print(f"  verified: exact Norton identity matches classical BP to {res.max_error_db:.2e} dB")
+            if res.coupling_kind == "equal_l":
+                print(f"  verified: exact Norton identity matches classical BP to {res.max_error_db:.2e} dB")
+            else:
+                print(
+                    f"  verified: exact wideband Darlington + T-Norton synthesis "
+                    f"matches target passband to {res.max_error_db:.2e} dB"
+                )
         if q is not None or q_cap is not None:
             _print_finite_q(lad, spec, q, f, q_cap=q_cap, freq_dependent=q_const)
         if eseries is not None:
