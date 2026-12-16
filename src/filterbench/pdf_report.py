@@ -1187,7 +1187,13 @@ def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
     title_loc = _localize_phrase(data.title, lang)
     ax_mag.set_title(_clip_line(_pt("bode_title", lang, title=title_loc), 72),
                      fontsize=10.2, fontweight="bold", pad=8)
-    ax_mag.legend(loc="lower left", fontsize=8, framealpha=0.92, edgecolor=_PRINT["hairline"])
+    mag_leg_loc = "lower left"
+    if data.s11_db is not None and len(data.s11_db) >= 4:
+        s11_left = data.s11_db[: max(1, len(data.s11_db) // 8)]
+        s11_left_fin = s11_left[np.isfinite(s11_left)]
+        if s11_left_fin.size and float(np.min(s11_left_fin)) < -60.0:
+            mag_leg_loc = "lower right"
+    ax_mag.legend(loc=mag_leg_loc, fontsize=8, framealpha=0.92, edgecolor=_PRINT["hairline"])
     _style_print_ax(ax_mag)
 
     # Derived synthesis special points on printable Bode Magnitude

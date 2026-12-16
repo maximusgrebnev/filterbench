@@ -680,17 +680,39 @@ class PlotCanvas(FigureCanvasQTAgg):
                         x_s11 = float(x[j_s11])
                         if s11_min <= -12.0 and _far_enough(x_s11) and y_lo <= s11_min <= y_top:
                             y_plot = max(y_lo + 3.0, s11_min)
+                            if use_log and x[0] > 0.0 and x[-1] > x[0] and x_s11 > 0.0:
+                                u_s11 = (math.log10(x_s11) - math.log10(float(x[0]))) / (
+                                    math.log10(float(x[-1])) - math.log10(float(x[0]))
+                                )
+                            else:
+                                u_s11 = (x_s11 - float(x[0])) / max(1e-12, float(x[-1] - x[0]))
+                            if u_s11 < 0.14:
+                                s11_dx, s11_dy, s11_ha = 28, (16 if y_plot <= y_lo + 6.0 else 12), "left"
+                            elif u_s11 > 0.82:
+                                s11_dx, s11_dy, s11_ha = -24, (16 if y_plot <= y_lo + 6.0 else 12), "right"
+                            elif u_s11 > 0.65:
+                                s11_dx, s11_dy, s11_ha = -10, 10, "right"
+                            else:
+                                s11_dx, s11_dy, s11_ha = 8, 10, "left"
                             self._annotate_point(
                                 ax, x_s11, y_plot,
                                 f"{self._t('S11 min', 'S11 мин')}: {s11_min:.1f} dB",
                                 color=pal["s11_trace"], marker="D", ms=5.5,
-                                xytext=(8, 10), ha="left", va="bottom",
+                                xytext=(s11_dx, s11_dy), ha=s11_ha, va="bottom",
                             )
                             self.derived_points.append({
                                 "chart": "bode_mag", "kind": "s11_min", "f_hz": float(f_hz[j_s11]), "s11_db": s11_min,
                             })
 
-            self._style_legend(ax, loc="lower left")
+            # Move legend to lower right when left-edge S11 dives below -60 dB (avoids S11 & S11 min overlap)
+            mag_leg_loc = "lower left"
+            if show_s11 and s11_db is not None and len(s11_db) >= 4:
+                n_edge = max(1, len(s11_db) // 8)
+                s11_left = s11_db[:n_edge]
+                s11_left_fin = s11_left[np.isfinite(s11_left)]
+                if s11_left_fin.size and float(np.min(s11_left_fin)) < -60.0:
+                    mag_leg_loc = "lower right"
+            self._style_legend(ax, loc=mag_leg_loc)
             self._attach_tracker(ax, {
                 "kind": "bode_mag",
                 "x": x,

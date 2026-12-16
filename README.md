@@ -25,9 +25,9 @@ IIR/FIR filters.
   element splitting & scaling transforms; S-parameters ($S_{11}, S_{21}$) &
   Monte Carlo yield analysis.
 - **Active Op-Amp Synthesis:** Pole/zero-driven active cascade engine
-  (Sallen-Key LP/HP, MFB LP/BP, Notch Summer, Tow-Thomas, Akerberg-Mossberg,
-  Twin-T, 1st-order RC/CR, Gain stages) + sensitivity/Monte Carlo + verified
-  SPICE netlist export.
+  (even and odd orders across all 7 families — Sallen-Key LP/HP, MFB LP/BP,
+  Notch Summer, Tow-Thomas, Akerberg-Mossberg, Twin-T, 1st-order RC/CR, Gain
+  stages) + sensitivity/Monte Carlo + verified SPICE netlist export.
 - **RF & Delay Tools:** Lumped L/Pi/T impedance matching, Smith &
   polar charts, Touchstone `.s1p`/`.s2p` reader & writer, all-pass delay
   equalizers.
@@ -48,9 +48,13 @@ uv sync --group gui --group dev
 pip install "filterbench[gui]"
 
 # CLI examples
+# Passive LC ladder (odd-order N=7 elliptic RF lowpass with finite Q_L / Q_C)
 uv run filterbench design --approx elliptic --type lowpass --order 7 --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 --lc-q 130 --lc-q-cap 300 --lc-q-const
+# Active op-amp cascade (--components builds active biquad stages, supporting both even and odd orders)
 uv run filterbench design --approx elliptic --type lowpass --order 6 --cutoff 1000 --components
+# Singly-terminated passive LC ladder (load-terminated Butterworth)
 uv run filterbench design --approx butterworth --type lowpass --order 3 --cutoff 1000 --lc --st load --r0 50
+# Digital IIR & FIR filters
 uv run filterbench iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000
 uv run filterbench fir --taps 65 --cutoff 2000 --fs 48000 --window hamming
 uv run filterbench gui             # launch desktop workbench

@@ -2426,6 +2426,45 @@ def test_gui_independent_inds_and_caps_eseries_exact(qapp):
         w.deleteLater()
 
 
+def test_s11_deep_left_legend_and_callout_placement(win):
+    """Deep left-edge S11 (< -60 dB) pins the legend to lower right and shifts S11 min rightward."""
+    # 1. Butterworth N=4 Lowpass: left edge of S11 drops well below -60 dB
+    win.cb_domain.setCurrentIndex(win.cb_domain.findData("analog"))
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.cb_type.setCurrentIndex(win.cb_type.findData(FilterType.LOWPASS))
+    win.sp_order.setValue(4)
+    win.sp_cutoff.setValue(1000.0)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.on_design()
+
+    ax_lp = win.canvases["bode"].axes["mag"]
+    leg_lp = ax_lp.get_legend()
+    assert leg_lp is not None
+    # Matplotlib legend loc code 4 == "lower right"
+    assert leg_lp._loc == 4
+    s11_anns_lp = [t for t in ax_lp.texts if "S11 min" in t.get_text()]
+    assert len(s11_anns_lp) == 1
+    assert s11_anns_lp[0].xyann[0] >= 20  # shifted clearly rightward away from left spine
+
+    # 2. Butterworth N=4 Highpass: S11 min is at right edge -> legend lower left (3), callout shifts left
+    win.cb_type.setCurrentIndex(win.cb_type.findData(FilterType.HIGHPASS))
+    win.on_design()
+    ax_hp = win.canvases["bode"].axes["mag"]
+    leg_hp = ax_hp.get_legend()
+    assert leg_hp is not None
+    assert leg_hp._loc == 3  # "lower left"
+    s11_anns_hp = [t for t in ax_hp.texts if "S11 min" in t.get_text()]
+    assert len(s11_anns_hp) == 1
+    assert s11_anns_hp[0].xyann[0] <= -20  # flipped leftward away from right spine
+
+    # 3. Elliptic N=7 Lowpass: left-edge S11 stays well above -60 dB -> legend stays lower left (3)
+    win._load_example("ellip7_58m")
+    ax_el = win.canvases["bode"].axes["mag"]
+    leg_el = ax_el.get_legend()
+    assert leg_el is not None
+    assert leg_el._loc == 3
+
+
 
 
 
