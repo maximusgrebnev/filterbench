@@ -9,6 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, Q
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..schematic import SchematicDocument, Symbol, to_svg
+from .i18n import tr
 from .theme import DARK_PALETTE
 
 
@@ -308,10 +309,11 @@ class SchematicWidget(QWidget):
             p.setFont(hint_font)
             zoom_pct = int(round(self._zoom * 100.0))
             zoom_tag = f" ({zoom_pct}%)" if abs(self._zoom - 1.0) >= 0.01 else ""
+            hint_txt = tr("Click any component to edit value / Q · Scroll or +/− to zoom")
             p.drawText(
                 QRectF(8, self.height() - 20, self.width() - 16, 16),
                 Qt.AlignRight | Qt.AlignVCenter,
-                f"Click any component to edit value / Q · Scroll or +/− to zoom{zoom_tag}",
+                f"{hint_txt}{zoom_tag}",
             )
         p.end()
 

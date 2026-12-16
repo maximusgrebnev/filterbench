@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QMenu,
     QSizePolicy,
     QSlider,
     QStyledItemDelegate,
@@ -269,6 +270,15 @@ def polish_combo_popup(combo: QComboBox, min_width: int | None = None) -> None:
         popup.setWindowFlags(popup.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         popup.setAttribute(Qt.WA_TranslucentBackground, True)
         popup.setStyleSheet("QFrame#ComboPopupContainer { background: transparent; border: none; }")
+
+
+def polish_menu_popup(menu: QMenu) -> QMenu:
+    """Eliminate opaque square corner artifacts behind rounded QMenu popups on macOS & Windows."""
+    menu.setWindowFlags(
+        menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+    )
+    menu.setAttribute(Qt.WA_TranslucentBackground, True)
+    return menu
 
 
 class NoWheelEventFilter(QObject):

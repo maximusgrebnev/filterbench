@@ -285,6 +285,7 @@ def build_qss(pal: dict) -> str:
         padding: 5px;
     }}
     QMenu::item {{
+        background-color: transparent;
         padding: 5px 22px 5px 12px;
         border-radius: 6px;
     }}

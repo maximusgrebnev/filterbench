@@ -60,6 +60,7 @@ from ..montecarlo import (
 from ..schematic import format_si
 from ..smith import constant_r_circle, constant_x_circle, z_to_gamma
 from .controls import CleanComboBox, disable_wheel_scroll
+from .i18n import tr, tr_fmt
 from .plot_canvas import delay_scale_unit, freq_scale_unit
 from .theme import DARK_PALETTE, build_qss
 
@@ -165,8 +166,8 @@ class MonteCarloSensitivityDialog(QDialog):
         self.last_mc_report: Any = None
         self.last_sens_rows: list[tuple[str, float]] = []
 
-        mode_lbl = "Passive LC Ladder" if ladder is not None else "Active Op-Amp Cascade"
-        self.setWindowTitle(f"Monte Carlo & Sensitivity Analysis — {mode_lbl}")
+        mode_lbl = tr("Passive LC Ladder" if ladder is not None else "Active Op-Amp Cascade")
+        self.setWindowTitle(tr_fmt("Monte Carlo & Sensitivity Analysis — {mode}", mode=mode_lbl))
         self.resize(820, 580)
         self.setMinimumSize(680, 480)
         self.setStyleSheet(build_qss(self._pal))
@@ -182,7 +183,7 @@ class MonteCarloSensitivityDialog(QDialog):
         clay.setContentsMargins(12, 8, 12, 8)
         clay.setSpacing(10)
 
-        clay.addWidget(QLabel("Tolerance (±%)", ctrl_card))
+        clay.addWidget(QLabel(tr("Tolerance (±%)"), ctrl_card))
         self.sp_tol = QDoubleSpinBox(ctrl_card)
         self.sp_tol.setLocale(QLocale.c())
         self.sp_tol.setRange(0.1, 25.0)
@@ -193,7 +194,7 @@ class MonteCarloSensitivityDialog(QDialog):
         self.sp_tol.setFixedWidth(86)
         clay.addWidget(self.sp_tol)
 
-        clay.addWidget(QLabel("Samples", ctrl_card))
+        clay.addWidget(QLabel(tr("Samples"), ctrl_card))
         self.sp_samples = QSpinBox(ctrl_card)
         self.sp_samples.setRange(20, 2000)
         self.sp_samples.setSingleStep(50)
@@ -201,15 +202,15 @@ class MonteCarloSensitivityDialog(QDialog):
         self.sp_samples.setFixedWidth(78)
         clay.addWidget(self.sp_samples)
 
-        clay.addWidget(QLabel("Distribution", ctrl_card))
-        self.cb_dist = CleanComboBox(ctrl_card, min_popup_width=130)
-        self.cb_dist.addItem("Uniform (±tol)", "uniform")
-        self.cb_dist.addItem("Gaussian (3σ=tol)", "gaussian")
-        self.cb_dist.setFixedWidth(145)
+        clay.addWidget(QLabel(tr("Distribution"), ctrl_card))
+        self.cb_dist = CleanComboBox(ctrl_card, min_popup_width=155)
+        self.cb_dist.addItem(tr("Uniform (±tol)"), "uniform")
+        self.cb_dist.addItem(tr("Gaussian (3σ=tol)"), "gaussian")
+        self.cb_dist.setFixedWidth(160)
         clay.addWidget(self.cb_dist)
 
         if ladder is None and cascade is not None:
-            clay.addWidget(QLabel("Stage", ctrl_card))
+            clay.addWidget(QLabel(tr("Stage"), ctrl_card))
             self.cb_stage = CleanComboBox(ctrl_card, min_popup_width=165)
             for idx, st in enumerate(cascade.stages, start=1):
                 if stage_elements(st):
@@ -219,7 +220,7 @@ class MonteCarloSensitivityDialog(QDialog):
             self.cb_stage = None
 
         clay.addStretch(1)
-        self.btn_run = QPushButton("Run Analysis", ctrl_card)
+        self.btn_run = QPushButton(tr("Run Analysis"), ctrl_card)
         self.btn_run.setObjectName("PrimaryButton")
         self.btn_run.clicked.connect(self.run_analysis)
         clay.addWidget(self.btn_run)
@@ -249,7 +250,7 @@ class MonteCarloSensitivityDialog(QDialog):
         self.mc_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.mc_table.setMaximumHeight(145)
         mc_lay.addWidget(self.mc_table, 2)
-        self.tabs.addTab(mc_tab, "Monte Carlo Yield")
+        self.tabs.addTab(mc_tab, tr("Monte Carlo Yield"))
 
         # Tab 2: Element Sensitivity
         sens_tab = QWidget(self.tabs)
@@ -266,16 +267,16 @@ class MonteCarloSensitivityDialog(QDialog):
         self.sens_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.sens_table.setMaximumHeight(155)
         s_lay.addWidget(self.sens_table, 2)
-        self.tabs.addTab(sens_tab, "Element Sensitivity")
+        self.tabs.addTab(sens_tab, tr("Element Sensitivity"))
 
         # Footer
         foot = QHBoxLayout()
-        self.btn_copy = QPushButton("Copy Summary", self)
+        self.btn_copy = QPushButton(tr("Copy Summary"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(self._copy_summary)
         foot.addWidget(self.btn_copy)
         foot.addStretch(1)
-        btn_close = QPushButton("Close", self)
+        btn_close = QPushButton(tr("Close"), self)
         btn_close.setObjectName("PrimaryButton")
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
@@ -333,7 +334,9 @@ class MonteCarloSensitivityDialog(QDialog):
         self.mc_canvas.draw_idle()
 
         # Populate probe table
-        self.mc_table.setHorizontalHeaderLabels(["Probe Freq", "Mean (dB)", "p05 (dB)", "p95 (dB)", "Spread (dB)"])
+        self.mc_table.setHorizontalHeaderLabels(
+            [tr("Probe Freq"), tr("Mean (dB)"), tr("p05 (dB)"), tr("p95 (dB)"), tr("Spread (dB)")]
+        )
         self.mc_table.setRowCount(len(probes))
         for i, (f, m, lo, hi) in enumerate(zip(probes, rep_probe.gt_mean_db, rep_probe.gt_p05_db, rep_probe.gt_p95_db)):
             vals = [format_si(f, "Hz", 4), f"{m:.3f}", f"{lo:.3f}", f"{hi:.3f}", f"{hi - lo:.3f}"]
@@ -368,7 +371,9 @@ class MonteCarloSensitivityDialog(QDialog):
         _style_mpl_ax(ax_s, pal)
         self.sens_canvas.draw_idle()
 
-        self.sens_table.setHorizontalHeaderLabels(["Component", "At f_c (dB / +1%)", "Peak |ΔG_T| (dB / +1%)"])
+        self.sens_table.setHorizontalHeaderLabels(
+            [tr("Component"), tr("At f_c (dB / +1%)"), tr("Peak |ΔG_T| (dB / +1%)")]
+        )
         self.sens_table.setRowCount(len(order))
         for row_idx, i in enumerate(order):
             self.sens_table.setItem(row_idx, 0, QTableWidgetItem(labels[i]))
@@ -438,7 +443,7 @@ class MonteCarloSensitivityDialog(QDialog):
         self.mc_canvas.draw_idle()
 
         pcts = rep.percentiles()
-        self.mc_table.setHorizontalHeaderLabels(["Metric", "Nominal", "p05", "p50", "p95"])
+        self.mc_table.setHorizontalHeaderLabels([tr("Metric"), tr("Nominal"), "p05", "p50", "p95"])
         self.mc_table.setRowCount(1)
         row_vals = [
             metric_disp,
@@ -470,7 +475,9 @@ class MonteCarloSensitivityDialog(QDialog):
         self.sens_canvas.draw_idle()
 
         elem_vals = dict(stage_elements(stage))
-        self.sens_table.setHorizontalHeaderLabels(["Element", "Nominal Value", f"∂(ln {metric_name})/∂(ln x)"])
+        self.sens_table.setHorizontalHeaderLabels(
+            [tr("Element"), tr("Nominal Value"), f"∂(ln {metric_name})/∂(ln x)"]
+        )
         self.sens_table.setRowCount(len(ranked))
         for r_idx, (path, sval) in enumerate(ranked):
             unit = "F" if path.split(".")[-1].upper().startswith("C") else "Ω"
@@ -505,7 +512,7 @@ class ImpedanceMatchDialog(QDialog):
         self.last_network: MatchL | MatchPi | MatchT | None = None
         self._last_text = ""
 
-        self.setWindowTitle("Impedance Matching — L / Pi / T Networks")
+        self.setWindowTitle(tr("Impedance Matching — L / Pi / T Networks"))
         self.resize(860, 560)
         self.setMinimumSize(700, 480)
         self.setStyleSheet(build_qss(self._pal))
@@ -540,8 +547,8 @@ class ImpedanceMatchDialog(QDialog):
             ("T-Match (Low-Pass)", "t_lp"),
             ("T-Match (High-Pass)", "t_hp"),
         ):
-            self.cb_topo.addItem(lbl, key)
-        form.addRow("Network", self.cb_topo)
+            self.cb_topo.addItem(tr(lbl), key)
+        form.addRow(tr("Network"), self.cb_topo)
 
         self.sp_rs = QDoubleSpinBox(left)
         self.sp_rs.setLocale(QLocale.c())
@@ -549,7 +556,7 @@ class ImpedanceMatchDialog(QDialog):
         self.sp_rs.setDecimals(3)
         self.sp_rs.setValue(float(default_rs))
         self.sp_rs.setSuffix(" Ω")
-        form.addRow("Source R_S", self.sp_rs)
+        form.addRow(tr("Source R_S"), self.sp_rs)
 
         self.sp_rl = QDoubleSpinBox(left)
         self.sp_rl.setLocale(QLocale.c())
@@ -557,17 +564,17 @@ class ImpedanceMatchDialog(QDialog):
         self.sp_rl.setDecimals(3)
         self.sp_rl.setValue(float(default_rl if abs(default_rl - default_rs) > 1e-6 else default_rs * 4.0))
         self.sp_rl.setSuffix(" Ω")
-        form.addRow("Load R_L", self.sp_rl)
+        form.addRow(tr("Load R_L"), self.sp_rl)
 
         self.ed_f0 = _ScaledFreqInput(default_f0_hz, left)
-        form.addRow("Freq f_0", self.ed_f0)
+        form.addRow(tr("Freq f_0"), self.ed_f0)
 
         self.sp_q = QDoubleSpinBox(left)
         self.sp_q.setLocale(QLocale.c())
         self.sp_q.setRange(0.1, 200.0)
         self.sp_q.setDecimals(3)
         self.sp_q.setValue(3.0)
-        form.addRow("Target Q", self.sp_q)
+        form.addRow(tr("Target Q"), self.sp_q)
 
         llay.addLayout(form)
 
@@ -576,18 +583,18 @@ class ImpedanceMatchDialog(QDialog):
         self.lbl_qmin.setWordWrap(True)
         llay.addWidget(self.lbl_qmin)
 
-        self.btn_calc = QPushButton("Synthesize Match", left)
+        self.btn_calc = QPushButton(tr("Synthesize Match"), left)
         self.btn_calc.setObjectName("PrimaryButton")
         self.btn_calc.clicked.connect(self.synthesize)
         llay.addWidget(self.btn_calc)
 
-        self.lbl_verify = QLabel("Ready", left)
+        self.lbl_verify = QLabel(tr("Ready"), left)
         self.lbl_verify.setObjectName("VerifyBadge")
         self.lbl_verify.setWordWrap(True)
         llay.addWidget(self.lbl_verify)
 
         self.tbl_parts = QTableWidget(0, 3, left)
-        self.tbl_parts.setHorizontalHeaderLabels(["Element", "Placement", "Value"])
+        self.tbl_parts.setHorizontalHeaderLabels([tr("Element"), tr("Placement"), tr("Value")])
         self.tbl_parts.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_parts.verticalHeader().setVisible(False)
         self.tbl_parts.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -602,12 +609,12 @@ class ImpedanceMatchDialog(QDialog):
         lay.addLayout(body, 1)
 
         foot = QHBoxLayout()
-        self.btn_copy = QPushButton("Copy Match Report", self)
+        self.btn_copy = QPushButton(tr("Copy Match Report"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._last_text))
         foot.addWidget(self.btn_copy)
         foot.addStretch(1)
-        btn_close = QPushButton("Close", self)
+        btn_close = QPushButton(tr("Close"), self)
         btn_close.setObjectName("PrimaryButton")
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
@@ -793,7 +800,7 @@ class DelayEqualizerDialog(QDialog):
         self.last_report: EqualizerReport | None = None
         self._last_text = ""
 
-        self.setWindowTitle(f"Delay Equalizer (All-Pass) — {filter_title}")
+        self.setWindowTitle(tr_fmt("Delay Equalizer (All-Pass) — {title}", title=filter_title))
         self.resize(860, 560)
         self.setMinimumSize(700, 480)
         self.setStyleSheet(build_qss(self._pal))
@@ -812,18 +819,18 @@ class DelayEqualizerDialog(QDialog):
         self.ed_f1 = _ScaledFreqInput(default_f1_hz, ctrl, compact=True)
         clay.addWidget(self.ed_f1)
 
-        clay.addWidget(QLabel("to f2", ctrl))
+        clay.addWidget(QLabel(tr("to f2"), ctrl))
         self.ed_f2 = _ScaledFreqInput(default_f2_hz, ctrl, compact=True)
         clay.addWidget(self.ed_f2)
 
-        clay.addWidget(QLabel("Sections", ctrl))
+        clay.addWidget(QLabel(tr("Sections"), ctrl))
         self.sp_sections = QSpinBox(ctrl)
         self.sp_sections.setRange(1, 8)
         self.sp_sections.setValue(3)
         self.sp_sections.setFixedWidth(54)
         clay.addWidget(self.sp_sections)
 
-        clay.addWidget(QLabel("Max RMS", ctrl))
+        clay.addWidget(QLabel(tr("Max RMS"), ctrl))
         self.sp_rms = QDoubleSpinBox(ctrl)
         self.sp_rms.setLocale(QLocale.c())
         self.sp_rms.setRange(0.5, 50.0)
@@ -834,13 +841,13 @@ class DelayEqualizerDialog(QDialog):
         clay.addWidget(self.sp_rms)
 
         clay.addStretch(1)
-        self.btn_fit = QPushButton("Equalize Delay", ctrl)
+        self.btn_fit = QPushButton(tr("Equalize Delay"), ctrl)
         self.btn_fit.setObjectName("PrimaryButton")
         self.btn_fit.clicked.connect(self.synthesize)
         clay.addWidget(self.btn_fit)
         lay.addWidget(ctrl)
 
-        self.lbl_status = QLabel("Ready", self)
+        self.lbl_status = QLabel(tr("Ready"), self)
         self.lbl_status.setObjectName("VerifyBadge")
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
@@ -850,7 +857,7 @@ class DelayEqualizerDialog(QDialog):
         lay.addWidget(self.canvas, 3)
 
         self.tbl_sec = QTableWidget(0, 4, self)
-        self.tbl_sec.setHorizontalHeaderLabels(["Section", "Center f_0", "Pole Q", "Delay Share"])
+        self.tbl_sec.setHorizontalHeaderLabels([tr("Section"), tr("Center f_0"), tr("Pole Q"), tr("Delay Share")])
         self.tbl_sec.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_sec.verticalHeader().setVisible(False)
         self.tbl_sec.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -858,12 +865,12 @@ class DelayEqualizerDialog(QDialog):
         lay.addWidget(self.tbl_sec, 2)
 
         foot = QHBoxLayout()
-        self.btn_copy = QPushButton("Copy Equalizer Summary", self)
+        self.btn_copy = QPushButton(tr("Copy Equalizer Summary"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._last_text))
         foot.addWidget(self.btn_copy)
         foot.addStretch(1)
-        btn_close = QPushButton("Close", self)
+        btn_close = QPushButton(tr("Close"), self)
         btn_close.setObjectName("PrimaryButton")
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
@@ -987,7 +994,15 @@ class SequenceZerosDialog(QDialog):
         self.last_report: SequenceZerosReport | None = None
         self.selected_zero_order: tuple[int, ...] | None = None
 
-        self.setWindowTitle(f"Sequence Zeros — {approx.title()} {ftype.title()} N={order} ({topology.upper()})")
+        self.setWindowTitle(
+            tr_fmt(
+                "Sequence Zeros — {approx} {ftype} N={order} ({topo})",
+                approx=approx.title(),
+                ftype=ftype.title(),
+                order=order,
+                topo=topology.upper(),
+            )
+        )
         self.resize(880, 580)
         self.setMinimumSize(720, 480)
         self.setStyleSheet(build_qss(self._pal))
@@ -1001,24 +1016,24 @@ class SequenceZerosDialog(QDialog):
         clay = QHBoxLayout(ctrl)
         clay.setContentsMargins(12, 8, 12, 8)
         clay.setSpacing(10)
-        clay.addWidget(QLabel("Rank Permutations By", ctrl))
-        self.cb_rank = CleanComboBox(ctrl, min_popup_width=190)
+        clay.addWidget(QLabel(tr("Rank Permutations By"), ctrl))
+        self.cb_rank = CleanComboBox(ctrl, min_popup_width=220)
         for lbl, key in (
             ("Combined L×C Spread", "spread"),
             ("Min Inductor Spread", "l_spread"),
             ("Min Capacitor Spread", "c_spread"),
             ("Min Passband Edge Loss (Q)", "loss"),
         ):
-            self.cb_rank.addItem(lbl, key)
+            self.cb_rank.addItem(tr(lbl), key)
         clay.addWidget(self.cb_rank)
         clay.addStretch(1)
-        self.btn_run = QPushButton("Re-Rank Sequences", ctrl)
+        self.btn_run = QPushButton(tr("Re-Rank Sequences"), ctrl)
         self.btn_run.setObjectName("PrimaryButton")
         self.btn_run.clicked.connect(self.run_analysis)
         clay.addWidget(self.btn_run)
         lay.addWidget(ctrl)
 
-        self.lbl_status = QLabel("Ready", self)
+        self.lbl_status = QLabel(tr("Ready"), self)
         self.lbl_status.setObjectName("VerifyBadge")
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
@@ -1029,7 +1044,12 @@ class SequenceZerosDialog(QDialog):
 
         self.tbl = QTableWidget(0, 6, self)
         self.tbl.setHorizontalHeaderLabels([
-            "Sequence", "Tank Notch Order", "L-Spread", "C-Spread", "Edge IL (dB)", "PB |S11| (dB)"
+            tr("Sequence"),
+            tr("Tank Notch Order"),
+            tr("L-Spread"),
+            tr("C-Spread"),
+            tr("Edge IL (dB)"),
+            tr("PB |S11| (dB)"),
         ])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -1041,18 +1061,18 @@ class SequenceZerosDialog(QDialog):
         lay.addWidget(self.tbl, 3)
 
         foot = QHBoxLayout()
-        self.btn_copy = QPushButton("Copy Table", self)
+        self.btn_copy = QPushButton(tr("Copy Table"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(
             lambda: QApplication.clipboard().setText(self.last_report.describe() if self.last_report else "")
         )
         foot.addWidget(self.btn_copy)
         foot.addStretch(1)
-        btn_cancel = QPushButton("Close", self)
+        btn_cancel = QPushButton(tr("Close"), self)
         btn_cancel.setObjectName("ToolButton")
         btn_cancel.clicked.connect(self.reject)
         foot.addWidget(btn_cancel)
-        self.btn_apply = QPushButton("Apply Selected Sequence", self)
+        self.btn_apply = QPushButton(tr("Apply Selected Sequence"), self)
         self.btn_apply.setObjectName("PrimaryButton")
         self.btn_apply.clicked.connect(self._on_apply)
         foot.addWidget(self.btn_apply)
@@ -1179,7 +1199,7 @@ class DiscreteFitDialog(QDialog):
         self.last_report: DiscreteFitReport | None = None
         self.applied_ladder: LCLadder | None = None
 
-        self.setWindowTitle("Discrete Fit Optimizer — Lock Standard Inductors & Re-Tune Capacitors")
+        self.setWindowTitle(tr("Discrete Fit Optimizer — Lock Standard Inductors & Re-Tune Capacitors"))
         self.resize(900, 620)
         self.setMinimumSize(740, 520)
         self.setStyleSheet(build_qss(self._pal))
@@ -1194,7 +1214,7 @@ class DiscreteFitDialog(QDialog):
         clay.setContentsMargins(12, 8, 12, 8)
         clay.setSpacing(10)
 
-        clay.addWidget(QLabel("Lock Inductors", ctrl))
+        clay.addWidget(QLabel(tr("Lock Inductors"), ctrl))
         self.cb_ser_l = CleanComboBox(ctrl, min_popup_width=110)
         self.cb_ser_l.setMinimumWidth(88)
         for ser in ("E6", "E12", "E24", "E48", "E96"):
@@ -1203,24 +1223,24 @@ class DiscreteFitDialog(QDialog):
         self.cb_ser_l.setCurrentIndex(max(0, idx_l))
         clay.addWidget(self.cb_ser_l)
 
-        clay.addWidget(QLabel("Capacitors", ctrl))
-        self.cb_ser_c = CleanComboBox(ctrl, min_popup_width=176)
-        self.cb_ser_c.setMinimumWidth(172)
-        self.cb_ser_c.addItem("Continuous (Exact)", None)
+        clay.addWidget(QLabel(tr("Capacitors"), ctrl))
+        self.cb_ser_c = CleanComboBox(ctrl, min_popup_width=190)
+        self.cb_ser_c.setMinimumWidth(182)
+        self.cb_ser_c.addItem(tr("Continuous (Exact)"), None)
         for ser in ("E6", "E12", "E24", "E48", "E96"):
-            self.cb_ser_c.addItem(f"Discrete {ser}", ser)
+            self.cb_ser_c.addItem(tr_fmt("Discrete {ser}", ser=ser), ser)
         idx_c = self.cb_ser_c.findData(default_series_c)
         self.cb_ser_c.setCurrentIndex(max(0, idx_c))
         clay.addWidget(self.cb_ser_c)
 
         clay.addStretch(1)
-        self.btn_run = QPushButton("Optimize Fit", ctrl)
+        self.btn_run = QPushButton(tr("Optimize Fit"), ctrl)
         self.btn_run.setObjectName("PrimaryButton")
         self.btn_run.clicked.connect(self.run_fit)
         clay.addWidget(self.btn_run)
         lay.addWidget(ctrl)
 
-        self.lbl_status = QLabel("Ready", self)
+        self.lbl_status = QLabel(tr("Ready"), self)
         self.lbl_status.setObjectName("VerifyBadge")
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
@@ -1230,7 +1250,9 @@ class DiscreteFitDialog(QDialog):
         lay.addWidget(self.canvas, 4)
 
         self.tbl = QTableWidget(0, 5, self)
-        self.tbl.setHorizontalHeaderLabels(["Component", "Ideal Value", "Naive Snap", "Fitted Value", "Δ vs Ideal"])
+        self.tbl.setHorizontalHeaderLabels(
+            [tr("Component"), tr("Ideal Value"), tr("Naive Snap"), tr("Fitted Value"), tr("Δ vs Ideal")]
+        )
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl.verticalHeader().setVisible(False)
         self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -1238,18 +1260,18 @@ class DiscreteFitDialog(QDialog):
         lay.addWidget(self.tbl, 2)
 
         foot = QHBoxLayout()
-        self.btn_copy = QPushButton("Copy Fit Report", self)
+        self.btn_copy = QPushButton(tr("Copy Fit Report"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(
             lambda: QApplication.clipboard().setText(self.last_report.describe() if self.last_report else "")
         )
         foot.addWidget(self.btn_copy)
         foot.addStretch(1)
-        btn_cancel = QPushButton("Close", self)
+        btn_cancel = QPushButton(tr("Close"), self)
         btn_cancel.setObjectName("ToolButton")
         btn_cancel.clicked.connect(self.reject)
         foot.addWidget(btn_cancel)
-        self.btn_apply = QPushButton("Apply Fitted Parts to Workbench", self)
+        self.btn_apply = QPushButton(tr("Apply Fitted Parts to Workbench"), self)
         self.btn_apply.setObjectName("PrimaryButton")
         self.btn_apply.clicked.connect(self._on_apply)
         foot.addWidget(self.btn_apply)
@@ -1381,7 +1403,7 @@ class LCTransformsDialog(QDialog):
         self._history: list[tuple[str, Any]] = [("Initial", ladder)]
         self.applied_ladder = None
 
-        self.setWindowTitle("FilterBench — LC Circuit Transforms (Norton / π↔T / Split / Scale)")
+        self.setWindowTitle(tr("FilterBench — LC Circuit Transforms (Norton / π↔T / Split / Scale)"))
         self.resize(900, 640)
         self.setMinimumSize(780, 540)
         self.setStyleSheet(build_qss(self._pal))
@@ -1391,9 +1413,11 @@ class LCTransformsDialog(QDialog):
         lay.setSpacing(10)
 
         hdr = QLabel(
-            "Apply exact circuit transformations to the active LC ladder. "
-            "Norton, star-delta (π↔T), element splitting, and impedance scaling preserve "
-            "S21 and S11 identically to machine precision.",
+            tr(
+                "Apply exact circuit transformations to the active LC ladder. "
+                "Norton, star-delta (π↔T), element splitting, and impedance scaling preserve "
+                "S21 and S11 identically to machine precision."
+            ),
             self,
         )
         hdr.setObjectName("MutedLabel")
@@ -1410,20 +1434,20 @@ class LCTransformsDialog(QDialog):
         row1.setContentsMargins(0, 0, 0, 0)
         row1.setSpacing(8)
 
-        lbl_op = QLabel("Transform:", ctrl)
+        lbl_op = QLabel(tr("Transform:"), ctrl)
         lbl_op.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         row1.addWidget(lbl_op)
-        self.cb_op = CleanComboBox(ctrl, min_popup_width=220)
-        self.cb_op.setFixedWidth(210)
-        self.cb_op.addItem("Norton Transform", "norton")
-        self.cb_op.addItem("Split Element", "split")
-        self.cb_op.addItem("Star-Delta: π → T", "pi_to_t")
-        self.cb_op.addItem("Star-Delta: T → π", "t_to_pi")
-        self.cb_op.addItem("Scale Impedance", "scale_z")
-        self.cb_op.addItem("Scale Frequency", "scale_f")
+        self.cb_op = CleanComboBox(ctrl, min_popup_width=240)
+        self.cb_op.setFixedWidth(226)
+        self.cb_op.addItem(tr("Norton Transform"), "norton")
+        self.cb_op.addItem(tr("Split Element"), "split")
+        self.cb_op.addItem(tr("Star-Delta: π → T"), "pi_to_t")
+        self.cb_op.addItem(tr("Star-Delta: T → π"), "t_to_pi")
+        self.cb_op.addItem(tr("Scale Impedance"), "scale_z")
+        self.cb_op.addItem(tr("Scale Frequency"), "scale_f")
         row1.addWidget(self.cb_op)
 
-        self.lbl_idx = QLabel("Element:", ctrl)
+        self.lbl_idx = QLabel(tr("Element:"), ctrl)
         self.lbl_idx.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         row1.addWidget(self.lbl_idx)
         self.cb_idx = CleanComboBox(ctrl, min_popup_width=320)
@@ -1441,7 +1465,7 @@ class LCTransformsDialog(QDialog):
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(8)
 
-        self.lbl_param = QLabel("Turns n:", ctrl)
+        self.lbl_param = QLabel(tr("Turns n:"), ctrl)
         self.lbl_param.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         row2.addWidget(self.lbl_param)
         self.sp_factor = QDoubleSpinBox(ctrl)
@@ -1460,15 +1484,15 @@ class LCTransformsDialog(QDialog):
         self.sp_count.setFixedWidth(74)
         row2.addWidget(self.sp_count)
 
-        self.cb_side = CleanComboBox(ctrl, min_popup_width=150)
-        self.cb_side.addItem("Load side", "load")
-        self.cb_side.addItem("Source side", "source")
-        self.cb_side.setFixedWidth(142)
+        self.cb_side = CleanComboBox(ctrl, min_popup_width=170)
+        self.cb_side.addItem(tr("Load side"), "load")
+        self.cb_side.addItem(tr("Source side"), "source")
+        self.cb_side.setFixedWidth(164)
         row2.addWidget(self.cb_side)
 
         row2.addStretch(1)
 
-        self.btn_step = QPushButton("Apply Step", ctrl)
+        self.btn_step = QPushButton(tr("Apply Step"), ctrl)
         self.btn_step.setObjectName("PrimaryButton")
         self.btn_step.clicked.connect(self.apply_step)
         row2.addWidget(self.btn_step)
@@ -1476,7 +1500,7 @@ class LCTransformsDialog(QDialog):
         cv.addLayout(row2)
         lay.addWidget(ctrl)
 
-        self.lbl_status = QLabel("Ready — choose a transform and click Apply Step.", self)
+        self.lbl_status = QLabel(tr("Ready — choose a transform and click Apply Step."), self)
         self.lbl_status.setObjectName("VerifyBadge")
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
@@ -1486,7 +1510,9 @@ class LCTransformsDialog(QDialog):
         lay.addWidget(self.lbl_term)
 
         self.tbl = QTableWidget(0, 5, self)
-        self.tbl.setHorizontalHeaderLabels(["#", "Element Kind", "Primary", "Secondary", "Resonance"])
+        self.tbl.setHorizontalHeaderLabels(
+            ["#", tr("Element Kind"), tr("Primary"), tr("Secondary"), tr("Resonance")]
+        )
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.tbl.verticalHeader().setVisible(False)
@@ -1494,17 +1520,17 @@ class LCTransformsDialog(QDialog):
         lay.addWidget(self.tbl, 1)
 
         foot = QHBoxLayout()
-        self.btn_undo = QPushButton("Undo Step", self)
+        self.btn_undo = QPushButton(tr("Undo Step"), self)
         self.btn_undo.setObjectName("ToolButton")
         self.btn_undo.clicked.connect(self._on_undo)
         foot.addWidget(self.btn_undo)
 
-        self.btn_reset = QPushButton("Reset", self)
+        self.btn_reset = QPushButton(tr("Reset"), self)
         self.btn_reset.setObjectName("ToolButton")
         self.btn_reset.clicked.connect(self._on_reset)
         foot.addWidget(self.btn_reset)
 
-        self.btn_copy = QPushButton("Copy Ladder", self)
+        self.btn_copy = QPushButton(tr("Copy Ladder"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(
             lambda: QApplication.clipboard().setText(self.current_ladder().describe())
@@ -1512,12 +1538,12 @@ class LCTransformsDialog(QDialog):
         foot.addWidget(self.btn_copy)
 
         foot.addStretch(1)
-        btn_cancel = QPushButton("Close", self)
+        btn_cancel = QPushButton(tr("Close"), self)
         btn_cancel.setObjectName("ToolButton")
         btn_cancel.clicked.connect(self.reject)
         foot.addWidget(btn_cancel)
 
-        self.btn_apply = QPushButton("Apply to Workbench", self)
+        self.btn_apply = QPushButton(tr("Apply to Workbench"), self)
         self.btn_apply.setObjectName("PrimaryButton")
         self.btn_apply.clicked.connect(self._on_accept)
         foot.addWidget(self.btn_apply)
@@ -1690,20 +1716,20 @@ class LCTransformsDialog(QDialog):
         self.cb_side.setVisible(op == "norton")
         self.lbl_param.setVisible(op in ("norton", "split", "scale_z", "scale_f"))
         if op == "norton":
-            self.lbl_param.setText("Turns n:")
+            self.lbl_param.setText(tr("Turns n:"))
         elif op == "split":
-            self.lbl_param.setText("Parts:")
+            self.lbl_param.setText(tr("Parts:"))
         elif op == "scale_z":
-            self.lbl_param.setText("Factor k:")
+            self.lbl_param.setText(tr("Factor k:"))
         elif op == "scale_f":
-            self.lbl_param.setText("Factor k:")
+            self.lbl_param.setText(tr("Factor k:"))
 
         has_target = (not needs_idx) or (self.cb_idx.count() > 0)
         self.cb_idx.setEnabled(has_target)
         self.btn_step.setEnabled(has_target)
         if not has_target:
             self.cb_idx.blockSignals(True)
-            self.cb_idx.addItem("(none available for this topology)", -1)
+            self.cb_idx.addItem(tr("(none available for this topology)"), -1)
             self.cb_idx.blockSignals(False)
             avail = self._available_ops_summary()
             if op == "norton":

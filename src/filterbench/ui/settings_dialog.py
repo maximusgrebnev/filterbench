@@ -21,8 +21,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..settings import AppSettings, default_settings
+from ..settings import VALID_LANGUAGES, AppSettings, default_settings
 from .controls import CleanComboBox, ToggleSwitch, disable_wheel_scroll
+from .i18n import LANGUAGE_LABELS, get_language, set_language, tr
 from .theme import DARK_PALETTE, THEME_ORDER, THEMES, build_qss
 
 
@@ -41,10 +42,13 @@ class SettingsDialog(QDialog):
         self._pal: dict[str, Any] = palette or DARK_PALETTE
         self._loading = False
         self._switches: list[ToggleSwitch] = []
+        self._section_labels: list[tuple[QLabel, str]] = []
+        self._row_labels: list[tuple[QLabel, str]] = []
+        self._combo_specs: list[tuple[CleanComboBox, list[tuple[str, Any]], bool]] = []
 
-        self.setWindowTitle("FilterBench Settings")
-        self.resize(620, 680)
-        self.setMinimumSize(540, 520)
+        self.setWindowTitle(tr("FilterBench Settings"))
+        self.resize(620, 720)
+        self.setMinimumSize(540, 540)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 16, 18, 14)
@@ -62,6 +66,10 @@ class SettingsDialog(QDialog):
         outer.addWidget(scroll, 1)
 
         # ---- Section 1: Appearance & Workspace ----
+        self.cb_language = self._make_combo(
+            [(LANGUAGE_LABELS[k], k) for k in VALID_LANGUAGES],
+            translate=False,
+        )
         self.cb_theme = self._make_combo(
             [(THEMES[k]["label"], k) for k in THEME_ORDER]
         )
@@ -74,6 +82,11 @@ class SettingsDialog(QDialog):
         self.sw_left_pane = self._make_switch()
         self.sw_right_pane = self._make_switch()
         self._add_section("Appearance & Workspace", [
+            (
+                "Interface Language",
+                "Switch UI, Context Help, and Documentation between English and Russian. Preset names, units, E-series, and filenames remain in English.",
+                self.cb_language,
+            ),
             ("Color Theme", "Switch between Xcode Midnight Dark, Dark Gray, Clean Light, and Light Gray.", self.cb_theme),
             ("Default Panel Layout", "Preferred arrangement for Circuit Schematic/BOM/Logs and Analysis Charts.", self.cb_layout),
             ("Show Left Inspector on Startup", "Keep the filter specification & real-world parts sidebar open.", self.sw_left_pane),
@@ -158,19 +171,23 @@ class SettingsDialog(QDialog):
 
         self.apply_palette(self._pal)
         self.load_from_settings(settings)
+        self.retranslate_ui()
 
         # Wire live change signals
-        for cb in (self.cb_theme, self.cb_layout, self.cb_default_r0, self.cb_display_digits, self.cb_bode_view, self.cb_ring_band, self.cb_spice_grid):
+        for cb in (self.cb_language, self.cb_theme, self.cb_layout, self.cb_default_r0, self.cb_display_digits, self.cb_bode_view, self.cb_ring_band, self.cb_spice_grid):
             cb.currentIndexChanged.connect(self._emit_changed)
         for sw in self._switches:
             sw.toggled.connect(self._emit_changed)
         disable_wheel_scroll(self)
 
-    def _make_combo(self, items: list[tuple[str, Any]]) -> CleanComboBox:
+    def _make_combo(
+        self, items: list[tuple[str, Any]], *, translate: bool = True
+    ) -> CleanComboBox:
         cb = CleanComboBox(self)
         cb.setObjectName("SettingsCombo")
         for lbl, val in items:
-            cb.addItem(lbl, val)
+            cb.addItem(tr(lbl) if translate else lbl, val)
+        self._combo_specs.append((cb, list(items), translate))
         return cb
 
     def _make_switch(self) -> ToggleSwitch:
@@ -179,8 +196,9 @@ class SettingsDialog(QDialog):
         return sw
 
     def _add_section(self, title: str, rows: list[tuple[str, str, QWidget]]) -> None:
-        sec_lbl = QLabel(title, self)
+        sec_lbl = QLabel(tr(title), self)
         sec_lbl.setObjectName("SettingsSectionTitle")
+        self._section_labels.append((sec_lbl, title))
         self._body.addWidget(sec_lbl)
 
         card = QFrame(self)
@@ -204,13 +222,15 @@ class SettingsDialog(QDialog):
             txt_col = QVBoxLayout()
             txt_col.setContentsMargins(0, 0, 0, 0)
             txt_col.setSpacing(2)
-            lbl_t = QLabel(name, row_w)
+            lbl_t = QLabel(tr(name), row_w)
             lbl_t.setObjectName("SettingsTitle")
+            self._row_labels.append((lbl_t, name))
             txt_col.addWidget(lbl_t)
             if desc:
-                lbl_d = QLabel(desc, row_w)
+                lbl_d = QLabel(tr(desc), row_w)
                 lbl_d.setObjectName("SettingsDesc")
                 lbl_d.setWordWrap(True)
+                self._row_labels.append((lbl_d, desc))
                 txt_col.addWidget(lbl_d)
 
             rlay.addLayout(txt_col, 1)
@@ -218,6 +238,31 @@ class SettingsDialog(QDialog):
             clay.addWidget(row_w)
 
         self._body.addWidget(card)
+
+    def retranslate_ui(self, lang: str | None = None) -> None:
+        """Retranslate all SettingsDialog labels, combo items, and buttons live."""
+        active = get_language() if lang is None else lang
+        self.setWindowTitle(tr("FilterBench Settings", active))
+        for lbl, key in self._section_labels:
+            lbl.setText(tr(key, active))
+        for lbl, key in self._row_labels:
+            lbl.setText(tr(key, active))
+        for cb, items, do_tr in self._combo_specs:
+            if not do_tr:
+                continue
+            cb.blockSignals(True)
+            try:
+                cur_val = cb.currentData()
+                for idx, (raw_lbl, _val) in enumerate(items):
+                    if idx < cb.count():
+                        cb.setItemText(idx, tr(raw_lbl, active))
+                pos = cb.findData(cur_val)
+                if pos >= 0:
+                    cb.setCurrentIndex(pos)
+            finally:
+                cb.blockSignals(False)
+        self.btn_reset.setText(tr("Reset to Defaults", active))
+        self.btn_done.setText(tr("Done", active))
 
     def apply_palette(self, palette: dict[str, Any]) -> None:
         self._pal = palette
@@ -230,6 +275,7 @@ class SettingsDialog(QDialog):
         self._last_export_dir = str(s.last_export_dir or "")
         try:
             for cb, val in (
+                (self.cb_language, s.language),
                 (self.cb_theme, s.theme),
                 (self.cb_layout, s.default_layout),
                 (self.cb_default_r0, s.default_r0),
@@ -251,9 +297,11 @@ class SettingsDialog(QDialog):
             self.sw_timestamp.setChecked(s.timestamp_filenames)
         finally:
             self._loading = False
+        self.retranslate_ui(s.language)
 
     def current_settings(self) -> AppSettings:
         return AppSettings(
+            language=str(self.cb_language.currentData() or "en"),
             theme=str(self.cb_theme.currentData()),
             default_layout=str(self.cb_layout.currentData()),
             show_left_pane=bool(self.sw_left_pane.isChecked()),
@@ -275,7 +323,11 @@ class SettingsDialog(QDialog):
     def _emit_changed(self) -> None:
         if self._loading:
             return
-        self.settings_changed.emit(self.current_settings())
+        cur = self.current_settings()
+        if cur.language != get_language():
+            set_language(cur.language)
+            self.retranslate_ui(cur.language)
+        self.settings_changed.emit(cur)
 
     def _on_reset(self) -> None:
         self.load_from_settings(default_settings())

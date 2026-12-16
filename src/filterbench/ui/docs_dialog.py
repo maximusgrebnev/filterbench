@@ -22,7 +22,18 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..presets import BUILTIN_PRESETS, grouped_presets
-from .controls import disable_wheel_scroll
+from .controls import CleanComboBox, disable_wheel_scroll
+from .i18n import (
+    docs_batch_production_ru,
+    docs_cli_exports_ru,
+    docs_math_ru,
+    docs_overview_ru,
+    docs_realworld_ru,
+    get_language,
+    normalize_language,
+    tr,
+    tr_fmt,
+)
 from .theme import DARK_PALETTE, build_qss
 
 # Backwards-compatible aliases
@@ -388,11 +399,15 @@ class DocsDialog(QDialog):
         parent: QWidget | None = None,
         *,
         user_presets_path: str | Path | None = None,
+        language: str | None = None,
     ):
         super().__init__(parent)
         self._pal = palette or DARK_PALETTE
         self._user_presets_path = user_presets_path
-        self.setWindowTitle(f"FilterBench v{__version__} — Documentation & Examples")
+        self._language = normalize_language(get_language() if language is None else language)
+        self.setWindowTitle(
+            tr_fmt("FilterBench v{ver} — Documentation & Examples", self._language, ver=__version__)
+        )
         self.resize(900, 670)
         self._tab_indices: dict[str, int] = {}
         self._browsers: dict[str, QTextBrowser] = {}
@@ -401,6 +416,7 @@ class DocsDialog(QDialog):
         self._build_ui()
         disable_wheel_scroll(self)
         self.apply_palette(self._pal)
+        self.apply_language(self._language)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
@@ -415,15 +431,15 @@ class DocsDialog(QDialog):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        t_main = QLabel("FilterBench Documentation & Workbench Guide", banner)
-        t_main.setObjectName("BrandTitle")
-        t_sub = QLabel(
+        self._lbl_banner_main = QLabel("FilterBench Documentation & Workbench Guide", banner)
+        self._lbl_banner_main.setObjectName("BrandTitle")
+        self._lbl_banner_sub = QLabel(
             f"v{__version__} · Apache-2.0 Open-Source RF, Analog & Digital Filter Synthesis Suite",
             banner,
         )
-        t_sub.setObjectName("MutedLabel")
-        title_col.addWidget(t_main)
-        title_col.addWidget(t_sub)
+        self._lbl_banner_sub.setObjectName("MutedLabel")
+        title_col.addWidget(self._lbl_banner_main)
+        title_col.addWidget(self._lbl_banner_sub)
         blay.addLayout(title_col, 1)
         lay.addWidget(banner)
 
@@ -438,9 +454,9 @@ class DocsDialog(QDialog):
 
         foot = QHBoxLayout()
         foot.addStretch(1)
-        btn_close = QPushButton("Close", self)
-        btn_close.clicked.connect(self.accept)
-        foot.addWidget(btn_close)
+        self._btn_close = QPushButton("Close", self)
+        self._btn_close.clicked.connect(self.accept)
+        foot.addWidget(self._btn_close)
         lay.addLayout(foot)
 
     def _add_html_tab(self, key: str, label: str) -> None:
@@ -458,12 +474,12 @@ class DocsDialog(QDialog):
         outer.setSpacing(8)
 
         filter_row = QHBoxLayout()
-        lbl_f = QLabel("Category:", tab)
-        lbl_f.setObjectName("MutedLabel")
-        filter_row.addWidget(lbl_f)
+        self._lbl_ex_cat = QLabel(tr("Category:", self._language), tab)
+        self._lbl_ex_cat.setObjectName("MutedLabel")
+        filter_row.addWidget(self._lbl_ex_cat)
 
-        self.cb_ex_filter = QComboBox(tab)
-        self.cb_ex_filter.addItem("All Categories", None)
+        self.cb_ex_filter = CleanComboBox(tab)
+        self.cb_ex_filter.addItem(tr("All Categories", self._language), None)
         for grp, _items in grouped_presets(self._user_presets_path):
             self.cb_ex_filter.addItem(grp, grp)
         self.cb_ex_filter.currentIndexChanged.connect(self._rebuild_example_cards)
@@ -518,7 +534,8 @@ class DocsDialog(QDialog):
                     clay.addWidget(lbl_s)
 
                 if ex.get("specs"):
-                    lbl_sp = QLabel(f"<b>Specs:</b> {html.escape(ex['specs'])}", card)
+                    specs_lbl = tr("Specs:", self._language)
+                    lbl_sp = QLabel(f"<b>{html.escape(specs_lbl)}</b> {html.escape(ex['specs'])}", card)
                     lbl_sp.setObjectName("MutedLabel")
                     lbl_sp.setWordWrap(True)
                     clay.addWidget(lbl_sp)
@@ -533,15 +550,21 @@ class DocsDialog(QDialog):
                 act_row.addStretch(1)
                 ex_key = ex["key"]
                 if ex.get("is_user"):
-                    btn_del = QPushButton("Remove", card)
+                    btn_del = QPushButton(tr("Remove", self._language), card)
                     btn_del.setObjectName("ToolButton")
-                    btn_del.setToolTip(f"Remove custom preset '{ex['title']}' (built-in presets are kept)")
+                    btn_del.setToolTip(
+                        tr_fmt(
+                            "Remove custom preset '{title}' (built-in presets are kept)",
+                            self._language,
+                            title=ex["title"],
+                        )
+                    )
                     btn_del.clicked.connect(
                         lambda _chk=False, k=ex_key: self.preset_delete_requested.emit(k)
                     )
                     act_row.addWidget(btn_del)
                     self._delete_buttons[ex_key] = btn_del
-                btn_load = QPushButton("Load into Workbench", card)
+                btn_load = QPushButton(tr("Load into Workbench", self._language), card)
                 btn_load.setObjectName("PrimaryButton")
                 btn_load.clicked.connect(lambda _chk=False, k=ex_key: self._on_load_example(k))
                 act_row.addWidget(btn_load)
@@ -558,7 +581,7 @@ class DocsDialog(QDialog):
         cur = self.cb_ex_filter.currentData()
         self.cb_ex_filter.blockSignals(True)
         self.cb_ex_filter.clear()
-        self.cb_ex_filter.addItem("All Categories", None)
+        self.cb_ex_filter.addItem(tr("All Categories", self._language), None)
         for grp, _items in grouped_presets(self._user_presets_path):
             self.cb_ex_filter.addItem(grp, grp)
         idx = self.cb_ex_filter.findData(cur)
@@ -570,15 +593,57 @@ class DocsDialog(QDialog):
         self.example_requested.emit(key)
         self.accept()
 
+    def _render_html_tabs(self) -> None:
+        pal = self._pal
+        if self._language == "ru":
+            self._browsers["overview"].setHtml(_html_shell(pal, docs_overview_ru()))
+            self._browsers["math"].setHtml(_html_shell(pal, docs_math_ru()))
+            self._browsers["realworld"].setHtml(_html_shell(pal, docs_realworld_ru()))
+            self._browsers["cli_exports"].setHtml(_html_shell(pal, docs_cli_exports_ru()))
+            self._browsers["batch"].setHtml(_html_shell(pal, docs_batch_production_ru()))
+        else:
+            self._browsers["overview"].setHtml(_html_shell(pal, _overview_html()))
+            self._browsers["math"].setHtml(_html_shell(pal, _math_html()))
+            self._browsers["realworld"].setHtml(_html_shell(pal, _realworld_html()))
+            self._browsers["cli_exports"].setHtml(_html_shell(pal, _cli_exports_html()))
+            self._browsers["batch"].setHtml(_html_shell(pal, _batch_production_html()))
+
+    def apply_language(self, lang: str) -> None:
+        """Translate window title, banner, tab headers, HTML docs, and Worked Examples UI."""
+        self._language = normalize_language(lang)
+        self.setWindowTitle(
+            tr_fmt("FilterBench v{ver} — Documentation & Examples", self._language, ver=__version__)
+        )
+        self._lbl_banner_main.setText(tr("FilterBench Documentation & Workbench Guide", self._language))
+        self._lbl_banner_sub.setText(
+            tr_fmt(
+                "v{ver} · Apache-2.0 Open-Source RF, Analog & Digital Filter Synthesis Suite",
+                self._language,
+                ver=__version__,
+            )
+        )
+        tab_labels = {
+            "overview": "Overview",
+            "math": "Topologies",
+            "realworld": "Real-World && Charts",
+            "examples": "Worked Examples",
+            "cli_exports": "CLI && Exports",
+            "batch": "Batch && Production",
+        }
+        for key, en_lbl in tab_labels.items():
+            idx = self._tab_indices.get(key)
+            if idx is not None:
+                self.doc_tabs.setTabText(idx, tr(en_lbl, self._language))
+        self._lbl_ex_cat.setText(tr("Category:", self._language))
+        self._btn_close.setText(tr("Close", self._language))
+        self._render_html_tabs()
+        self.refresh_examples()
+
     def apply_palette(self, pal: dict[str, Any]) -> None:
         """Apply the active theme palette to the dialog and HTML tabs."""
         self._pal = pal
         self.setStyleSheet(build_qss(pal))
-        self._browsers["overview"].setHtml(_html_shell(pal, _overview_html()))
-        self._browsers["math"].setHtml(_html_shell(pal, _math_html()))
-        self._browsers["realworld"].setHtml(_html_shell(pal, _realworld_html()))
-        self._browsers["cli_exports"].setHtml(_html_shell(pal, _cli_exports_html()))
-        self._browsers["batch"].setHtml(_html_shell(pal, _batch_production_html()))
+        self._render_html_tabs()
 
     def show_tab(self, tab_key: str) -> None:
         """Switch directly to a named documentation tab."""

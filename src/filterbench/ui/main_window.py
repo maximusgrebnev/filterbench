@@ -116,6 +116,7 @@ from ..schematic import (
     schematic_from_st_ladder,
 )
 from ..settings import (
+    VALID_LANGUAGES,
     AppSettings,
     default_settings,
     default_settings_path,
@@ -138,8 +139,22 @@ from .controls import (
     make_gear_icon,
     make_sidebar_icon,
     make_undo_icon,
+    polish_menu_popup,
 )
 from .docs_dialog import DocsDialog
+from .i18n import (
+    CHART_DESC_RU,
+    HELP_RU,
+    HELP_TITLES_RU,
+    LANGUAGE_LABELS,
+    TIPS_HTML_EN,
+    TIPS_HTML_RU,
+    get_language,
+    normalize_language,
+    set_language as set_global_language,
+    tr,
+    tr_fmt,
+)
 from .plot_canvas import PlotCanvas
 from .schematic_widget import SchematicWidget
 from .settings_dialog import SettingsDialog
@@ -475,6 +490,27 @@ CHART_DESC = {
         "(1st ringing lobe, FIR pre-ringing, ringing frequency, and ±2% decay settling band)."
     ),
 }
+
+_BOM_HEADERS_EN: tuple[str, ...] = (
+    "RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Δ / Status"
+)
+
+
+def _format_log_count(n: int, lang: str) -> str:
+    if lang == "ru":
+        mod100 = n % 100
+        mod10 = n % 10
+        if 11 <= mod100 <= 14:
+            noun = "записей"
+        elif mod10 == 1:
+            noun = "запись"
+        elif 2 <= mod10 <= 4:
+            noun = "записи"
+        else:
+            noun = "записей"
+        return f"{n} {noun}"
+    noun = "entry" if n == 1 else "entries"
+    return f"{n} {noun}"
 
 
 def default_documents_dir() -> Path:
@@ -959,6 +995,16 @@ class FilterBenchWindow(QMainWindow):
         self._settings: AppSettings = (
             load_settings(self._settings_path) if self._settings_path is not None else default_settings()
         )
+        self._language: str = normalize_language(self._settings.language)
+        set_global_language(self._language)
+        self._i18n_menus: list[tuple[QMenu, str]] = []
+        self._i18n_actions: list[tuple[QAction, str]] = []
+        self._i18n_groupboxes: list[tuple[QGroupBox, str]] = []
+        self._i18n_texts: list[tuple[Any, str]] = []
+        self._i18n_tabs: list[tuple[QTabWidget, int, str]] = []
+        self._i18n_placeholders: list[tuple[QLineEdit, str]] = []
+        self._i18n_combos: list[tuple[QComboBox, list[str]]] = []
+        self._i18n_tips: list[tuple[QWidget, str]] = []
         self._pal: dict[str, Any] = get_palette(self._settings.theme)
         self._user_presets_path: Path | None = Path(user_presets_path) if user_presets_path is not None else None
         self._presets_by_key: dict[str, dict[str, Any]] = {}
@@ -1031,6 +1077,7 @@ class FilterBenchWindow(QMainWindow):
 
         self._build_menu_bar()
         self._build_ui()
+        self._capture_i18n_sources()
         self._populate_presets_combo()
         self._apply_initial_settings()
         self._sync_visibility()
@@ -1041,10 +1088,14 @@ class FilterBenchWindow(QMainWindow):
         self._set_pending_synthesis(False)
         self._current_snapshot = self._capture_snapshot("Initial Design")
         self._sync_undo_ui()
+        if self._language != "en":
+            self._retranslate_ui()
         self._update_window_title()
 
     def _apply_initial_settings(self) -> None:
         s = self._settings
+        self._language = normalize_language(s.language)
+        set_global_language(self._language)
         self._loading_state = True
         try:
             self.sp_r0.setValue(s.default_r0)
@@ -1264,6 +1315,16 @@ class FilterBenchWindow(QMainWindow):
         self.menu_settings.addAction(self.act_open_settings)
         self.menu_settings.addSeparator()
 
+        m_lang = self.menu_settings.addMenu("Language")
+        self._language_actions: dict[str, QAction] = {}
+        for lcode in VALID_LANGUAGES:
+            act_l = QAction(LANGUAGE_LABELS[lcode], self)
+            act_l.setCheckable(True)
+            act_l.triggered.connect(lambda _c=False, lc=lcode: self.set_language(lc))
+            m_lang.addAction(act_l)
+            self._language_actions[lcode] = act_l
+        self.menu_settings.addSeparator()
+
         self.act_auto_synth = QAction("Auto-Synthesize on Parameter Change", self)
         self.act_auto_synth.setCheckable(True)
         self.act_auto_synth.toggled.connect(self._on_menu_auto_synth_toggled)
@@ -1321,6 +1382,10 @@ class FilterBenchWindow(QMainWindow):
         act_batch_doc = QAction("Batch CLI && Production Guide…", self)
         act_batch_doc.triggered.connect(lambda: self._show_docs("batch"))
         m_help.addAction(act_batch_doc)
+
+        if sys.platform != "darwin" or not mb.isNativeMenuBar():
+            for sub_m in mb.findChildren(QMenu):
+                polish_menu_popup(sub_m)
 
     # ------------------------------------------------------------------
     # UI Construction
@@ -1855,38 +1920,39 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.ck_esl, "parasitics")
         self._register_help(self.sp_esl, "parasitics")
 
-        # Quick RF Tuning & Circuit Transform buttons (Discrete Fit + Seq Zeros + LC Transforms)
+        # Quick RF Tuning & Circuit Transform buttons (full panel width, vertical stack)
         tune_box = QWidget()
         tune_box.setObjectName("RowWrap")
+        tune_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         tvlay = QVBoxLayout(tune_box)
-        tvlay.setContentsMargins(0, 2, 0, 0)
-        tvlay.setSpacing(5)
-        tulay = QHBoxLayout()
-        tulay.setContentsMargins(0, 0, 0, 0)
-        tulay.setSpacing(6)
-        self.btn_discrete_fit = QPushButton("Discrete Fit…", tune_box)
+        tvlay.setContentsMargins(0, 4, 0, 0)
+        tvlay.setSpacing(6)
+
+        self.btn_discrete_fit = QPushButton("Discrete Fit Optimizer…", tune_box)
         self.btn_discrete_fit.setObjectName("ToolButton")
+        self.btn_discrete_fit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_discrete_fit.setToolTip("Lock E-series inductors and re-tune capacitors to recover passband, S11 & notches")
         self.btn_discrete_fit.clicked.connect(self._on_open_discrete_fit)
         self._register_help(self.btn_discrete_fit, "discrete_fit")
-        tulay.addWidget(self.btn_discrete_fit, 1)
+        tvlay.addWidget(self.btn_discrete_fit)
 
-        self.btn_seq_zeros = QPushButton("Seq Zeros…", tune_box)
+        self.btn_seq_zeros = QPushButton("Sequence Zeros…", tune_box)
         self.btn_seq_zeros.setObjectName("ToolButton")
+        self.btn_seq_zeros.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_seq_zeros.setToolTip("Rank & choose optimal tank zero ordering for odd-N Elliptic / Chebyshev-II LC ladders")
         self.btn_seq_zeros.clicked.connect(self._on_open_sequence_zeros)
         self._register_help(self.btn_seq_zeros, "seq_zeros")
-        tulay.addWidget(self.btn_seq_zeros, 1)
-        tvlay.addLayout(tulay)
+        tvlay.addWidget(self.btn_seq_zeros)
 
         self.btn_lc_transforms = QPushButton("LC Transforms (Norton / π↔T)…", tune_box)
         self.btn_lc_transforms.setObjectName("ToolButton")
+        self.btn_lc_transforms.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_lc_transforms.setToolTip("Apply exact S-parameter-preserving Norton, star-delta (π↔T), element split, or scaling transforms")
         self.btn_lc_transforms.clicked.connect(self._on_open_lc_transforms)
         tvlay.addWidget(self.btn_lc_transforms)
 
         self._tune_row = tune_box
-        form_an.addRow("", tune_box)
+        form_an.addRow(tune_box)
 
         self.cb_active_stage_topo = _AutoPopupComboBox()
         for key in ACTIVE_TOPOLOGIES:
@@ -1999,7 +2065,8 @@ class FilterBenchWindow(QMainWindow):
         row_tools.addWidget(self.btn_mc)
 
         self.btn_export_more = QPushButton("More Exports…")
-        exp_menu = QMenu(self)
+        exp_menu = polish_menu_popup(QMenu(self))
+        self._export_more_menu = exp_menu
         act_pdf_m = QAction("Printable PDF Engineering Report (.pdf)…", self)
         act_pdf_m.triggered.connect(self._on_export_pdf)
         exp_menu.addAction(act_pdf_m)
@@ -2599,13 +2666,8 @@ class FilterBenchWindow(QMainWindow):
         tip_box.setObjectName("OverlayBar")
         tip_lay = QVBoxLayout(tip_box)
         tip_lay.setContentsMargins(8, 8, 8, 8)
-        lbl_tip = QLabel(
-            "<b>Tips:</b><br>"
-            "• Hover or focus any control to update this panel.<br>"
-            "• Click any element on the schematic or double-click a BOM row to tune values live.<br>"
-            "• Open <b>Settings</b> (<b>Cmd/Ctrl+,</b>) to customize theme, ringing band &amp; defaults.",
-            tip_box,
-        )
+        lbl_tip = QLabel(TIPS_HTML_EN, tip_box)
+        self.lbl_tip = lbl_tip
         lbl_tip.setObjectName("MutedLabel")
         lbl_tip.setWordWrap(True)
         lbl_tip.setTextFormat(Qt.RichText)
@@ -2770,18 +2832,22 @@ class FilterBenchWindow(QMainWindow):
         self.act_redo.setEnabled(can_redo)
         if can_undo:
             last_lbl = self._current_snapshot["label"] if self._current_snapshot else "Last Change"
-            self.act_undo.setText(f"&Undo {last_lbl}")
-            self.btn_undo.setToolTip(f"Undo / Revert: {last_lbl} (Cmd/Ctrl+Z)")
+            self.act_undo.setText(tr_fmt("&Undo {label}", self._language, label=last_lbl))
+            self.btn_undo.setToolTip(
+                tr_fmt("Undo / Revert: {label} (Cmd/Ctrl+Z)", self._language, label=last_lbl)
+            )
         else:
-            self.act_undo.setText("&Undo / Revert")
-            self.btn_undo.setToolTip("Undo / Revert Last Change (Cmd/Ctrl+Z)")
+            self.act_undo.setText(tr("&Undo / Revert", self._language))
+            self.btn_undo.setToolTip(tr("Undo / Revert Last Change (Cmd/Ctrl+Z)", self._language))
         if can_redo:
             nxt_lbl = self._redo_stack[-1]["label"]
-            self.act_redo.setText(f"&Redo {nxt_lbl}")
-            self.btn_redo.setToolTip(f"Redo: {nxt_lbl} (Cmd/Ctrl+Shift+Z)")
+            self.act_redo.setText(tr_fmt("&Redo {label}", self._language, label=nxt_lbl))
+            self.btn_redo.setToolTip(
+                tr_fmt("Redo: {label} (Cmd/Ctrl+Shift+Z)", self._language, label=nxt_lbl)
+            )
         else:
-            self.act_redo.setText("&Redo")
-            self.btn_redo.setToolTip("Redo (Cmd/Ctrl+Shift+Z)")
+            self.act_redo.setText(tr("&Redo", self._language))
+            self.btn_redo.setToolTip(tr("Redo (Cmd/Ctrl+Shift+Z)", self._language))
         self._refresh_chrome_icons()
 
     def _restore_snapshot(self, snap: dict[str, Any]) -> None:
@@ -2953,9 +3019,13 @@ class FilterBenchWindow(QMainWindow):
         if issue is None:
             return
         self._active_param_issue = issue
-        tip = (
-            f"Invalid {issue.field_label}: {issue.message}. "
-            f"Recommended: {issue.recommendation}."
+        lang = self._language
+        tip = tr_fmt(
+            "Invalid {field}: {msg}. Recommended: {rec}.",
+            lang,
+            field=issue.field_label,
+            msg=issue.message,
+            rec=issue.recommendation,
         )
         seen: set[int] = set()
         for key in (issue.field_key, *issue.extra_keys):
@@ -2969,24 +3039,32 @@ class FilterBenchWindow(QMainWindow):
                 self._repolish_widget(w)
                 self._invalid_widgets.append(w)
 
-        banner_txt = (
-            f"✗ {issue.field_label}: {issue.message}  ·  "
-            f"Recommended: {issue.recommendation}"
+        banner_txt = tr_fmt(
+            "✗ {field}: {msg}  ·  Recommended: {rec}",
+            lang,
+            field=issue.field_label,
+            msg=issue.message,
+            rec=issue.recommendation,
         )
         self.lbl_pending.setText(banner_txt)
         self.lbl_pending.setToolTip(banner_txt)
         self.btn_apply_fix.setText(issue.fix_label)
         self.btn_apply_fix.setToolTip(
-            f"Set {issue.field_label} to {issue.recommendation} and synthesize"
+            tr_fmt(
+                "Set {field} to {rec} and synthesize",
+                lang,
+                field=issue.field_label,
+                rec=issue.recommendation,
+            )
         )
         self.btn_apply_fix.setVisible(True)
         for w in (self.pending_banner, self.lbl_pending, self.lbl_verify, self.activity_pill):
             w.setProperty("state", "error")
             self._repolish_widget(w)
         if not from_design_error:
-            self.lbl_verify.setText(f"✗ Check {issue.field_label}")
+            self.lbl_verify.setText(tr_fmt("✗ Check {field}", lang, field=issue.field_label))
         self.lbl_activity.setText(
-            f"✗ Check {issue.field_label} · Rec: {issue.recommendation}"
+            tr_fmt("✗ Check {field} · Rec: {rec}", lang, field=issue.field_label, rec=issue.recommendation)
         )
 
     def _on_apply_param_fix(self) -> None:
@@ -3336,11 +3414,17 @@ class FilterBenchWindow(QMainWindow):
 
     def _set_pending_synthesis(self, pending: bool) -> None:
         self._pending_synthesis = pending
-        self.btn_design.setText("Synthesize && Analyze ●" if pending else "Synthesize && Analyze")
+        lang = self._language
+        self.btn_design.setText(
+            tr("Synthesize && Analyze ●", lang) if pending else tr("Synthesize && Analyze", lang)
+        )
         self.lbl_pending.setText(
-            "● Parameters changed — press ▶ or Synthesize & Analyze (Ctrl+Return) to update schematic, BOM & charts."
+            tr(
+                "● Parameters changed — press ▶ or Synthesize & Analyze (Ctrl+Return) to update schematic, BOM & charts.",
+                lang,
+            )
             if pending
-            else "✓ Synced — schematic, BOM & charts match current parameters."
+            else tr("✓ Synced — schematic, BOM & charts match current parameters.", lang)
         )
         self.lbl_pending.setToolTip("")
         for w in (
@@ -3355,8 +3439,8 @@ class FilterBenchWindow(QMainWindow):
             w.setProperty("state", "pending" if pending else "synced")
             self._repolish_widget(w)
         if pending:
-            self.lbl_verify.setText("● Pending")
-            self.lbl_activity.setText("● Parameters modified · Press ▶ to synthesize")
+            self.lbl_verify.setText(tr("● Pending", lang))
+            self.lbl_activity.setText(tr("● Parameters modified · Press ▶ to synthesize", lang))
             issue = self._validate_current_params()
             self._apply_param_issue(issue, from_design_error=False)
         else:
@@ -3366,7 +3450,9 @@ class FilterBenchWindow(QMainWindow):
     def _update_activity_pill(self) -> None:
         if self._active_param_issue is not None:
             iss = self._active_param_issue
-            self.lbl_activity.setText(f"✗ Check {iss.field_label} · Rec: {iss.recommendation}")
+            self.lbl_activity.setText(
+                tr_fmt("✗ Check {field} · Rec: {rec}", self._language, field=iss.field_label, rec=iss.recommendation)
+            )
             return
         badge = self.lbl_verify.text()
         if self._last_spec is not None:
@@ -3409,9 +3495,16 @@ class FilterBenchWindow(QMainWindow):
         if key not in HELP:
             return
         self._context_topic = key
-        title = HELP_TITLES.get(key, key.title())
-        self.lbl_ctx_title.setText(f"CONTEXT HELP · {title}")
-        self.lbl_context_help.setText(HELP[key])
+        if self._language == "ru":
+            title = HELP_TITLES_RU.get(key, HELP_TITLES.get(key, key.title()))
+            body = HELP_RU.get(key, HELP[key])
+            prefix = tr("CONTEXT HELP", "ru")
+        else:
+            title = HELP_TITLES.get(key, key.title())
+            body = HELP[key]
+            prefix = "CONTEXT HELP"
+        self.lbl_ctx_title.setText(f"{prefix} · {title}")
+        self.lbl_context_help.setText(body)
 
     def _refresh_chrome_icons(self) -> None:
         left_col = self._pal["accent_fg"] if self.btn_toggle_left.isChecked() else self._pal["text"]
@@ -3454,7 +3547,7 @@ class FilterBenchWindow(QMainWindow):
         self.cb_preset.blockSignals(True)
         try:
             model = QStandardItemModel(self.cb_preset)
-            first = QStandardItem("Custom / Manual")
+            first = QStandardItem(tr("Custom / Manual", self._language))
             first.setData(None, Qt.UserRole)
             model.appendRow(first)
 
@@ -3482,10 +3575,11 @@ class FilterBenchWindow(QMainWindow):
                     it.setData(is_user, _PRESET_ROLE_IS_USER)
                     it.setData(clean_label, _PRESET_ROLE_LABEL)
                     it.setData(True, _PRESET_ROLE_IS_ITEM)
-                    role_note = (
+                    role_note = tr(
                         "Custom user preset — click − to remove"
                         if is_user
-                        else "Built-in preset (protected)"
+                        else "Built-in preset (protected)",
+                        self._language,
                     )
                     it.setToolTip(f"{ex.get('title', '')} ({role_note})")
                     model.appendRow(it)
@@ -3508,14 +3602,19 @@ class FilterBenchWindow(QMainWindow):
         if hasattr(self, "btn_del_preset"):
             self.btn_del_preset.setEnabled(is_user)
             if is_user and ex is not None:
-                self.btn_del_preset.setToolTip(f"Remove custom preset '{ex['title']}'")
+                self.btn_del_preset.setToolTip(
+                    tr_fmt("Remove custom preset '{title}'", self._language, title=ex["title"])
+                )
             elif ex is not None:
                 self.btn_del_preset.setToolTip(
-                    "Built-in presets are protected and cannot be removed"
+                    tr("Built-in presets are protected and cannot be removed", self._language)
                 )
             else:
                 self.btn_del_preset.setToolTip(
-                    "Select a custom user preset to remove (built-in presets are protected)"
+                    tr(
+                        "Select a custom user preset to remove (built-in presets are protected)",
+                        self._language,
+                    )
                 )
         if hasattr(self, "act_del_preset"):
             self.act_del_preset.setEnabled(is_user)
@@ -3555,7 +3654,7 @@ class FilterBenchWindow(QMainWindow):
             self._docs_dialog.refresh_examples()
         self._append_log("PRESET", f"Saved custom preset '{entry['title']}' in [{entry['group']}]")
         self.statusBar().showMessage(f"Saved preset '{entry['title']}'")
-        self.show_toast(f"Preset saved · {entry['title']}")
+        self.show_toast(tr_fmt("Preset saved · {title}", self._language, title=entry["title"]))
         return entry
 
     def _on_add_preset(self) -> None:
@@ -3594,26 +3693,33 @@ class FilterBenchWindow(QMainWindow):
             self._docs_dialog.refresh_examples()
         self._append_log("PRESET", f"Removed custom preset '{ex['title']}'")
         self.statusBar().showMessage(f"Removed custom preset '{ex['title']}'")
-        self.show_toast(f"Preset removed · {ex['title']}")
+        self.show_toast(tr_fmt("Preset removed · {title}", self._language, title=ex["title"]))
         return True
 
     def _confirm_and_remove_preset(self, key: str | None) -> bool:
         ex = self._presets_by_key.get(str(key)) if key else None
+        lang = self._language
         if not ex or not ex.get("is_user") or is_builtin_preset(str(key)):
             QMessageBox.information(
                 self,
-                "Remove Custom Preset",
-                "Select a custom user-saved preset first. Built-in presets are protected and cannot be removed.",
+                tr("Remove Custom Preset", lang),
+                tr(
+                    "Select a custom user-saved preset first. Built-in presets are protected and cannot be removed.",
+                    lang,
+                ),
             )
             return False
         box = QMessageBox(self)
-        box.setWindowTitle("Remove Custom Preset")
+        box.setWindowTitle(tr("Remove Custom Preset", lang))
         box.setIcon(QMessageBox.Question)
-        box.setText(f"Remove custom preset “{ex['title']}”?")
+        box.setText(tr_fmt("Remove custom preset “{title}”?", lang, title=ex["title"]))
         box.setInformativeText(
-            "Built-in FilterBench presets are always kept. This only removes your saved custom preset."
+            tr(
+                "Built-in FilterBench presets are always kept. This only removes your saved custom preset.",
+                lang,
+            )
         )
-        btn_remove = box.addButton("Remove", QMessageBox.DestructiveRole)
+        btn_remove = box.addButton(tr("Remove", lang), QMessageBox.DestructiveRole)
         btn_cancel = box.addButton(QMessageBox.Cancel)
         box.setDefaultButton(btn_cancel)
         box.exec()
@@ -3685,7 +3791,7 @@ class FilterBenchWindow(QMainWindow):
         for r in self._last_doc.bom:
             w.writerow([r.refdes, r.kind, r.value, r.loss_q, r.resonance, r.qty, r.ideal_value, r.delta_status])
         QApplication.clipboard().setText(buf.getvalue())
-        self.show_toast("Copied BOM CSV to clipboard")
+        self.show_toast(tr("Copied BOM CSV to clipboard", self._language))
 
     def _ideal_value_for_bom(self, row: BOMRow) -> float | None:
         lad = self._last_lc_ideal
@@ -3729,15 +3835,16 @@ class FilterBenchWindow(QMainWindow):
 
         extra_hint = ""
         if is_active and row.sub_part == "active_cap":
-            extra_hint = (
+            extra_hint = tr(
                 "Editing the stage capacitor updates Active Base Cap in the Left Panel and "
-                "re-scales all stage resistors while preserving exact prototype poles & zeros."
+                "re-scales all stage resistors while preserving exact prototype poles & zeros.",
+                self._language,
             )
             kind_lbl = f"{row.kind} — Base Capacitor"
         else:
             kind_lbl = row.kind
 
-        q_lbl = "Inductor Q_L" if row.unit == "H" else "Capacitor Q_C"
+        q_lbl = tr("Inductor Q_L" if row.unit == "H" else "Capacitor Q_C", self._language)
         dlg = ComponentEditDialog(
             refdes=row.refdes,
             kind_label=kind_lbl,
@@ -4144,16 +4251,15 @@ class FilterBenchWindow(QMainWindow):
         lines.append("")
         self.log_view.appendPlainText("\n".join(lines))
         self._log_entries += 1
-        noun = "entry" if self._log_entries == 1 else "entries"
-        self.lbl_log_count.setText(f"{self._log_entries} {noun}")
+        self.lbl_log_count.setText(_format_log_count(self._log_entries, self._language))
 
     def _copy_cli_command(self) -> None:
         QApplication.clipboard().setText(self.cli_cmd_edit.text())
-        self.statusBar().showMessage("Copied CLI command to clipboard.")
+        self.statusBar().showMessage(tr("Copied CLI command to clipboard.", self._language))
 
     def _copy_logs(self) -> None:
         QApplication.clipboard().setText(self.log_view.toPlainText())
-        self.statusBar().showMessage("Copied App Logs to clipboard.")
+        self.statusBar().showMessage(tr("Copied App Logs to clipboard.", self._language))
 
     def _current_export_stem(self, suffix: str = "") -> str:
         """Build a descriptive filename stem for the active design."""
@@ -4238,7 +4344,7 @@ class FilterBenchWindow(QMainWindow):
 
     def _save_logs(self) -> None:
         chosen, _ = QFileDialog.getSaveFileName(
-            self, "Save App Logs", self._default_export_path(".txt", suffix="log"),
+            self, tr("Save App Logs", self._language), self._default_export_path(".txt", suffix="log"),
             "Text Logs (*.txt *.log);;All Files (*)",
         )
         if not chosen:
@@ -4249,7 +4355,7 @@ class FilterBenchWindow(QMainWindow):
             dest.write_text(self.log_view.toPlainText(), encoding="utf-8")
             self._remember_export_dir(dest)
             self.statusBar().showMessage(f"Saved App Logs -> {dest}")
-            self.show_toast(f"Logs saved · {dest.name}")
+            self.show_toast(tr_fmt("Logs saved · {name}", self._language, name=dest.name))
         except OSError as exc:
             self._set_error(f"Failed to save logs: {exc}")
             self._append_log("ERROR", f"Failed to save logs: {exc}")
@@ -4257,7 +4363,7 @@ class FilterBenchWindow(QMainWindow):
     def _clear_logs(self) -> None:
         self.log_view.clear()
         self._log_entries = 0
-        self.lbl_log_count.setText("0 entries")
+        self.lbl_log_count.setText(_format_log_count(0, self._language))
 
     # ------------------------------------------------------------------
     # Project Workspace Persistence (New / Open / Save / Save As)
@@ -4307,7 +4413,12 @@ class FilterBenchWindow(QMainWindow):
 
     def _update_window_title(self) -> None:
         star = "*" if self._project_dirty else ""
-        label = self._project_path.name if self._project_path else self._project_name
+        if self._project_path:
+            label = self._project_path.name
+        elif self._project_name == "Untitled Project":
+            label = tr("Untitled Project", self._language)
+        else:
+            label = self._project_name
         self.setWindowTitle(f"FilterBench v{__version__} — {label}{star}")
 
     def export_project(self) -> FilterProject:
@@ -4558,7 +4669,7 @@ class FilterBenchWindow(QMainWindow):
         if path is None:
             chosen, _ = QFileDialog.getOpenFileName(
                 self,
-                "Open FilterBench Project",
+                tr("Open FilterBench Project", self._language),
                 str(self._default_save_dir()),
                 f"FilterBench Projects (*{PROJECT_EXTENSION} *.json);;All Files (*)",
             )
@@ -4608,7 +4719,7 @@ class FilterBenchWindow(QMainWindow):
         self._update_window_title()
         self._append_log("PROJECT", f"Saved workspace '{proj.name}' -> {saved}")
         self.statusBar().showMessage(f"Saved project -> {saved}")
-        self.show_toast(f"Project saved · {saved.name}")
+        self.show_toast(tr_fmt("Project saved · {name}", self._language, name=saved.name))
         return saved
 
     def save_project_as(self) -> Path | None:
@@ -4631,7 +4742,7 @@ class FilterBenchWindow(QMainWindow):
             )
         chosen, _ = QFileDialog.getSaveFileName(
             self,
-            "Save FilterBench Project As",
+            tr("Save FilterBench Project As", self._language),
             default_name,
             f"FilterBench Projects (*{PROJECT_EXTENSION});;JSON Files (*.json);;All Files (*)",
         )
@@ -4669,10 +4780,221 @@ class FilterBenchWindow(QMainWindow):
             self._redraw_plots()
 
     # ------------------------------------------------------------------
+    # Interface Localization (EN / RU Live Switching)
+    # ------------------------------------------------------------------
+
+    def _capture_i18n_sources(self) -> None:
+        """Snapshot canonical English texts/tooltips right after UI construction."""
+        self._i18n_menus.clear()
+        self._i18n_actions.clear()
+        self._i18n_groupboxes.clear()
+        self._i18n_texts.clear()
+        self._i18n_tabs.clear()
+        self._i18n_placeholders.clear()
+        self._i18n_combos.clear()
+        self._i18n_tips.clear()
+
+        lang_act_ids = {id(a) for a in self._language_actions.values()}
+        skip_act_ids = {id(self.act_undo), id(self.act_redo), *lang_act_ids}
+        seen_menus: set[int] = set()
+        seen_acts: set[int] = set()
+
+        def _walk_menu(menu: QMenu) -> None:
+            if id(menu) in seen_menus:
+                return
+            seen_menus.add(id(menu))
+            if menu.title():
+                self._i18n_menus.append((menu, menu.title()))
+            for act in menu.actions():
+                sub = act.menu()
+                if sub is not None:
+                    _walk_menu(sub)
+                elif not act.isSeparator() and id(act) not in skip_act_ids and id(act) not in seen_acts:
+                    seen_acts.add(id(act))
+                    if act.text():
+                        self._i18n_actions.append((act, act.text()))
+
+        for act in self.menuBar().actions():
+            sub = act.menu()
+            if sub is not None:
+                _walk_menu(sub)
+        if hasattr(self, "_export_more_menu"):
+            _walk_menu(self._export_more_menu)
+
+        for gb in self.findChildren(QGroupBox):
+            if gb.title():
+                self._i18n_groupboxes.append((gb, gb.title()))
+
+        dynamic_label_ids = {
+            id(self.lbl_activity),
+            id(self.lbl_pending),
+            id(self.lbl_verify),
+            id(self.lbl_info),
+            id(self.lbl_log_count),
+            id(self.lbl_chart_desc),
+            id(self.lbl_ctx_title),
+            id(self.lbl_context_help),
+            id(self.lbl_tip),
+            id(self.lbl_s2p_overlay),
+            id(self.lbl_compare_overlay),
+        }
+        for lbl in self.findChildren(QLabel):
+            if id(lbl) in dynamic_label_ids:
+                continue
+            txt = lbl.text()
+            if txt and txt not in ("FilterBench", "CLI:"):
+                self._i18n_texts.append((lbl, txt))
+
+        dynamic_btn_ids = {
+            id(self.btn_design),
+            id(self.btn_apply_fix),
+            id(self.btn_max_circuit),
+            id(self.btn_max_charts),
+        }
+        icon_only_texts = {"", "▶", "+", "−", "×", "⤢", "↙", "SVG"}
+        for btn in self.findChildren(QPushButton):
+            if id(btn) in dynamic_btn_ids:
+                continue
+            txt = btn.text()
+            if txt and txt not in icon_only_texts:
+                self._i18n_texts.append((btn, txt))
+
+        for tog in self._themed_toggles:
+            txt = tog.text()
+            if txt:
+                self._i18n_texts.append((tog, txt))
+
+        for tw in (self.circuit_tabs, self.tabs):
+            for idx in range(tw.count()):
+                self._i18n_tabs.append((tw, idx, tw.tabText(idx)))
+
+        for le in (self.ed_notches, self.cli_cmd_edit):
+            ph = le.placeholderText()
+            if ph:
+                self._i18n_placeholders.append((le, ph))
+
+        # Static comboboxes whose labels should translate (NEVER cb_preset, NEVER _UnitSpinBox units!)
+        # E-series entries ("E6".."E96") are absent from UI_RU and stay strictly English.
+        static_combos = (
+            self.cb_domain,
+            self.cb_approx,
+            self.cb_type,
+            self.cb_eseries_l,
+            self.cb_eseries_c,
+            self.cb_active_stage_topo,
+            self.cb_active_eseries_r,
+            self.cb_active_eseries_c,
+            self.cb_method,
+            self.cb_window,
+        )
+        for cb in static_combos:
+            items_en = [cb.itemText(i) for i in range(cb.count())]
+            self._i18n_combos.append((cb, items_en))
+
+        skip_tip_ids = {
+            id(self.btn_undo),
+            id(self.btn_redo),
+            id(self.btn_del_preset),
+            id(self.btn_var_base),
+            id(self.btn_var_fit),
+            id(self.btn_var_xform),
+            id(self.lbl_pending),
+            id(self.lbl_verify),
+            id(self.lbl_s2p_overlay),
+            id(self.lbl_compare_overlay),
+            id(self.btn_apply_fix),
+            *{id(w) for w in self._help_widgets},
+        }
+        for w in self.findChildren(QWidget):
+            if id(w) in skip_tip_ids:
+                continue
+            tip = w.toolTip()
+            if tip and not tip.startswith("FilterBench v"):
+                self._i18n_tips.append((w, tip))
+
+    def set_language(self, lang: str, *, persist: bool = True) -> None:
+        """Switch the live interface, Context Help, and Documentation between ``'en'`` and ``'ru'``."""
+        norm = normalize_language(lang)
+        self._language = norm
+        set_global_language(norm)
+        if self._settings.language != norm:
+            self._settings = _dc_replace(self._settings, language=norm).normalized()
+            if persist and self._settings_path is not None:
+                try:
+                    save_settings(self._settings, self._settings_path)
+                except OSError:
+                    pass
+        self._retranslate_ui()
+        self._sync_settings_menu_checks()
+        if self._settings_dialog is not None and not self._settings_dialog._loading:
+            self._settings_dialog.load_from_settings(self._settings)
+
+    def _retranslate_ui(self) -> None:
+        """Apply ``self._language`` live across menus, panels, BOM, charts, help, and open dialogs."""
+        lang = self._language
+        for menu, raw in self._i18n_menus:
+            menu.setTitle(tr(raw, lang))
+        for act, raw in self._i18n_actions:
+            act.setText(tr(raw, lang))
+        for gb, raw in self._i18n_groupboxes:
+            gb.setTitle(tr(raw, lang))
+        for widget, raw in self._i18n_texts:
+            widget.setText(tr(raw, lang))
+        for tw, idx, raw in self._i18n_tabs:
+            tw.setTabText(idx, tr(raw, lang))
+        for le, raw in self._i18n_placeholders:
+            le.setPlaceholderText(tr(raw, lang))
+        for cb, items_en in self._i18n_combos:
+            cb.blockSignals(True)
+            try:
+                cur_data = cb.currentData()
+                for i, raw in enumerate(items_en):
+                    if i < cb.count():
+                        cb.setItemText(i, tr(raw, lang))
+                pos = cb.findData(cur_data)
+                if pos >= 0:
+                    cb.setCurrentIndex(pos)
+            finally:
+                cb.blockSignals(False)
+        for w, raw_tip in self._i18n_tips:
+            w.setToolTip(tr(raw_tip, lang))
+
+        # Update hover/context-help tooltips on all registered widgets
+        help_map = HELP_RU if lang == "ru" else HELP
+        for target, key in self._help_widgets.items():
+            tip = help_map.get(key, HELP.get(key, ""))
+            if tip:
+                target.setToolTip(tip)
+                target.setWhatsThis(tip)
+
+        # Dynamic controls (preserving current selections & keeping presets/units/E-series EN)
+        self._refresh_topology_options()
+        cur_pre = self.cb_preset.currentData()
+        self._populate_presets_combo(select_key=cur_pre)
+        self.bom_table.setHorizontalHeaderLabels([tr(h, lang) for h in _BOM_HEADERS_EN])
+        self.lbl_tip.setText(TIPS_HTML_RU if lang == "ru" else TIPS_HTML_EN)
+        self.show_context_help(self._context_topic)
+        self._on_tab_changed(self.tabs.currentIndex())
+        self._set_pending_synthesis(self._pending_synthesis)
+        self._sync_undo_ui()
+        self._sync_bom_variant_ui()
+        self._update_preset_actions()
+        self._update_window_title()
+        self.lbl_log_count.setText(_format_log_count(self._log_entries, lang))
+        self.schematic_view.update()
+
+        if self._docs_dialog is not None:
+            self._docs_dialog.apply_language(lang)
+
+    # ------------------------------------------------------------------
     # Application Settings (Xcode-Style Dialog + Persistent Preferences)
     # ------------------------------------------------------------------
 
     def _sync_settings_menu_checks(self) -> None:
+        for lcode, act in self._language_actions.items():
+            act.blockSignals(True)
+            act.setChecked(self._language == lcode)
+            act.blockSignals(False)
         self.act_auto_synth.blockSignals(True)
         self.act_auto_synth.setChecked(self._settings.auto_synthesize)
         self.act_auto_synth.blockSignals(False)
@@ -4741,9 +5063,13 @@ class FilterBenchWindow(QMainWindow):
 
         self._loading_state = True
         need_redraw = False
+        lang_changed = (s.language != prev.language) or (s.language != self._language)
         try:
             if s.theme != self._pal["name"]:
                 self._apply_theme(get_palette(s.theme))
+            if lang_changed:
+                self._language = normalize_language(s.language)
+                set_global_language(self._language)
             if s.default_layout != prev.default_layout and s.default_layout != self._layout_mode:
                 self._set_layout_mode(s.default_layout, mark_dirty=False)
             if s.default_bode_view != prev.default_bode_view and s.default_bode_view != self._bode_view:
@@ -4765,6 +5091,8 @@ class FilterBenchWindow(QMainWindow):
         finally:
             self._loading_state = False
 
+        if lang_changed:
+            self._retranslate_ui()
         if self._settings_dialog is not None and not self._settings_dialog._loading:
             self._settings_dialog.load_from_settings(s)
         if s.auto_save_project:
@@ -4803,15 +5131,17 @@ class FilterBenchWindow(QMainWindow):
         self.apply_settings(_dc_replace(self._settings, display_digits=int(digits)))
 
     def _show_about(self) -> None:
-        QMessageBox.about(
-            self,
-            "About FilterBench",
-            f"<b>FilterBench v{__version__}</b><br><br>"
-            "Verification-first RF, Analog &amp; Digital Filter Design Workbench.<br>"
-            "Darlington LC Synthesis · Active Op-Amp Cascades · Linear-AC SPICE MNA · "
-            "Digital IIR/FIR · Printable Vector PDF Dossiers.<br><br>"
-            "Licensed under Apache-2.0.",
-        )
+        if self._language == "ru":
+            body = tr_fmt("About FilterBench Body", "ru", ver=__version__)
+        else:
+            body = (
+                f"<b>FilterBench v{__version__}</b><br><br>"
+                "Verification-first RF, Analog &amp; Digital Filter Design Workbench.<br>"
+                "Darlington LC Synthesis · Active Op-Amp Cascades · Linear-AC SPICE MNA · "
+                "Digital IIR/FIR · Printable Vector PDF Dossiers.<br><br>"
+                "Licensed under Apache-2.0."
+            )
+        QMessageBox.about(self, tr("About FilterBench", self._language), body)
 
     def set_theme(self, theme_name: str) -> None:
         """Switch to any of the four supported themes ('dark', 'dark_gray', 'light', 'light_gray')."""
@@ -4871,12 +5201,16 @@ class FilterBenchWindow(QMainWindow):
     def _show_docs(self, tab_key: str = "overview") -> None:
         if self._docs_dialog is None:
             self._docs_dialog = DocsDialog(
-                self._pal, self, user_presets_path=self._user_presets_path
+                self._pal,
+                self,
+                user_presets_path=self._user_presets_path,
+                language=self._language,
             )
             self._docs_dialog.example_requested.connect(self._load_example)
             self._docs_dialog.preset_delete_requested.connect(self._confirm_and_remove_preset)
         else:
             self._docs_dialog.apply_palette(self._pal)
+            self._docs_dialog.apply_language(self._language)
             self._docs_dialog.refresh_examples()
         self._docs_dialog.show_tab(tab_key)
         self._docs_dialog.exec()
@@ -4899,7 +5233,8 @@ class FilterBenchWindow(QMainWindow):
         approx = self._current_approx()
         ftype = self._current_ftype()
         asym = (ftype is FilterType.BANDPASS) and self.ck_asym.isChecked()
-        options = available_analog_topologies(approx, ftype, asymmetric=asym)
+        raw_options = available_analog_topologies(approx, ftype, asymmetric=asym)
+        options = [(tr(lbl, self._language), key) for lbl, key in raw_options]
 
         cur_mode = preferred_mode if preferred_mode is not None else self.cb_analog_mode.currentData()
         existing = [
@@ -6112,7 +6447,8 @@ class FilterBenchWindow(QMainWindow):
     def _on_tab_changed(self, idx: int) -> None:
         keys = ("bode", "smith", "polar", "pz", "time")
         if 0 <= idx < len(keys):
-            self.lbl_chart_desc.setText(CHART_DESC[keys[idx]])
+            desc_map = CHART_DESC_RU if self._language == "ru" else CHART_DESC
+            self.lbl_chart_desc.setText(desc_map[keys[idx]])
 
     def _on_cursor_moved(self, text: str) -> None:
         self.statusBar().showMessage(text)
@@ -6125,8 +6461,11 @@ class FilterBenchWindow(QMainWindow):
         if self._last_lc_real is None and self._last_cascade is None:
             QMessageBox.information(
                 self,
-                "Monte Carlo & Sensitivity",
-                "Synthesize a doubly-terminated Passive LC ladder or Active Op-Amp Cascade first.",
+                tr("Monte Carlo & Sensitivity", self._language),
+                tr(
+                    "Synthesize a doubly-terminated Passive LC ladder or Active Op-Amp Cascade first.",
+                    self._language,
+                ),
             )
             return
         dlg = MonteCarloSensitivityDialog(
@@ -6162,8 +6501,11 @@ class FilterBenchWindow(QMainWindow):
         if self._last_proto is None or self._last_spec is None:
             QMessageBox.information(
                 self,
-                "Delay Equalizer (All-Pass)",
-                "Synthesize an Analog filter first to equalize its passband group delay.",
+                tr("Delay Equalizer (All-Pass)", self._language),
+                tr(
+                    "Synthesize an Analog filter first to equalize its passband group delay.",
+                    self._language,
+                ),
             )
             return
         spec = self._last_spec
@@ -6266,16 +6608,19 @@ class FilterBenchWindow(QMainWindow):
         self.btn_var_fit.setEnabled(has_fit)
         self.btn_var_xform.setEnabled(has_xform)
 
-        self.btn_var_base.setToolTip(str(self._lc_variants["base"].get("tooltip") or "Synthesized ABCD Verified LC ladder"))
+        lang = self._language
+        self.btn_var_base.setToolTip(
+            str(self._lc_variants["base"].get("tooltip") or tr("Synthesized ABCD Verified LC ladder", lang))
+        )
         self.btn_var_fit.setToolTip(
-            str(self._lc_variants["fit"].get("tooltip") or "Stored Discrete Fit BOM")
+            str(self._lc_variants["fit"].get("tooltip") or tr("Stored Discrete Fit BOM", lang))
             if has_fit
-            else "Run 'Discrete Fit…' to create and store a Discrete Fit BOM variant"
+            else tr("Run 'Discrete Fit…' to create and store a Discrete Fit BOM variant", lang)
         )
         self.btn_var_xform.setToolTip(
-            str(self._lc_variants["transform"].get("tooltip") or "Stored LC Transformed BOM")
+            str(self._lc_variants["transform"].get("tooltip") or tr("Stored LC Transformed BOM", lang))
             if has_xform
-            else "Run 'LC Transforms…' (Split / Norton / π↔T / Scale) to store an LC Transformed BOM variant"
+            else tr("Run 'LC Transforms…' (Split / Norton / π↔T / Scale) to store an LC Transformed BOM variant", lang)
         )
 
         for vkey, vbtn in self._bom_var_buttons.items():
@@ -6343,26 +6688,36 @@ class FilterBenchWindow(QMainWindow):
         self._update_info_label_analog()
         self._redraw_plots()
         if show_toast_msg:
-            names = {"base": "ABCD Verified", "fit": "Discrete Fit", "transform": "LC Transformed"}
-            self.show_toast(f"BOM switched to {names.get(key, key)}")
+            lang = self._language
+            names = {
+                "base": tr("ABCD Verified", lang),
+                "fit": tr("Discrete Fit", lang),
+                "transform": tr("LC Transformed", lang),
+            }
+            self.show_toast(tr_fmt("BOM switched to {name}", lang, name=names.get(key, key)))
         return True
 
     def reset_bom_variants(self, *, confirm: bool = True) -> bool:
         """Clear stored Discrete Fit / LC Transformed BOM variants after confirmation."""
+        lang = self._language
         stored: list[str] = []
         if "fit" in self._lc_variants:
-            stored.append("Discrete Fit")
+            stored.append(tr("Discrete Fit", lang))
         if "transform" in self._lc_variants:
-            stored.append("LC Transformed")
+            stored.append(tr("LC Transformed", lang))
         if self._lc_has_manual_edit:
-            stored.append("Manual Edits")
+            stored.append(tr("Manual Edits", lang))
         if not stored:
             return False
         if confirm:
             ans = QMessageBox.question(
                 self,
-                "Reset BOM",
-                f"Reset stored BOM variants ({', '.join(stored)}) and revert to the synthesized ABCD Verified circuit?",
+                tr("Reset BOM", lang),
+                tr_fmt(
+                    "Reset stored BOM variants ({items}) and revert to the synthesized ABCD Verified circuit?",
+                    lang,
+                    items=", ".join(stored),
+                ),
                 QMessageBox.Yes | QMessageBox.Cancel,
                 QMessageBox.Cancel,
             )
@@ -6382,7 +6737,7 @@ class FilterBenchWindow(QMainWindow):
         self._mark_dirty()
         self._record_undo_step("Reset BOM")
         self._append_log("BOM", f"Reset BOM ({', '.join(stored)}) → ABCD Verified")
-        self.show_toast("BOM reset to ABCD Verified")
+        self.show_toast(tr("BOM reset to ABCD Verified", lang))
         return True
 
     def apply_discrete_fit_ladder(
@@ -6443,14 +6798,17 @@ class FilterBenchWindow(QMainWindow):
         self._mark_dirty()
         self._record_undo_step("LC Transform")
         self._append_log("TRANSFORM", badge, details=ladder.describe())
-        self.show_toast("Applied LC circuit transform")
+        self.show_toast(tr("Applied LC circuit transform", self._language))
 
     def _on_open_discrete_fit(self) -> None:
         if self._last_lc_ideal is None:
             QMessageBox.information(
                 self,
-                "Discrete Fit Optimizer",
-                "Synthesize a doubly-terminated Passive LC filter first to run Discrete Fit optimization.",
+                tr("Discrete Fit Optimizer", self._language),
+                tr(
+                    "Synthesize a doubly-terminated Passive LC filter first to run Discrete Fit optimization.",
+                    self._language,
+                ),
             )
             return
         ser_l = self.cb_eseries_l.currentData() or "E12"
@@ -6484,8 +6842,11 @@ class FilterBenchWindow(QMainWindow):
         ):
             QMessageBox.information(
                 self,
-                "Sequence Zeros",
-                "Sequence Zeros applies to odd-order (N = 3, 5, 7, 9, 11) Elliptic and Chebyshev-II LC ladders.",
+                tr("Sequence Zeros", self._language),
+                tr(
+                    "Sequence Zeros applies to odd-order (N = 3, 5, 7, 9, 11) Elliptic and Chebyshev-II LC ladders.",
+                    self._language,
+                ),
             )
             return
         mode = self.cb_analog_mode.currentData()
@@ -6516,8 +6877,11 @@ class FilterBenchWindow(QMainWindow):
         if self._last_lc_real is None:
             QMessageBox.information(
                 self,
-                "LC Circuit Transforms",
-                "Synthesize a doubly-terminated Passive LC filter first to run Norton, π↔T, split, or scaling transforms.",
+                tr("LC Circuit Transforms", self._language),
+                tr(
+                    "Synthesize a doubly-terminated Passive LC filter first to run Norton, π↔T, split, or scaling transforms.",
+                    self._language,
+                ),
             )
             return
         dlg = LCTransformsDialog(
@@ -6560,7 +6924,7 @@ class FilterBenchWindow(QMainWindow):
         self.act_clear_compare.setEnabled(True)
         self._redraw_plots()
         self._append_log("COMPARE", f"Pinned reference overlay: {lbl}")
-        self.show_toast(f"Pinned compare ref · {lbl}")
+        self.show_toast(tr_fmt("Pinned compare ref · {lbl}", self._language, lbl=lbl))
         return True
 
     def clear_compare_overlay(self) -> None:
@@ -6576,7 +6940,7 @@ class FilterBenchWindow(QMainWindow):
         if path is None:
             chosen, _ = QFileDialog.getOpenFileName(
                 self,
-                "Import / Overlay Touchstone S-Parameters",
+                tr("Import / Overlay Touchstone S-Parameters", self._language),
                 str(self._default_save_dir(for_export=True)),
                 "Touchstone Files (*.s2p *.s1p);;All Files (*)",
             )
@@ -6634,7 +6998,7 @@ class FilterBenchWindow(QMainWindow):
         self.act_clear_s2p.setEnabled(True)
         self._append_log("S2P", f"Overlaid {path.name}", details=detail)
         self.statusBar().showMessage(f"Overlaid Touchstone -> {path.name} ({detail})")
-        self.show_toast(f"Touchstone overlaid · {path.name}")
+        self.show_toast(tr_fmt("Touchstone overlaid · {name}", self._language, name=path.name))
         self._redraw_plots()
         return True
 
@@ -6706,7 +7070,7 @@ class FilterBenchWindow(QMainWindow):
         )
         chosen, _ = QFileDialog.getSaveFileName(
             self,
-            "Export Verified SPICE Netlist",
+            tr("Export Verified SPICE Netlist", self._language),
             self._default_export_path(".cir", filename=default_name),
             "SPICE Netlists (*.cir *.sp *.net);;All Files (*)",
         )
@@ -6721,7 +7085,7 @@ class FilterBenchWindow(QMainWindow):
             )
             self.statusBar().showMessage(msg)
             self._append_log("EXPORT", msg)
-            self.show_toast(f"Verified SPICE exported · {Path(m['path']).name}")
+            self.show_toast(tr_fmt("Verified SPICE exported · {name}", self._language, name=Path(m["path"]).name))
         except Exception as exc:
             msg = f"SPICE export failed: {exc} — do not use this netlist."
             self.statusBar().showMessage(msg)
@@ -6756,7 +7120,7 @@ class FilterBenchWindow(QMainWindow):
             return
         from ..exports import write_spice_netlist
         chosen, _ = QFileDialog.getSaveFileName(
-            self, "Export Passive LC SPICE Netlist",
+            self, tr("Export Passive LC SPICE Netlist", self._language),
             self._default_export_path(".cir", suffix="lc"),
             "SPICE Netlists (*.cir *.sp);;All Files (*)",
         )
@@ -6767,7 +7131,7 @@ class FilterBenchWindow(QMainWindow):
             self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote Passive LC SPICE netlist -> {p}")
             self._append_log("EXPORT", f"Wrote Passive LC SPICE netlist -> {p}")
-            self.show_toast(f"LC SPICE exported · {p.name}")
+            self.show_toast(tr_fmt("LC SPICE exported · {name}", self._language, name=p.name))
         except (ValueError, OSError) as exc:
             self._set_error(f"LC SPICE export failed: {exc}")
             self._append_log("ERROR", f"LC SPICE export failed: {exc}")
@@ -6782,7 +7146,7 @@ class FilterBenchWindow(QMainWindow):
             self._set_error(f"Touchstone v1 requires R_S == R_L (got {lad.r_source:g} vs {lad.r_load:g}).")
             return
         chosen, _ = QFileDialog.getSaveFileName(
-            self, "Export Touchstone .s2p",
+            self, tr("Export Touchstone .s2p", self._language),
             self._default_export_path(".s2p"),
             "Touchstone (*.s2p);;All Files (*)",
         )
@@ -6808,7 +7172,7 @@ class FilterBenchWindow(QMainWindow):
             self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote Touchstone .s2p -> {p} ({len(f)} pts)")
             self._append_log("EXPORT", f"Wrote Touchstone .s2p -> {p} ({len(f)} pts)")
-            self.show_toast(f"Touchstone exported · {p.name}")
+            self.show_toast(tr_fmt("Touchstone exported · {name}", self._language, name=p.name))
         except (ValueError, OSError) as exc:
             self._set_error(str(exc))
             self._append_log("ERROR", f"Touchstone export failed: {exc}")
@@ -6817,7 +7181,7 @@ class FilterBenchWindow(QMainWindow):
         if self._last_resp is None and not self._last_plot_data:
             return
         chosen, _ = QFileDialog.getSaveFileName(
-            self, "Export Frequency Response CSV",
+            self, tr("Export Frequency Response CSV", self._language),
             self._default_export_path(".csv", suffix="response"),
             "CSV Files (*.csv);;All Files (*)",
         )
@@ -6853,7 +7217,7 @@ class FilterBenchWindow(QMainWindow):
             self._remember_export_dir(dest)
             self.statusBar().showMessage(f"Wrote response CSV -> {dest}")
             self._append_log("EXPORT", f"Wrote response CSV -> {dest}")
-            self.show_toast(f"CSV exported · {dest.name}")
+            self.show_toast(tr_fmt("CSV exported · {name}", self._language, name=dest.name))
         except (ValueError, OSError) as exc:
             self._set_error(f"CSV export failed: {exc}")
             self._append_log("ERROR", f"CSV export failed: {exc}")
@@ -6863,7 +7227,7 @@ class FilterBenchWindow(QMainWindow):
             self._set_error("No schematic available to export.")
             return
         chosen, _ = QFileDialog.getSaveFileName(
-            self, "Export Schematic SVG",
+            self, tr("Export Schematic SVG", self._language),
             self._default_export_path(".svg", suffix="schematic"),
             "SVG Vector (*.svg);;All Files (*)",
         )
@@ -6874,7 +7238,7 @@ class FilterBenchWindow(QMainWindow):
             self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote schematic SVG -> {p}")
             self._append_log("EXPORT", f"Wrote schematic SVG -> {p}")
-            self.show_toast(f"Schematic SVG exported · {p.name}")
+            self.show_toast(tr_fmt("Schematic SVG exported · {name}", self._language, name=p.name))
         except (ValueError, OSError) as exc:
             self._set_error(f"SVG export failed: {exc}")
             self._append_log("ERROR", f"SVG export failed: {exc}")
@@ -6884,7 +7248,7 @@ class FilterBenchWindow(QMainWindow):
             self._set_error("No schematic available to export.")
             return
         chosen, _ = QFileDialog.getSaveFileName(
-            self, "Export Schematic PNG",
+            self, tr("Export Schematic PNG", self._language),
             self._default_export_path(".png", suffix="schematic"),
             "PNG Image (*.png);;All Files (*)",
         )
@@ -6895,7 +7259,7 @@ class FilterBenchWindow(QMainWindow):
             self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote schematic PNG -> {p}")
             self._append_log("EXPORT", f"Wrote schematic PNG -> {p}")
-            self.show_toast(f"Schematic PNG exported · {p.name}")
+            self.show_toast(tr_fmt("Schematic PNG exported · {name}", self._language, name=p.name))
         except (ValueError, OSError) as exc:
             self._set_error(f"PNG export failed: {exc}")
             self._append_log("ERROR", f"PNG export failed: {exc}")
@@ -7025,7 +7389,7 @@ class FilterBenchWindow(QMainWindow):
             return
         chosen, _ = QFileDialog.getSaveFileName(
             self,
-            "Export Printable PDF Engineering Report",
+            tr("Export Printable PDF Engineering Report", self._language),
             self._default_export_path(".pdf", suffix="report"),
             "PDF Document (*.pdf);;All Files (*)",
         )
@@ -7036,7 +7400,7 @@ class FilterBenchWindow(QMainWindow):
             self._remember_export_dir(p)
             self.statusBar().showMessage(f"Wrote printable PDF report -> {p}")
             self._append_log("EXPORT", f"Wrote printable PDF engineering report -> {p}")
-            self.show_toast(f"PDF report exported · {p.name}")
+            self.show_toast(tr_fmt("PDF report exported · {name}", self._language, name=p.name))
         except (ValueError, OSError, RuntimeError) as exc:
             self._set_error(f"PDF export failed: {exc}")
             self._append_log("ERROR", f"PDF export failed: {exc}")
@@ -7053,12 +7417,19 @@ class FilterBenchWindow(QMainWindow):
 
     def _ask_save_before_close(self) -> QMessageBox.StandardButton:
         """Prompt user to Save, Don't Save, or Cancel when closing an unsaved workspace."""
-        proj_label = self._project_path.name if self._project_path else self._project_name
+        lang = self._language
+        proj_label = (
+            self._project_path.name
+            if self._project_path
+            else (tr("Untitled Project", lang) if self._project_name == "Untitled Project" else self._project_name)
+        )
         box = QMessageBox(self)
-        box.setWindowTitle("Unsaved Project Changes")
+        box.setWindowTitle(tr("Unsaved Project Changes", lang))
         box.setIcon(QMessageBox.Question)
-        box.setText(f"Do you want to save changes to “{proj_label}” before closing?")
-        box.setInformativeText("Your workspace has unsaved modifications. If you don't save, your changes will be lost.")
+        box.setText(tr_fmt("Do you want to save changes to “{name}” before closing?", lang, name=proj_label))
+        box.setInformativeText(
+            tr("Your workspace has unsaved modifications. If you don't save, your changes will be lost.", lang)
+        )
         box.setStandardButtons(QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         box.setDefaultButton(QMessageBox.Save)
         return QMessageBox.StandardButton(box.exec())

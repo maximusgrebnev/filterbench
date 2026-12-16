@@ -27,6 +27,7 @@ from ..eseries import nearest
 from ..presets import BUILTIN_PRESETS, PRESET_GROUPS, load_user_presets
 from ..schematic import format_si
 from .controls import BlueCheckBox, CleanComboBox, ToggleSwitch, disable_wheel_scroll
+from .i18n import get_language, tr, tr_fmt
 from .theme import DARK_PALETTE, build_qss
 
 
@@ -88,7 +89,7 @@ class ComponentEditDialog(QDialog):
         self._current_scale = self._scales[_best_scale_index(current_value, unit)][1]
         self._updating_scale = False
 
-        self.setWindowTitle(f"Edit Component — {refdes}")
+        self.setWindowTitle(tr_fmt("Edit Component — {refdes}", refdes=refdes))
         self.setMinimumWidth(420)
         self.setStyleSheet(build_qss(palette or DARK_PALETTE))
 
@@ -104,7 +105,7 @@ class ComponentEditDialog(QDialog):
         lbl_ref = QLabel(f"<b>{refdes}</b> — {kind_label}", head)
         hlay.addWidget(lbl_ref, 1)
         if ideal_value is not None:
-            lbl_id = QLabel(f"Ideal: {format_si(ideal_value, unit, 4)}", head)
+            lbl_id = QLabel(tr_fmt("Ideal: {val}", val=format_si(ideal_value, unit, 4)), head)
             lbl_id.setObjectName("BrandBadge")
             hlay.addWidget(lbl_id)
         lay.addWidget(head)
@@ -148,7 +149,7 @@ class ComponentEditDialog(QDialog):
 
         vh.addWidget(self.sp_val, 1)
         vh.addWidget(self.cb_unit)
-        form.addRow("Value", val_wrap)
+        form.addRow(tr("Value"), val_wrap)
 
         # Quick E-series snap buttons + Reset
         snap_wrap = QWidget(self)
@@ -157,17 +158,17 @@ class ComponentEditDialog(QDialog):
         sh.setContentsMargins(0, 0, 0, 0)
         sh.setSpacing(6)
         for ser in ("E12", "E24", "E96"):
-            btn = QPushButton(f"Snap {ser}", snap_wrap)
+            btn = QPushButton(tr_fmt("Snap {ser}", ser=ser), snap_wrap)
             btn.setObjectName("ToolButton")
             btn.clicked.connect(lambda _c=False, s=ser: self._snap_to(s))
             sh.addWidget(btn)
         if ideal_value is not None:
-            btn_rst = QPushButton("Reset Ideal", snap_wrap)
+            btn_rst = QPushButton(tr("Reset Ideal"), snap_wrap)
             btn_rst.setObjectName("ToolButton")
             btn_rst.clicked.connect(self._reset_ideal)
             sh.addWidget(btn_rst)
         sh.addStretch(1)
-        form.addRow("Quick Set", snap_wrap)
+        form.addRow(tr("Quick Set"), snap_wrap)
 
         # Optional Q factor editor
         pal_use = palette or DARK_PALETTE
@@ -180,7 +181,7 @@ class ComponentEditDialog(QDialog):
             qh = QHBoxLayout(q_wrap)
             qh.setContentsMargins(0, 0, 0, 0)
             qh.setSpacing(8)
-            self.ck_q = ToggleSwitch("Finite", q_wrap, palette=pal_use, compact=True)
+            self.ck_q = ToggleSwitch(tr("Finite"), q_wrap, palette=pal_use, compact=True)
             self.ck_q.setChecked(current_q is not None)
             self.sp_q = QDoubleSpinBox(q_wrap)
             self.sp_q.setLocale(QLocale.c())
@@ -191,13 +192,15 @@ class ComponentEditDialog(QDialog):
             self.ck_q.toggled.connect(self.sp_q.setEnabled)
             qh.addWidget(self.ck_q)
             qh.addWidget(self.sp_q, 1)
-            form.addRow(q_label, q_wrap)
+            form.addRow(tr(q_label), q_wrap)
 
             if allow_apply_all_q:
-                kind_word = "inductors" if unit == "H" else "capacitors"
-                self.ck_apply_all_q = BlueCheckBox(
-                    f"Apply Q to all {kind_word} && sync Left Panel", self, palette=pal_use
+                apply_lbl = (
+                    "Apply Q to all inductors && sync Left Panel"
+                    if unit == "H"
+                    else "Apply Q to all capacitors && sync Left Panel"
                 )
+                self.ck_apply_all_q = BlueCheckBox(tr(apply_lbl), self, palette=pal_use)
                 self.ck_apply_all_q.setChecked(False)
                 form.addRow("", self.ck_apply_all_q)
 
@@ -205,7 +208,7 @@ class ComponentEditDialog(QDialog):
         self.ck_sync_r0: QCheckBox | None = None
         if allow_sync_r0:
             self.ck_sync_r0 = BlueCheckBox(
-                "Sync termination R0 in Left Panel (updates both RS && RL)", self, palette=pal_use
+                tr("Sync termination R0 in Left Panel (updates both RS && RL)"), self, palette=pal_use
             )
             self.ck_sync_r0.setChecked(default_sync_r0)
             form.addRow("", self.ck_sync_r0)
@@ -215,9 +218,9 @@ class ComponentEditDialog(QDialog):
         # Dialog action buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        btn_cancel = QPushButton("Cancel", self)
+        btn_cancel = QPushButton(tr("Cancel"), self)
         btn_cancel.clicked.connect(self.reject)
-        btn_apply = QPushButton("Apply && Update", self)
+        btn_apply = QPushButton(tr("Apply && Update"), self)
         btn_apply.setObjectName("PrimaryButton")
         btn_apply.setDefault(True)
         btn_apply.clicked.connect(self.accept)
@@ -288,7 +291,7 @@ class SavePresetDialog(QDialog):
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Save Current Design as Preset")
+        self.setWindowTitle(tr("Save Current Design as Preset"))
         self.setMinimumWidth(420)
         self.setStyleSheet(build_qss(palette or DARK_PALETTE))
 
@@ -303,8 +306,8 @@ class SavePresetDialog(QDialog):
         form.setVerticalSpacing(8)
 
         self.ed_name = QLineEdit(default_name, self)
-        self.ed_name.setPlaceholderText("e.g., 144 MHz 2m Bandpass (Q=140)")
-        form.addRow("Preset Name", self.ed_name)
+        self.ed_name.setPlaceholderText(tr("e.g., 144 MHz 2m Bandpass (Q=140)"))
+        form.addRow(tr("Preset Name"), self.ed_name)
 
         self.cb_group = CleanComboBox(self)
         for grp in PRESET_GROUPS:
@@ -312,19 +315,19 @@ class SavePresetDialog(QDialog):
         idx = self.cb_group.findData(default_group)
         if idx >= 0:
             self.cb_group.setCurrentIndex(idx)
-        form.addRow("Group", self.cb_group)
+        form.addRow(tr("Group"), self.cb_group)
 
         self.ed_notes = QLineEdit(self)
-        self.ed_notes.setPlaceholderText("Optional engineering notes or target spec")
-        form.addRow("Notes", self.ed_notes)
+        self.ed_notes.setPlaceholderText(tr("Optional engineering notes or target spec"))
+        form.addRow(tr("Notes"), self.ed_notes)
 
         lay.addLayout(form)
 
         row = QHBoxLayout()
         row.addStretch(1)
-        btn_cancel = QPushButton("Cancel", self)
+        btn_cancel = QPushButton(tr("Cancel"), self)
         btn_cancel.clicked.connect(self.reject)
-        btn_save = QPushButton("Save Preset", self)
+        btn_save = QPushButton(tr("Save Preset"), self)
         btn_save.setObjectName("PrimaryButton")
         btn_save.setDefault(True)
         btn_save.clicked.connect(self._on_accept)
@@ -363,7 +366,7 @@ class ManagePresetsDialog(QDialog):
         self._user_presets_path = user_presets_path
         self._pal = palette or DARK_PALETTE
         self._remove_buttons: dict[str, QPushButton] = {}
-        self.setWindowTitle("Manage Custom Presets")
+        self.setWindowTitle(tr("Manage Custom Presets"))
         self.setMinimumSize(500, 360)
         self.resize(540, 420)
         self.setStyleSheet(build_qss(self._pal))
@@ -373,8 +376,10 @@ class ManagePresetsDialog(QDialog):
         lay.setSpacing(10)
 
         lbl_intro = QLabel(
-            "Remove your custom saved presets below. Built-in FilterBench presets are protected "
-            "and always remain available.",
+            tr(
+                "Remove your custom saved presets below. Built-in FilterBench presets are protected "
+                "and always remain available."
+            ),
             self,
         )
         lbl_intro.setObjectName("MutedLabel")
@@ -392,7 +397,7 @@ class ManagePresetsDialog(QDialog):
         self.lbl_counts.setObjectName("MutedLabel")
         foot.addWidget(self.lbl_counts, 1)
 
-        btn_done = QPushButton("Done", self)
+        btn_done = QPushButton(tr("Done"), self)
         btn_done.setObjectName("PrimaryButton")
         btn_done.setDefault(True)
         btn_done.clicked.connect(self.accept)
@@ -418,8 +423,10 @@ class ManagePresetsDialog(QDialog):
             elay = QVBoxLayout(empty_card)
             elay.setContentsMargins(16, 22, 16, 22)
             lbl_empty = QLabel(
-                "No custom user presets saved yet.\n"
-                "Click + next to the preset selector in the toolbar to save your current design.",
+                tr(
+                    "No custom user presets saved yet.\n"
+                    "Click + next to the preset selector in the toolbar to save your current design."
+                ),
                 empty_card,
             )
             lbl_empty.setObjectName("MutedLabel")
@@ -464,9 +471,9 @@ class ManagePresetsDialog(QDialog):
                 rlay.addLayout(txt_col, 1)
 
                 key = ex["key"]
-                btn_rm = QPushButton("Remove", row_w)
+                btn_rm = QPushButton(tr("Remove"), row_w)
                 btn_rm.setObjectName("ToolButton")
-                btn_rm.setToolTip(f"Remove custom preset '{ex['title']}'")
+                btn_rm.setToolTip(tr_fmt("Remove custom preset '{title}'", title=ex["title"]))
                 btn_rm.clicked.connect(lambda _chk=False, k=key: self.remove_requested.emit(k))
                 rlay.addWidget(btn_rm, 0, Qt.AlignRight | Qt.AlignVCenter)
                 self._remove_buttons[key] = btn_rm
@@ -476,7 +483,16 @@ class ManagePresetsDialog(QDialog):
 
         vlay.addStretch(1)
         self._scroll.setWidget(container)
-        noun = "preset" if len(user_items) == 1 else "presets"
-        self.lbl_counts.setText(
-            f"{len(user_items)} custom {noun} · {len(BUILTIN_PRESETS)} built-in presets protected"
-        )
+        if get_language() == "ru":
+            self.lbl_counts.setText(
+                tr_fmt(
+                    "{n_user} custom presets · {n_builtin} built-in presets protected",
+                    n_user=len(user_items),
+                    n_builtin=len(BUILTIN_PRESETS),
+                )
+            )
+        else:
+            noun = "preset" if len(user_items) == 1 else "presets"
+            self.lbl_counts.setText(
+                f"{len(user_items)} custom {noun} · {len(BUILTIN_PRESETS)} built-in presets protected"
+            )

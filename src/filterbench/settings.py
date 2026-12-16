@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 VALID_THEMES = ("dark", "dark_gray", "light", "light_gray")
+VALID_LANGUAGES = ("en", "ru")
 VALID_LAYOUTS = ("side_by_side", "stacked", "circuit_only", "charts_only")
 VALID_BODE_VIEWS = ("all", "mag", "phase", "gd")
 VALID_RINGING_BANDS = (0.01, 0.02, 0.05)
@@ -26,6 +27,7 @@ class AppSettings:
     """User preferences persisted in ``~/.filterbench/settings.json``."""
 
     # Appearance & Workspace
+    language: str = "en"
     theme: str = "dark"
     default_layout: str = "side_by_side"
     show_left_pane: bool = True
@@ -51,6 +53,8 @@ class AppSettings:
 
     def normalized(self) -> AppSettings:
         """Return a sanitized copy with every field clamped to valid domains."""
+        lang_raw = str(self.language or "en").strip().lower()
+        language = lang_raw if lang_raw in VALID_LANGUAGES else "en"
         theme = self.theme if self.theme in VALID_THEMES else "dark"
         layout = self.default_layout if self.default_layout in VALID_LAYOUTS else "side_by_side"
         bode = self.default_bode_view if self.default_bode_view in VALID_BODE_VIEWS else "all"
@@ -80,6 +84,7 @@ class AppSettings:
             digits = 4
         last_exp = str(self.last_export_dir or "").strip()
         return AppSettings(
+            language=language,
             theme=theme,
             default_layout=layout,
             show_left_pane=bool(self.show_left_pane),

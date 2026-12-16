@@ -1,0 +1,1219 @@
+"""Interface localization (EN / RU) for FilterBench GUI, Context Help & Documentation.
+
+Design rules:
+  • Default language is ``"en"``; in English mode :func:`tr` returns strings verbatim
+    with zero regressions across existing UI tests.
+  • Preset names, SI units (Hz/kHz/MHz/GHz, Ω/kΩ, pF/nF/µF, nH/µH/mH, dB),
+    IEC 60063 E-series names (E6/E12/E24/E48/E96), CLI commands/flags, and
+    generated filenames are intentionally kept in English across all locales.
+"""
+from __future__ import annotations
+
+from ..settings import VALID_LANGUAGES
+
+LANGUAGE_LABELS: dict[str, str] = {
+    "en": "English (EN)",
+    "ru": "Русский (RU)",
+}
+
+_CURRENT_LANG: str = "en"
+
+
+def normalize_language(lang: str | None) -> str:
+    val = str(lang or "en").strip().lower()
+    return val if val in VALID_LANGUAGES else "en"
+
+
+def get_language() -> str:
+    """Return the active interface language code (``'en'`` or ``'ru'``)."""
+    return _CURRENT_LANG
+
+
+def set_language(lang: str) -> str:
+    """Set the active interface language code globally and return the normalized value."""
+    global _CURRENT_LANG
+    _CURRENT_LANG = normalize_language(lang)
+    return _CURRENT_LANG
+
+
+def tr(text: str, lang: str | None = None) -> str:
+    """Translate a UI string ``text`` into the active (or specified) language."""
+    active = _CURRENT_LANG if lang is None else normalize_language(lang)
+    if active == "en":
+        return text
+    if active == "ru":
+        return UI_RU.get(text, text)
+    return text
+
+
+def tr_fmt(template: str, lang: str | None = None, **kwargs) -> str:
+    """Translate a format template and interpolate ``kwargs``."""
+    return tr(template, lang).format(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# UI String Dictionary (English source -> Russian RF Engineering UI)
+# ---------------------------------------------------------------------------
+
+UI_RU: dict[str, str] = {
+    # ---- Top Menu Bar ----
+    "&File": "&Файл",
+    "&New Project": "&Новый проект",
+    "&Open Project…": "&Открыть проект…",
+    "&Save Project": "&Сохранить проект",
+    "Save Project &As…": "Сохранить проект &как…",
+    "Save Current as Custom &Preset…": "Сохранить как свой &пресет…",
+    "Remove Selected Custom Preset…": "Удалить выбранный свой пресет…",
+    "Manage Custom Presets…": "Управление своими пресетами…",
+    "Synthesize && Analyze": "Синтез и анализ",
+    "Synthesize && Analyze ●": "Синтез и анализ ●",
+    "Export Printable &PDF Report (.pdf)…": "Экспорт отчёта &PDF (.pdf)…",
+    "Export Verified Active SPICE (.cir)…": "Экспорт верифиц. активного SPICE (.cir)…",
+    "Export Passive LC SPICE (.cir)…": "Экспорт пассивного LC SPICE (.cir)…",
+    "Export Touchstone (.s2p)…": "Экспорт Touchstone (.s2p)…",
+    "Export Frequency Response (.csv)…": "Экспорт АЧХ/ФЧХ (.csv)…",
+    "Export Schematic (.svg)…": "Экспорт схемы (.svg)…",
+    "Export Schematic (.png)…": "Экспорт схемы (.png)…",
+    "Import / Overlay Touchstone (.s2p / .s1p)…": "Импорт / наложение Touchstone (.s2p / .s1p)…",
+    "Clear Touchstone Overlay": "Убрать наложение Touchstone",
+    "Settings…": "Настройки…",
+    "&Quit": "&Выход",
+
+    "&Edit": "&Правка",
+    "&Undo / Revert": "&Отменить",
+    "&Undo {label}": "&Отменить: {label}",
+    "&Redo": "&Повторить",
+    "&Redo {label}": "&Повторить: {label}",
+
+    "&View": "&Вид",
+    "Toggle Left Inspector Pane": "Показать / скрыть левую панель",
+    "Toggle Right Context Help Pane": "Показать / скрыть контекстную справку",
+    "Layout: Side-by-Side (Circuit | Charts)": "Макет: Рядом (Схема | Графики)",
+    "Layout: Stacked (Circuit / Charts)": "Макет: Сверху вниз (Схема / Графики)",
+    "Layout: Circuit / Logs Full": "Макет: Схема / Журнал на весь экран",
+    "Layout: Charts Full": "Макет: Графики на весь экран",
+    "Bode View: All (Split)": "Боде: Все графики",
+    "Bode View: Magnitude Full-Pane": "Боде: АЧХ на всю панель",
+    "Bode View: Phase Full-Pane": "Боде: ФЧХ на всю панель",
+    "Bode View: Group Delay Full-Pane": "Боде: ГВЗ на всю панель",
+    "Theme": "Тема оформления",
+    "Dark (Xcode)": "Тёмная (Xcode)",
+    "Dark Gray": "Тёмно-серая",
+    "Light (Xcode)": "Светлая (Xcode)",
+    "Light Gray": "Светло-серая",
+
+    "&Tools": "&Инструменты",
+    "Monte Carlo && Element Sensitivity…": "Монте-Карло и чувствительность…",
+    "Impedance Matching (L / Pi / T)…": "Согласование импедансов (L / Pi / T)…",
+    "Delay Equalizer (All-Pass)…": "Фазовый корректор ГВЗ (All-Pass)…",
+    "Discrete Fit Optimizer (Lock Coils, Tune Caps)…": "Подбор дискретных номиналов (Discrete Fit)…",
+    "Sequence Zeros (Elliptic / Cheb-II)…": "Порядок нулей передачи (Elliptic / Cheb-II)…",
+    "LC Circuit Transforms (Norton / π↔T / Split / Scale)…": "LC-преобразования (Нортон / π↔T / Разделение)…",
+    "Pin Current Design for Chart Compare": "Закрепить кривую для сравнения",
+    "Clear Compare Overlay": "Убрать кривую сравнения",
+
+    "&Settings": "&Настройки",
+    "Preferences / Settings…": "Параметры / Настройки…",
+    "Language": "Язык интерфейса",
+    "Auto-Synthesize on Parameter Change": "Автосинтез при изменении параметров",
+    "Auto-Save Project After First Save": "Автосохранение после первого сохранения",
+    "Append Date && Time to Export Filenames": "Добавлять дату и время к именам файлов",
+    "Ringing Settling Band": "Полоса установления звона",
+    "±1% of Peak (Strict)": "±1% от пика (строгая)",
+    "±2% of Peak (Standard)": "±2% от пика (стандарт)",
+    "±5% of Peak (Fast)": "±5% от пика (быстрая)",
+    "Display Precision": "Точность отображения",
+    "3 Significant Digits": "3 значащие цифры",
+    "4 Significant Digits (Default)": "4 значащие цифры (по умолч.)",
+    "5 Significant Digits": "5 значащих цифр",
+    "3 Significant Digits (Compact)": "3 значащие цифры (компакт.)",
+    "5 Significant Digits (High Precision)": "5 значащих цифр (высокая)",
+
+    "&Help": "&Справка",
+    "About FilterBench": "О программе FilterBench",
+    "Documentation && Quick Start": "Документация и быстрый старт",
+    "Worked Examples…": "Готовые примеры…",
+    "CLI && SPICE Model Disclosures…": "CLI и модели SPICE…",
+    "Batch CLI && Production Guide…": "Пакетный CLI и продакшн…",
+
+    # ---- Top Toolbar & Banners ----
+    "Show / Hide Left Inspector Pane (Ctrl+B)": "Показать / скрыть левую панель параметров (Ctrl+B)",
+    "Synthesize & Analyze (Ctrl+Return)": "Синтез и анализ (Ctrl+Return)",
+    "New": "Новый",
+    "Open": "Открыть",
+    "Save": "Сохранить",
+    "Undo / Revert Last Change (Cmd/Ctrl+Z)": "Отменить последнее изменение (Cmd/Ctrl+Z)",
+    "Undo / Revert: {label} (Cmd/Ctrl+Z)": "Отменить: {label} (Cmd/Ctrl+Z)",
+    "Redo (Cmd/Ctrl+Shift+Z)": "Повторить (Cmd/Ctrl+Shift+Z)",
+    "Redo: {label} (Cmd/Ctrl+Shift+Z)": "Повторить: {label} (Cmd/Ctrl+Shift+Z)",
+    "Custom / Manual": "Пользовательский / Вручную",
+    "Save current design as a new custom preset": "Сохранить текущий фильтр как свой пресет",
+    "Select a custom user preset to remove (built-in presets are protected)": "Выберите пользовательский пресет для удаления (встроенные защищены)",
+    "Built-in presets are protected and cannot be removed": "Встроенные пресеты защищены от удаления",
+    "Remove custom preset '{title}'": "Удалить свой пресет «{title}»",
+    "Custom user preset — click − to remove": "Пользовательский пресет — нажмите − для удаления",
+    "Built-in preset (protected)": "Встроенный пресет (защищён)",
+    "Split": "Раздел.",
+    "Stack": "Стек",
+    "Circuit": "Схема",
+    "Charts": "Графики",
+    "Side-by-Side: Circuit/BOM/Logs | Charts": "Рядом: Схема/BOM/Журнал | Графики",
+    "Stacked: Wide Circuit/BOM/Logs above Charts": "Стек: Схема/BOM/Журнал над Графиками",
+    "Maximize Circuit Schematic / BOM / App Logs": "Развернуть панель Схемы / BOM / Журнала",
+    "Maximize Charts panel": "Развернуть панель Графиков",
+    "Docs": "Справка",
+    "Open integrated Documentation & Worked Examples (F1)": "Открыть встроенную документацию и примеры (F1)",
+    "Open FilterBench Settings (Cmd/Ctrl+,)": "Открыть настройки FilterBench (Cmd/Ctrl+,)",
+    "Show / Hide Right Context Help Pane (Shift+F1)": "Показать / скрыть контекстную справку (Shift+F1)",
+    "✓ Synced — schematic, BOM & charts match current parameters.": "✓ Синхронизировано — схема, BOM и графики соответствуют параметрам.",
+    "● Parameters changed — press ▶ or Synthesize & Analyze (Ctrl+Return) to update schematic, BOM & charts.": "● Параметры изменены — нажмите ▶ или «Синтез и анализ» (Ctrl+Return) для расчёта.",
+    "● Pending": "● Требует расчёта",
+    "● Parameters modified · Press ▶ to synthesize": "● Параметры изменены · Нажмите ▶ для синтеза",
+    "Ready": "Готово",
+    "Ready.": "Готово.",
+    "Untitled Project": "Новый проект",
+    "FilterBench v{ver} · Ready": "FilterBench v{ver} · Готово",
+    "✗ Check {field}": "✗ Проверьте: {field}",
+    "✗ Check {field} · Rec: {rec}": "✗ Проверьте {field} · Реком.: {rec}",
+    "✗ {field}: {msg}  ·  Recommended: {rec}": "✗ {field}: {msg}  ·  Рекомендация: {rec}",
+    "Invalid {field}: {msg}. Recommended: {rec}.": "Некорректное поле «{field}»: {msg}. Рекомендация: {rec}.",
+    "Set {field} to {rec} and synthesize": "Установить {field} = {rec} и синтезировать",
+
+    # ---- Left Panel Cards & Form Labels ----
+    "FILTER SPECIFICATION": "СПЕЦИФИКАЦИЯ ФИЛЬТРА",
+    "ANALOG CIRCUIT && REAL-WORLD PARTS": "АНАЛОГОВАЯ СХЕМА И РЕАЛЬНЫЕ ДЕТАЛИ",
+    "DIGITAL PARAMETERS": "ЦИФРОВЫЕ ПАРАМЕТРЫ",
+    "ACTIONS && EXPORT": "РАСЧЁТ И ЭКСПОРТ",
+
+    "Domain": "Домен",
+    "Analog (LC / Active)": "Аналог. (LC / ОУ)",
+    "Digital IIR": "Цифровой IIR",
+    "Digital FIR (Windowed-Sinc)": "Цифровой FIR",
+    "Approx": "Аппрокс.",
+    "Butterworth": "Баттерворт",
+    "Chebyshev I": "Чебышёв I",
+    "Chebyshev II": "Чебышёв II",
+    "Elliptic (Cauer)": "Эллиптический",
+    "Bessel": "Бессель",
+    "Gaussian": "Гауссов",
+    "Legendre": "Лежандр",
+    "Response": "Тип",
+    "Lowpass": "ФНЧ (LP)",
+    "Highpass": "ФВЧ (HP)",
+    "Bandpass": "Полосовой (BP)",
+    "Bandstop": "Режектор. (BS)",
+    "Order (N)": "Порядок",
+    "Auto": "Авто",
+    "Cascade": "Каскад",
+    "Asym LP·HP cascade": "Асим. ФНЧ·ФВЧ",
+    "HP Order": "Поряд. ФВЧ",
+    "Cutoff f_c": "Срез f_c",
+    "Upper f_2": "Верх. f_2",
+    "Ripple Rp": "Пульс. Rp",
+    "Stop Rs": "Затух. Rs",
+    "Stop f_stop": "Загр. f_stop",
+
+    "Topology": "Топология",
+    "LC — Min Inductor (π)": "LC — Мин. катушек (π)",
+    "LC — Min Capacitor (T)": "LC — Мин. конд. (T)",
+    "Classical LC (Shunt-1st π)": "Классич. LC (Шунт-1 π)",
+    "Classical LC (Series-1st T)": "Классич. LC (Послед.-1 T)",
+    "Coupled — Shunt C": "Связанные — Shunt C",
+    "Coupled — Series C": "Связанные — Series C",
+    "Equal Inductors (BP)": "Равные катушки (BP)",
+    "Singly-Term LC (Load)": "Однонагр. LC (Нагрузка)",
+    "Singly-Term LC (Source)": "Однонагр. LC (Источник)",
+    "Singly-Term LC (Current)": "Однонагр. LC (Ток)",
+    "Active Op-Amp Cascade": "Активный на ОУ (Каскад)",
+
+    "Impedance": "Импеданс",
+    "Inductor Q": "Катуш. Q_L",
+    "Cap Q": "Конд. Q_C",
+    "Finite": "Конечн.",
+    "Constant-Q RF model": "ВЧ-модель Constant-Q",
+    "Exact (Ideal)": "Точные (Идеал)",
+    "Inds E-Ser": "Ряд L",
+    "Caps E-Ser": "Ряд C",
+    "Balanced (Diff Z/2)": "Балансная (Дифф. Z/2)",
+    "Split series arms symmetrically (L/2, 2·C, R_S/2) across + and − differential rails": "Симметрично разделить последовательные ветви (L/2, 2·C, R_S/2) по шинам + и −",
+    "End Coupled (C)": "Емкостн. связь вх/вых",
+    "Add input/output capacitive inverters to enable arbitrary realizable resonator inductance L": "Добавить входные/выходные ёмкостные инверторы для выбора желаемой индуктивности L",
+    "Coil L": "Катушка L",
+    "Swap End LC": "Поменять крайние LC",
+    "Parasitics (SRF/DCR/ESL)": "Паразиты (SRF/DCR/ESL)",
+    "Model coil DC resistance (DCR), inductor SRF, and capacitor ESL": "Учитывать сопротивление DCR катушек, частоту SRF и индуктивность ESL конденсаторов",
+    "Coil DCR": "DCR катуш.",
+    "Coil SRF": "SRF катуш.",
+    "Cap ESL": "ESL конд.",
+    "Discrete Fit Optimizer…": "Подбор дискретных номиналов…",
+    "Lock E-series inductors and re-tune capacitors to recover passband, S11 & notches": "Зафиксировать катушки ряда E и пересчитать конденсаторы для восстановления АЧХ и S11",
+    "Sequence Zeros…": "Порядок нулей передачи…",
+    "Rank & choose optimal tank zero ordering for odd-N Elliptic / Chebyshev-II LC ladders": "Оценить и выбрать оптимальный порядок звеньев нулей для нечётных Эллиптических / Чебышёв-II LC",
+    "LC Transforms (Norton / π↔T)…": "LC-преобразования (Нортон / π↔T)…",
+    "Apply exact S-parameter-preserving Norton, star-delta (π↔T), element split, or scaling transforms": "Применить точные преобразования Нортона, звезда-треугольник (π↔T), разделение или масштабирование",
+
+    "Biquad Stage": "Звено биквад",
+    "Sallen-Key / Auto": "Саллен–Ки / Авто",
+    "MFB (Inverting)": "MFB (Инвертирующий)",
+    "Tow-Thomas Biquad (3 OA)": "Тау–Томас (3 ОУ)",
+    "Akerberg-Mossberg (3 OA)": "Акерберг–Моссберг (3 ОУ)",
+    "State-Variable SVF (3 OA)": "С перемеными сост. SVF (3 ОУ)",
+    "Select the 2nd-order op-amp biquad architecture (Sallen-Key, MFB, Tow-Thomas, Akerberg-Mossberg, or State-Variable SVF)": "Выберите схемотехнику звена 2-го порядка на ОУ (Sallen-Key, MFB, Tow-Thomas, Akerberg-Mossberg или SVF)",
+    "Base Cap": "Баз. конд.",
+    "Res E-Ser": "Ряд R",
+    "Cap E-Ser": "Ряд C",
+    "Tx Zeros": "Нули пер.",
+    "e.g., 60 Hz, 180 Hz": "напр., 60 Hz, 180 Hz",
+    "Optional comma-separated user transmission-zero notch frequencies (supports Hz, kHz, MHz, GHz suffixes)": "Дополнительные частоты режекции через запятую (поддерживаются Hz, kHz, MHz, GHz)",
+    "Notch Q": "Добр. реж.",
+    "Pole Q for each user-placed transmission-zero notch section": "Добротность полюсов для каждого пользовательского звена режекции",
+
+    "Sample f_s": "Част. дискр.",
+    "Transform": "Преобраз.",
+    "bilinear": "Билинейное (bilinear)",
+    "impulse-invariant": "Инвар. ИХ (impulse-inv)",
+    "step-invariant": "Инвар. ПХ (step-inv)",
+    "matched-z": "Matched-z",
+    "FIR Taps": "Отводы FIR",
+    "Window": "Окно",
+    "Rectangular": "Прямоугольное (Rect)",
+    "Hann": "Ханна (Hann)",
+    "Hamming": "Хэмминга (Hamming)",
+    "Blackman": "Блэкмана (Blackman)",
+    "Kaiser": "Кайзера (Kaiser)",
+    "Kaiser β": "Кайзер β",
+
+    "Export PDF…": "Экспорт PDF…",
+    "Export complete printable PDF report with Schematic, BOM, Charts & Logs (Cmd/Ctrl+P)": "Экспорт полного печатного отчёта PDF со схемой, BOM, графиками и журналом (Cmd/Ctrl+P)",
+    "Export SPICE…": "Экспорт SPICE…",
+    "Monte Carlo": "Монте-Карло",
+    "More Exports…": "Ещё экспорт…",
+    "Printable PDF Engineering Report (.pdf)…": "Печатный инженерный отчёт PDF (.pdf)…",
+    "Passive LC SPICE Netlist (.cir)…": "Пассивная LC-цепь SPICE (.cir)…",
+    "Touchstone S-Parameters (.s2p)…": "S-параметры Touchstone (.s2p)…",
+    "Frequency Response (.csv)…": "Частотная характеристика (.csv)…",
+    "Schematic Vector (.svg)…": "Векторная схема (.svg)…",
+    "Schematic Image (.png)…": "Изображение схемы (.png)…",
+
+    # ---- Center Circuit / BOM / Logs / TF Panel ----
+    "CIRCUIT": "СХЕМА",
+    "Zoom out schematic": "Уменьшить масштаб схемы",
+    "Zoom in schematic": "Увеличить масштаб схемы",
+    "Fit": "Впис.",
+    "Reset schematic zoom to fit (100%)": "Подогнать схему под размер окна (100%)",
+    "Export schematic as vector SVG": "Экспорт схемы в векторный формат SVG",
+    "Expand / restore Circuit & Logs panel": "Развернуть / свернуть панель схемы и журнала",
+    "Click any component to edit value / Q · Scroll or +/− to zoom": "Кликните по элементу для правки / Q · Колесо или +/− для масштаба",
+
+    "ABCD Verified": "ABCD",
+    "Discrete Fit": "Подбор E",
+    "LC Transformed": "LC-трансф.",
+    "Reset BOM": "Сброс BOM",
+    "Clear stored Discrete Fit / LC Transformed schematic & BOM variants and revert to ABCD Verified": "Сбросить сохранённые варианты Discrete Fit / LC-преобразований и вернуться к ABCD",
+    "Synthesized ABCD Verified LC ladder": "Синтезированная LC-цепь (проверена ABCD)",
+    "Stored Discrete Fit BOM": "Сохранённый вариант Discrete Fit",
+    "Run 'Discrete Fit…' to create and store a Discrete Fit BOM variant": "Запустите «Подбор дискретных номиналов…», чтобы создать вариант Discrete Fit",
+    "Stored LC Transformed BOM": "Сохранённый вариант LC-преобразований",
+    "Run 'LC Transforms…' (Split / Norton / π↔T / Scale) to store an LC Transformed BOM variant": "Запустите «LC-преобразования…», чтобы сохранить преобразованную схему",
+
+    "Schematic": "Схема",
+    "BOM": "BOM",
+    "Logs": "Журнал",
+    "TF": "H(s)/H(z)",
+    "Double-click any row to edit value / Q (syncs schematic, plots & left panel)": "Двойной клик по строке — правка номинала / Q (синхр. схему, графики и панель)",
+    "Copy CSV": "Копир. CSV",
+    "Copy Bill of Materials table as CSV to clipboard": "Скопировать таблицу BOM в буфер обмена в формате CSV",
+    "Edit Selected…": "Изменить…",
+    "RefDes": "Поз.",
+    "Element": "Элемент",
+    "Value": "Номинал",
+    "Q / Loss": "Q / Потери",
+    "Resonance": "Резонанс",
+    "Qty": "Кол-во",
+    "Ideal": "Идеал",
+    "Δ / Status": "Δ / Статус",
+
+    "Equivalent filterbench CLI command": "Эквивалентная команда CLI filterbench",
+    "Copy CLI": "Копир. CLI",
+    "0 entries": "0 записей",
+    "Copy Log": "Копир.",
+    "Save Log…": "Сохранить…",
+    "Clear": "Очистить",
+    "Transfer Function H(s) / H(z) & Pole-Zero Table": "Передаточная функция H(s) / H(z) и таблица полюсов/нулей",
+    "Copy TF": "Копир. TF",
+
+    # ---- Right Charts Panel ----
+    "CHARTS & ANALYSIS": "ГРАФИКИ И АНАЛИЗ",
+    "Pin Compare": "Сравнить",
+    "Pin current filter response as a dashed reference overlay to compare against other designs": "Закрепить текущий график как пунктирную эталонную кривую для сравнения с другими фильтрами",
+    "Expand / restore Charts panel": "Развернуть / свернуть панель графиков",
+    "Base": "Идеал",
+    "Show ideal lossless Base reference overlay": "Показать идеальную эталонную кривую (без потерь)",
+    "Show S21 / |H(f)| transmission curve": "Показать кривую передачи S21 / |H(f)|",
+    "Show S11 input return loss curve": "Показать обратные потери на входе S11",
+    "Lin Freq": "Лин. част.",
+    "Switch frequency axis between logarithmic and linear": "Переключить шкалу частот: логарифмическая / линейная",
+    "Delay": "ГВЗ",
+    "Include Group Delay subplot in All (Split) Bode view": "Показать график группового времени задержки (ГВЗ)",
+    "Points": "Точки",
+    "Show derived synthesis & analysis special points on charts": "Показать расчётные особые точки на графиках",
+    "Auto Span": "Автодиап.",
+    "Automatically fit sweep span around filter cutoff / band edges": "Автоматически подбирать диапазон частот по полосе фильтра",
+    "Min:": "Мин:",
+    "Max:": "Макс:",
+    "Clear ✕": "Убрать ✕",
+    "Clear Touchstone .s2p overlay": "Убрать наложение Touchstone .s2p",
+    "Clear pinned Filter-vs-Filter comparison overlay": "Убрать закреплённую кривую сравнения",
+    "Bode:": "Боде:",
+    "All": "Все",
+    "Mag": "АЧХ",
+    "Phase": "ФЧХ",
+    "Show Magnitude, Phase, and Group Delay stacked together": "Показать АЧХ, ФЧХ и ГВЗ вместе",
+    "Show Magnitude (S21 / S11 / Base) at full pane height": "Развернуть АЧХ (S21 / S11 / Идеал) на всю высоту",
+    "Show unwrapped Phase at full pane height": "Развернуть развёрнутую ФЧХ на всю высоту",
+    "Show Group Delay at full pane height": "Развернуть ГВЗ на всю высоту",
+    "Bode": "Боде",
+    "Smith": "Смит",
+    "Polar": "Поляр.",
+    "P-Z / Taps": "P-Z / Коэф.",
+    "Time && Ringing": "Время и звон",
+
+    # ---- Right Context Help Sidebar ----
+    "CONTEXT HELP": "КОНТЕКСТНАЯ СПРАВКА",
+    "Hide Right Context Help Pane (Shift+F1)": "Скрыть панель контекстной справки (Shift+F1)",
+    "Open in Documentation →": "Открыть в документации →",
+    "QUICK TOPICS": "БЫСТРЫЕ ТЕМЫ",
+    "Topologies": "Топологии",
+    "Ringing": "Звон (ИХ)",
+    "Coil Q_L": "Добр. Q_L",
+    "Cap Q_C": "Добр. Q_C",
+    "E-Series": "Ряды E",
+    "Edit Parts": "Правка сх.",
+    "Bode Views": "Виды Боде",
+    "Batch CLI": "Пакет CLI",
+    "SI Units": "Единицы SI",
+    "SPICE / PDF": "SPICE / PDF",
+
+    # ---- Settings Dialog ----
+    "FilterBench Settings": "Настройки FilterBench",
+    "Appearance & Workspace": "Оформление и рабочее пространство",
+    "Interface Language": "Язык интерфейса",
+    "Switch UI, Context Help, and Documentation between English and Russian. Preset names, units, E-series, and filenames remain in English.": "Переключает интерфейс, контекстную справку и документацию между английским и русским. Имена пресетов, единицы измерения, ряды E и имена файлов остаются на английском.",
+    "Color Theme": "Цветовая тема",
+    "Switch between Xcode Midnight Dark, Dark Gray, Clean Light, and Light Gray.": "Переключение между Тёмной (Xcode), Тёмно-серой, Светлой (Xcode) и Светло-серой темами.",
+    "Default Panel Layout": "Раскладка панелей по умолчанию",
+    "Preferred arrangement for Circuit Schematic/BOM/Logs and Analysis Charts.": "Предпочтительное расположение панелей Схемы/BOM/Журнала и Графиков.",
+    "Split (Circuit | Charts)": "Рядом (Схема | Графики)",
+    "Stacked (Circuit / Charts)": "Стек (Схема / Графики)",
+    "Circuit Full": "Схема на весь экран",
+    "Charts Full": "Графики на весь экран",
+    "Show Left Inspector on Startup": "Показывать левую панель при запуске",
+    "Keep the filter specification & real-world parts sidebar open.": "Оставлять панель параметров и реальных деталей открытой при запуске.",
+    "Show Right Context Help on Startup": "Показывать контекстную справку при запуске",
+    "Display live hover/focus engineering reference beside the workbench.": "Отображать живую справочную панель справа от рабочей области.",
+
+    "Synthesis & Real-World Parts": "Синтез и реальные компоненты",
+    "Default Reference Impedance R0": "Опорный импеданс R0 по умолчанию",
+    "Starting termination impedance when creating a New Project.": "Начальное сопротивление источника и нагрузки при создании нового проекта.",
+    "50 Ω (RF Standard)": "50 Ω (ВЧ стандарт)",
+    "75 Ω (Video / CATV)": "75 Ω (Видео / CATV)",
+    "600 Ω (Audio / Telecom)": "600 Ω (Аудио / Телеком)",
+    "1 kΩ (High-Z)": "1 kΩ (Высокоомный)",
+    "Component Value Display Precision": "Точность отображения номиналов",
+    "Number of significant digits shown on Schematic, BOM, and exported PDF reports.": "Количество значащих цифр на схеме, в таблице BOM и в отчётах PDF.",
+    "Constant-Q RF Loss Model by Default": "ВЧ-модель Constant-Q по умолчанию",
+    "Use frequency-dependent R_L(ω)=ωL/Q_L and G_C(ω)=ωC/Q_C instead of fixed-f0 ESR.": "Использовать частотно-зависимые потери R_L(ω)=ωL/Q_L и G_C(ω)=ωC/Q_C вместо ESR на фиксированной f_0.",
+    "Immediately re-synthesize schematic, BOM, and charts while editing controls instead of waiting for ▶.": "Мгновенно пересчитывать схему, BOM и графики при изменении параметров без нажатия ▶.",
+
+    "Charts & Filter Ringing": "Графики и звон фильтра",
+    "Default Bode View": "Вид Боде по умолчанию",
+    "Show Magnitude, Phase, and Group Delay together or expand a single plot.": "Показывать АЧХ, ФЧХ и ГВЗ вместе или разворачивать один график.",
+    "All (Stacked Split)": "Все (совмещённо)",
+    "Magnitude Full-Pane": "АЧХ на всю панель",
+    "Phase Full-Pane": "ФЧХ на всю панель",
+    "Group Delay Full-Pane": "ГВЗ на всю панель",
+    "Show Derived Special Points": "Показывать особые точки на графиках",
+    "Annotate fc, tank/zero notches, deepest S11 match, best VSWR, and ringing lobes.": "Отмечать fc, нули передачи, минимум S11, лучший КСВ (VSWR) и выбросы звона.",
+    "Show Ideal Base Curve Overlay": "Показывать эталонную идеальную кривую",
+    "Compare lossy/E-series real-world ladders against the ideal prototype response.": "Сравнивать реальную схему (с потерями и рядом E) с идеальным прототипом.",
+    "Filter Ringing Settling Band": "Полоса установления звона",
+    "Tolerance band around zero used to measure impulse ringing decay time and cycles.": "Допуск вокруг нуля для измерения времени затухания импульсной характеристики.",
+
+    "Projects, Exports & Filenames": "Проекты, экспорт и имена файлов",
+    "Automatically save workspace edits to your .fbench.json file once a project has been saved somewhere or opened. Brand-new unsaved projects are never written automatically.": "Автоматически сохранять правки в файл .fbench.json после первого сохранения или открытия проекта. Новые несохранённые проекты автоматически не записываются.",
+    "Append Date & Time to Export Filenames": "Добавлять дату и время к именам файлов",
+    "Automatically stamp _YYYYMMDD_HHMMSS onto default .pdf, .cir, .s2p, .csv, .svg, .png, and project files.": "Автоматически добавлять _YYYYMMDD_HHMMSS в имена по умолчанию для .pdf, .cir, .s2p, .csv, .svg, .png и проектов.",
+    "Active SPICE Simulation Verification Grid": "Сетка верификации активного SPICE",
+    "Frequency sweep resolution used by the built-in MNA AC verifier before shipping .cir files.": "Число частотных точек встроенного MNA AC-верификатора перед сохранением .cir.",
+    "4,001 Points (Production Gate)": "4 001 точка (Продакшн-контроль)",
+    "1,001 Points (Fast Preview)": "1 001 точка (Быстрая проверка)",
+    "Reset to Defaults": "Сбросить по умолч.",
+    "Done": "Готово",
+
+    # ---- Documentation Dialog ----
+    "FilterBench v{ver} — Documentation & Examples": "FilterBench v{ver} — Документация и примеры",
+    "FilterBench Documentation & Workbench Guide": "Документация и руководство FilterBench",
+    "v{ver} · Apache-2.0 Open-Source RF, Analog & Digital Filter Synthesis Suite": "v{ver} · Свободный пакет синтеза ВЧ, аналоговых и цифровых фильтров (Apache-2.0)",
+    "Overview": "Обзор",
+    "Real-World && Charts": "Реальные детали и графики",
+    "Worked Examples": "Готовые примеры",
+    "CLI && Exports": "CLI и экспорт",
+    "Batch && Production": "Пакетный режим и CI",
+    "Category:": "Категория:",
+    "All Categories": "Все категории",
+    "Specs:": "Параметры:",
+    "Remove": "Удалить",
+    "Load into Workbench": "Загрузить в проект",
+    "Close": "Закрыть",
+    "Remove custom preset '{title}' (built-in presets are kept)": "Удалить свой пресет «{title}» (встроенные пресеты сохраняются)",
+
+    # ---- Component / Preset Dialogs ----
+    "Edit Component — {refdes}": "Редактировать элемент — {refdes}",
+    "Ideal: {val}": "Идеал: {val}",
+    "Quick Set": "Быстро",
+    "Snap {ser}": "Ряд {ser}",
+    "Reset Ideal": "Идеал",
+    "Quality Factor Q": "Добротность Q",
+    "Inductor Q_L": "Добротность Q_L",
+    "Capacitor Q_C": "Добротность Q_C",
+    "Apply Q to all inductors && sync Left Panel": "Применить Q ко всем катушкам и синхр. левую панель",
+    "Apply Q to all capacitors && sync Left Panel": "Применить Q ко всем конденсаторам и синхр. левую панель",
+    "Sync termination R0 in Left Panel (updates both RS && RL)": "Синхронизировать R0 на левой панели (обновит RS и RL)",
+    "Cancel": "Отмена",
+    "Apply && Update": "Применить и обновить",
+    "Editing the stage capacitor updates Active Base Cap in the Left Panel and re-scales all stage resistors while preserving exact prototype poles & zeros.": "Изменение конденсатора каскада обновляет базовую ёмкость на левой панели и пересчитывает резисторы с сохранением точных полюсов и нулей прототипа.",
+
+    "Save Current Design as Preset": "Сохранить текущий фильтр как пресет",
+    "Preset Name": "Имя пресета",
+    "e.g., 144 MHz 2m Bandpass (Q=140)": "напр., 144 MHz 2m Bandpass (Q=140)",
+    "Group": "Группа",
+    "Notes": "Заметки",
+    "Optional engineering notes or target spec": "Необязательные заметки или требования",
+    "Save Preset": "Сохранить пресет",
+
+    "Manage Custom Presets": "Управление своими пресетами",
+    "Remove your custom saved presets below. Built-in FilterBench presets are protected and always remain available.": "Здесь можно удалить сохранённые пользовательские пресеты. Встроенные пресеты FilterBench защищены и всегда остаются доступными.",
+    "No custom user presets saved yet.\nClick + next to the preset selector in the toolbar to save your current design.": "Пользовательских пресетов пока нет.\nНажмите + рядом со списком пресетов на панели инструментов, чтобы сохранить текущий фильтр.",
+    "{n_user} custom presets · {n_builtin} built-in presets protected": "Своих пресетов: {n_user} · встроенных защищено: {n_builtin}",
+
+    # ---- Confirmation Prompts, About, File Dialogs & Toasts ----
+    "Unsaved Project Changes": "Несохранённые изменения",
+    "Do you want to save changes to “{name}” before closing?": "Сохранить изменения в «{name}» перед закрытием?",
+    "Your workspace has unsaved modifications. If you don't save, your changes will be lost.": "В рабочем пространстве есть несохранённые изменения. Без сохранения они будут потеряны.",
+    "Remove Custom Preset": "Удалить пользовательский пресет",
+    "Select a custom user-saved preset first. Built-in presets are protected and cannot be removed.": "Сначала выберите пользовательский пресет. Встроенные пресеты защищены от удаления.",
+    "Remove custom preset “{title}”?": "Удалить пользовательский пресет «{title}»?",
+    "Built-in FilterBench presets are always kept. This only removes your saved custom preset.": "Встроенные пресеты FilterBench сохраняются. Будет удалён только ваш пользовательский пресет.",
+    "Reset stored BOM variants ({items}) and revert to the synthesized ABCD Verified circuit?": "Сбросить сохранённые варианты BOM ({items}) и вернуться к синтезированной схеме ABCD?",
+    "Manual Edits": "Ручные правки",
+    "BOM reset to ABCD Verified": "BOM сброшен к варианту ABCD",
+    "BOM switched to {name}": "Выбран вариант BOM: {name}",
+    "Open FilterBench Project": "Открыть проект FilterBench",
+    "Save FilterBench Project As": "Сохранить проект FilterBench как",
+    "Save App Logs": "Сохранить журнал",
+    "Export Printable PDF Engineering Report": "Экспорт печатного инженерного отчёта PDF",
+    "Export Verified SPICE Netlist": "Экспорт верифицированного SPICE-файла",
+    "Export Passive LC SPICE Netlist": "Экспорт пассивного LC SPICE-файла",
+    "Export Touchstone .s2p": "Экспорт Touchstone .s2p",
+    "Export Frequency Response CSV": "Экспорт частотной характеристики CSV",
+    "Export Schematic SVG": "Экспорт схемы в SVG",
+    "Export Schematic PNG": "Экспорт схемы в PNG",
+    "Import / Overlay Touchstone S-Parameters": "Импорт / наложение S-параметров Touchstone",
+
+    "About FilterBench Body": (
+        "<b>FilterBench v{ver}</b><br><br>"
+        "Свободная среда проектирования ВЧ, аналоговых и цифровых фильтров с приоритетом верификации.<br>"
+        "Синтез LC-цепей по Дарлингтону · Активные каскады на ОУ · Линейный AC SPICE (MNA) · "
+        "Цифровые IIR/FIR · Печатные векторные отчёты PDF.<br><br>"
+        "Лицензия Apache-2.0."
+    ),
+
+    "Monte Carlo & Sensitivity": "Монте-Карло и чувствительность",
+    "Synthesize a doubly-terminated Passive LC ladder or Active Op-Amp Cascade first.": "Сначала синтезируйте пассивную LC-цепь с двусторонним согласованием или активный каскад на ОУ.",
+    "Delay Equalizer (All-Pass)": "Фазовый корректор ГВЗ (All-Pass)",
+    "Synthesize an Analog filter first to equalize its passband group delay.": "Сначала синтезируйте аналоговый фильтр для выравнивания его ГВЗ в полосе пропускания.",
+    "Discrete Fit Optimizer": "Оптимизатор дискретных номиналов",
+    "Synthesize a doubly-terminated Passive LC filter first to run Discrete Fit optimization.": "Сначала синтезируйте пассивный LC-фильтр с двусторонним согласованием для подбора номиналов.",
+    "Sequence Zeros": "Порядок нулей передачи",
+    "Sequence Zeros applies to odd-order (N = 3, 5, 7, 9, 11) Elliptic and Chebyshev-II LC ladders.": "Выбор порядка нулей применяется для нечётных (N = 3, 5, 7, 9, 11) Эллиптических и Чебышёв-II LC-фильтров.",
+    "LC Circuit Transforms": "LC-преобразования схемы",
+    "Synthesize a doubly-terminated Passive LC filter first to run Norton, π↔T, split, or scaling transforms.": "Сначала синтезируйте пассивный LC-фильтр с двусторонним согласованием для преобразований Нортона, π↔T, разделения или масштабирования.",
+    "Copied BOM CSV to clipboard": "Таблица BOM (CSV) скопирована в буфер обмена",
+    "Copied CLI command to clipboard.": "Команда CLI скопирована в буфер обмена.",
+    "Copied App Logs to clipboard.": "Журнал скопирован в буфер обмена.",
+    "Project saved · {name}": "Проект сохранён · {name}",
+    "PDF report exported · {name}": "Отчёт PDF сохранён · {name}",
+    "Verified SPICE exported · {name}": "Верифиц. SPICE сохранён · {name}",
+    "LC SPICE exported · {name}": "LC SPICE сохранён · {name}",
+    "Touchstone exported · {name}": "Touchstone сохранён · {name}",
+    "CSV exported · {name}": "CSV сохранён · {name}",
+    "Schematic SVG exported · {name}": "Схема SVG сохранена · {name}",
+    "Schematic PNG exported · {name}": "Схема PNG сохранена · {name}",
+    "Logs saved · {name}": "Журнал сохранён · {name}",
+    "Preset saved · {title}": "Пресет сохранён · {title}",
+    "Preset removed · {title}": "Пресет удалён · {title}",
+    "Applied LC circuit transform": "LC-преобразование применено",
+    "Pinned compare ref · {lbl}": "Эталон закреплён · {lbl}",
+    "Touchstone overlaid · {name}": "Touchstone наложен · {name}",
+
+    # ---- Engineering Tool Dialogs (tools_dialogs.py) ----
+    "Passive LC Ladder": "Пассивная LC-цепь",
+    "Monte Carlo & Sensitivity Analysis — {mode}": "Анализ Монте-Карло и чувствительности — {mode}",
+    "Tolerance (±%)": "Допуск (±%)",
+    "Samples": "Выборок",
+    "Distribution": "Распределение",
+    "Uniform (±tol)": "Равномерное (±tol)",
+    "Gaussian (3σ=tol)": "Гауссово (3σ=tol)",
+    "Stage": "Каскад",
+    "Run Analysis": "Запустить расчёт",
+    "Monte Carlo Yield": "Монте-Карло (разброс)",
+    "Element Sensitivity": "Чувствительность элементов",
+    "Copy Summary": "Копировать отчёт",
+    "Probe Freq": "Частота",
+    "Mean (dB)": "Среднее (dB)",
+    "p05 (dB)": "p05 (dB)",
+    "p95 (dB)": "p95 (dB)",
+    "Spread (dB)": "Разброс (dB)",
+    "Component": "Компонент",
+    "At f_c (dB / +1%)": "На f_c (dB / +1%)",
+    "Peak |ΔG_T| (dB / +1%)": "Пик |ΔG_T| (dB / +1%)",
+    "Metric": "Метрика",
+    "Nominal": "Номинал",
+    "Nominal Value": "Номинальное знач.",
+
+    "Impedance Matching — L / Pi / T Networks": "Согласование импедансов — цепи L / Pi / T",
+    "Network": "Схема",
+    "L-Match (Low-Pass)": "L-звено (ФНЧ)",
+    "L-Match (High-Pass)": "L-звено (ФВЧ)",
+    "Pi-Match (Low-Pass)": "П-звено (ФНЧ)",
+    "Pi-Match (High-Pass)": "П-звено (ФВЧ)",
+    "T-Match (Low-Pass)": "Т-звено (ФНЧ)",
+    "T-Match (High-Pass)": "Т-звено (ФВЧ)",
+    "Source R_S": "Источник R_S",
+    "Load R_L": "Нагрузка R_L",
+    "Freq f_0": "Частота f_0",
+    "Target Q": "Целевое Q",
+    "Synthesize Match": "Рассчитать цепь",
+    "Copy Match Report": "Копировать отчёт",
+    "Placement": "Включение",
+
+    "Delay Equalizer (All-Pass) — {title}": "Фазовый корректор ГВЗ (All-Pass) — {title}",
+    "to f2": "до f2",
+    "Sections": "Звенья",
+    "Max RMS": "Макс. RMS",
+    "Equalize Delay": "Выровнять ГВЗ",
+    "Copy Equalizer Summary": "Копировать отчёт",
+    "Section": "Звено",
+    "Center f_0": "Центр f_0",
+    "Pole Q": "Добр. Q",
+    "Delay Share": "Доля ГВЗ",
+
+    "Sequence Zeros — {approx} {ftype} N={order} ({topo})": "Порядок нулей — {approx} {ftype} N={order} ({topo})",
+    "Rank Permutations By": "Сортировать перестановки по",
+    "Combined L×C Spread": "Общему разбросу L×C",
+    "Min Inductor Spread": "Мин. разбросу катушек L",
+    "Min Capacitor Spread": "Мин. разбросу конденсаторов C",
+    "Min Passband Edge Loss (Q)": "Мин. потерям на краю полосы (Q)",
+    "Re-Rank Sequences": "Пересчитать порядок",
+    "Copy Table": "Копировать таблицу",
+    "Apply Selected Sequence": "Применить выбранный порядок",
+    "Sequence": "Порядок",
+    "Tank Notch Order": "Очерёдность нулей",
+    "L-Spread": "Разброс L",
+    "C-Spread": "Разброс C",
+    "Edge IL (dB)": "Потери края (dB)",
+    "PB |S11| (dB)": "Полоса |S11| (dB)",
+
+    "Discrete Fit Optimizer — Lock Standard Inductors & Re-Tune Capacitors": "Подбор дискретных номиналов — фиксация катушек и подстройка конденсаторов",
+    "Lock Inductors": "Ряд катушек L",
+    "Capacitors": "Конденсаторы C",
+    "Continuous (Exact)": "Непрерывные (Точные)",
+    "Discrete {ser}": "Ряд {ser}",
+    "Optimize Fit": "Оптимизировать",
+    "Copy Fit Report": "Копировать отчёт",
+    "Apply Fitted Parts to Workbench": "Применить номиналы в проект",
+    "Ideal Value": "Идеал",
+    "Naive Snap": "Простое окр.",
+    "Fitted Value": "Оптимизир.",
+    "Δ vs Ideal": "Δ от идеала",
+
+    "FilterBench — LC Circuit Transforms (Norton / π↔T / Split / Scale)": "FilterBench — LC-преобразования (Нортон / π↔T / Разделение / Масштаб)",
+    "Apply exact circuit transformations to the active LC ladder. Norton, star-delta (π↔T), element splitting, and impedance scaling preserve S21 and S11 identically to machine precision.": "Точные эквивалентные преобразования активной LC-цепи. Преобразования Нортона, звезда-треугольник (π↔T), разделение элементов и масштабирование сохраняют S21 и S11 с машинной точностью.",
+    "Transform:": "Преобразование:",
+    "Norton Transform": "Преобразование Нортона",
+    "Split Element": "Разделить элемент",
+    "Star-Delta: π → T": "Звезда-треугольник: π → T",
+    "Star-Delta: T → π": "Звезда-треугольник: T → π",
+    "Scale Impedance": "Масштабировать импеданс",
+    "Scale Frequency": "Масштабировать частоту",
+    "Element:": "Элемент:",
+    "Turns n:": "Коэф. n:",
+    "Parts:": "Частей:",
+    "Factor k:": "Множ. k:",
+    "Load side": "Со стороны нагрузки",
+    "Source side": "Со стороны источника",
+    "Apply Step": "Применить шаг",
+    "Ready — choose a transform and click Apply Step.": "Готово — выберите преобразование и нажмите «Применить шаг».",
+    "Undo Step": "Отменить шаг",
+    "Reset": "Сброс",
+    "Copy Ladder": "Копировать схему",
+    "Apply to Workbench": "Применить в проект",
+    "Element Kind": "Тип элемента",
+    "Primary": "Основной",
+    "Secondary": "Доп. (контур)",
+    "(none available for this topology)": "(недоступно для данной топологии)",
+}
+
+
+# ---------------------------------------------------------------------------
+# Russian Context Help (1-to-1 coverage of HELP, HELP_TITLES, CHART_DESC)
+# ---------------------------------------------------------------------------
+
+HELP_TITLES_RU: dict[str, str] = {
+    "domain": "Домен фильтра",
+    "approx": "Семейство аппроксимации",
+    "type": "Тип характеристики",
+    "order": "Порядок фильтра (N)",
+    "asym": "Асимметричный каскад",
+    "order_hi": "Порядок звена ФВЧ",
+    "cutoff": "Частота среза / нижний край",
+    "cutoff2": "Верхний край полосы",
+    "rp": "Пульсации в полосе (Rp)",
+    "rs": "Затухание в полосе загражд. (Rs)",
+    "fstop": "Край полосы заграждения (f_stop)",
+    "fs": "Частота дискретизации (f_s)",
+    "method": "Преобразование s→z (БИХ)",
+    "taps": "Число отводов КИХ (FIR)",
+    "window": "Оконная функция FIR",
+    "beta": "Параметр Кайзера β",
+    "analog_mode": "Аналоговая топология",
+    "balanced": "Балансный дифференциальный режим",
+    "coupled_l": "Индуктивность связанных контуров",
+    "parasitics": "Паразиты SRF / DCR / ESL",
+    "discrete_fit": "Подбор дискретных номиналов",
+    "seq_zeros": "Оптимизация порядка нулей",
+    "r0": "Опорный импеданс (R0)",
+    "ql": "Добротность катушек Q_L",
+    "qc": "Добротность конденсаторов Q_C",
+    "q_const": "Модель потерь (Constant-Q / ESR)",
+    "eseries_l": "Ряд E для катушек",
+    "eseries_c": "Ряд E для конденсаторов",
+    "cap_nf": "Базовая ёмкость активного фильтра",
+    "preset": "Группы пресетов",
+    "layout": "Макет и панели IDE",
+    "theme": "Цветовые темы",
+    "bode_view": "Полноэкранные графики Боде",
+    "edit_parts": "Редактирование схемы и BOM",
+    "project": "Рабочее пространство проекта",
+    "logs": "Журнал и синхронизация CLI",
+    "batch": "Пакетный CLI и продакшн",
+    "export": "Верифицированный SPICE и экспорт",
+    "ringing": "Звон фильтра (ИХ)",
+}
+
+HELP_RU: dict[str, str] = {
+    "domain": (
+        "<b>Домен фильтра</b><br>"
+        "• <b>Аналоговый</b>: непрерывный прототип в s-плоскости с синтезом пассивных LC-цепей "
+        "или активных каскадов на ОУ и отображением схемы.<br>"
+        "• <b>Цифровой БИХ (IIR)</b>: аналоговый прототип, перенесённый в z-плоскость (билинейное "
+        "преобразование с преддыскажением, инвариантность ИХ/ПХ или matched-z).<br>"
+        "• <b>Цифровой КИХ (FIR)</b>: линейно-фазовый фильтр методом взвешивания окон."
+    ),
+    "approx": (
+        "<b>Семейство аппроксимации</b><br>"
+        "• <b>Butterworth</b>: максимально гладкая АЧХ, −3.01 dB на частоте среза.<br>"
+        "• <b>Chebyshev I</b>: равноволновая полоса пропускания (Rp dB), круче спад.<br>"
+        "• <b>Chebyshev II</b>: гладкая полоса пропускания, равноволновое заграждение (Rs dB).<br>"
+        "• <b>Elliptic (Cauer)</b>: максимально крутой переход; нечётные порядки 3..11 "
+        "синтезируют точные LC-цепи с резонансными контурами методом Дарлингтона.<br>"
+        "• <b>Bessel</b>: максимально плоское групповое время задержки (ГВЗ).<br>"
+        "• <b>Gaussian</b>: минимальный выброс переходной характеристики.<br>"
+        "• <b>Legendre (Optimum-L)</b>: самый крутой монотонный спад без пульсаций."
+    ),
+    "type": (
+        "<b>Тип характеристики</b>: ФНЧ (Low-Pass), ФВЧ (High-Pass), Полосовой (Band-Pass) "
+        "или Режекторный (Band-Stop)."
+    ),
+    "order": (
+        "<b>Порядок N</b>: порядок прототипа (1..64). Включите <b>Авто</b> для расчёта "
+        "минимального порядка, удовлетворяющего Rp, Rs и f_stop."
+    ),
+    "asym": (
+        "<b>Асимметричный полосовой фильтр</b>: независимый каскад ФНЧ (порядок N) · ФВЧ "
+        "(порядок N_hi) для разной крутизны нижнего и верхнего скатов."
+    ),
+    "order_hi": (
+        "<b>Порядок ФВЧ</b>: порядок ветви верхних частот в асимметричном полосовом каскаде."
+    ),
+    "cutoff": (
+        "<b>Частота среза / нижний край</b>: граничная частота по уровню −3 dB (или −Rp / −Rs). "
+        "Выберите единицы SI прямо в поле (<b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "cutoff2": (
+        "<b>Верхний край полосы</b>: верхняя граница полосы пропускания или заграждения "
+        "(<b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "rp": (
+        "<b>Пульсации в полосе Rp (dB)</b>: неравномерность АЧХ в полосе пропускания для "
+        "Chebyshev I и Elliptic."
+    ),
+    "rs": (
+        "<b>Затухание в полосе заграждения Rs (dB)</b>: уровень подавления для Chebyshev II, "
+        "Elliptic и автоматического расчёта порядка."
+    ),
+    "fstop": (
+        "<b>Край полосы заграждения</b>: целевая частота подавления при включённом автопорядке "
+        "(<b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "fs": (
+        "<b>Частота дискретизации f_s</b>: частота выборки цифрового фильтра (Найквист = fs/2; "
+        "единицы <b>mHz, Hz, kHz, MHz, GHz</b>)."
+    ),
+    "method": (
+        "<b>Преобразование s→z</b>: bilinear (с преддыскажением, точные края), "
+        "impulse-invariant (масштабирование T·h_a(nT)), step-invariant (ZOH) "
+        "или matched-z (согласование усиления в пике)."
+    ),
+    "taps": (
+        "<b>Отводы FIR</b>: длина импульсной характеристики (для ФВЧ и режекторных требуется нечётное число)."
+    ),
+    "window": (
+        "<b>Окно FIR</b>: прямоугольное (Rectangular), Ханна (Hann), Хэмминга (Hamming), "
+        "Блэкмана (Blackman) или Кайзера (Kaiser)."
+    ),
+    "beta": (
+        "<b>Параметр Кайзера β</b>: компромисс между шириной главного лепестка и уровнем боковых."
+    ),
+    "analog_mode": (
+        "<b>Аналоговая топология</b>: выберите пассивную LC-цепь с двусторонним согласованием "
+        "(Мин. катушек π или Мин. конд. T), ВЧ полосовые <b>Связанные контуры (Shunt-C / Series-C)</b> "
+        "или <b>Равные катушки (Нортон)</b>, однонагруженные LC (Нагрузка / Источник / Ток) "
+        "или Активный каскад на ОУ."
+    ),
+    "balanced": (
+        "<b>Балансный (дифференциальный) режим LC</b><br>"
+        "Симметрично разделяет каждую последовательную ветвь по <code>Z/2</code> между шинами <b>+</b> и <b>−</b> "
+        "(<code>L/2</code>, <code>2·C</code>, <code>R_S/2</code>), а шунтирующие ветви и <code>R_L</code> "
+        "включает дифференциально между шинами. Дифференциальные S-параметры "
+        "(<code>S_dd21</code>, <code>S_dd11</code>) идентичны, а экспорт SPICE создаёт проверенную балансную схему."
+    ),
+    "coupled_l": (
+        "<b>Параметры связанных резонаторов</b><br>"
+        "• <b>Связанные Shunt-C</b>: последовательные LC-резонаторы с одинаковыми катушками и шунтирующими K-инверторами на C.<br>"
+        "• <b>Связанные Series-C</b>: параллельные шунтирующие LC-контуры с одинаковыми катушками и последовательными J-инверторами на C.<br>"
+        "• <b>Емкостная связь на вх/вых (End Coupled)</b>: добавляет входные/выходные ёмкостные инверторы, позволяя задать "
+        "произвольную стандартную индуктивность <b>Катушка L</b> (отключите <b>Авто</b> для ввода L в nH/µH/mH)."
+    ),
+    "parasitics": (
+        "<b>Реальные паразиты (SRF / DCR / ESL)</b><br>"
+        "• <b>DCR катушки</b>: омическое сопротивление обмотки на постоянном токе последовательно с каждой L.<br>"
+        "• <b>SRF катушки</b>: частота собственного резонанса катушки, моделируется параллельной "
+        "межвитковой ёмкостью <code>C_par = 1 / ((2π·SRF)²·L)</code>.<br>"
+        "• <b>ESL конденсатора</b>: паразитная последовательная индуктивность выводов (подъём АЧХ на УВЧ)."
+    ),
+    "discrete_fit": (
+        "<b>Подбор дискретных номиналов (Discrete Fit)</b><br>"
+        "Фиксирует катушки из стандартного ряда IEC 60063 (E6–E96) и оптимизирует конденсаторы "
+        "(непрерывные или дискретного ряда E), восстанавливая плоскостность полосы, S11 и частоты нулей."
+    ),
+    "seq_zeros": (
+        "<b>Порядок нулей передачи (Elliptic / Chebyshev-II)</b><br>"
+        "Перебирает все реализуемые перестановки контуров конечных нулей (<code>k!</code> вариантов) "
+        "для минимизации разброса номиналов L/C или потерь в полосе при конечной добротности Q."
+    ),
+    "r0": (
+        "<b>Опорный импеданс R0</b>: сопротивление источника и нагрузки для пассивных LC-фильтров "
+        "(единицы <b>mΩ, Ω, kΩ, MΩ</b> — обычно 50 Ω ВЧ, 75 Ω видео, 600 Ω аудио или кОм)."
+    ),
+    "ql": (
+        "<b>Добротность катушек Q_L</b>: учитывает потери в обмотке и сердечнике. "
+        "Сглаживает углы АЧХ и поднимает дно режекторных провалов."
+    ),
+    "qc": (
+        "<b>Добротность конденсаторов Q_C</b>: учитывает тангенс угла диэлектрических потерь (tan δ = 1/Q_C)."
+    ),
+    "q_const": (
+        "<b>ВЧ-модель Constant-Q</b>: при включении использует частотно-зависимые R_L(ω)=ωL/Q_L и "
+        "G_C(ω)=ωC/Q_C по всему диапазону. Отключите для фиксированного ESR на f_0 (как в AC SPICE)."
+    ),
+    "eseries_l": (
+        "<b>Ряд E для катушек</b>: округляет номиналы индуктивностей к стандартным рядам IEC 60063 "
+        "(E6–E96) независимо от конденсаторов."
+    ),
+    "eseries_c": (
+        "<b>Ряд E для конденсаторов</b>: округляет номиналы ёмкостей к стандартным рядам IEC 60063 "
+        "(E6–E96) независимо от катушек."
+    ),
+    "cap_nf": (
+        "<b>Базовая ёмкость активного фильтра</b>: опорный конденсатор для расчёта резисторов "
+        "в звеньях Sallen-Key, MFB и режекторных каскадах на ОУ (<b>pF, nF, µF, mF</b>)."
+    ),
+    "preset": (
+        "<b>Группы пресетов</b>: загрузка встроенных ВЧ, активных, IIR и FIR фильтров по категориям. "
+        "Нажмите <b>+</b> для сохранения текущей схемы как пользовательского пресета (отмечен ★) "
+        "или <b>−</b> (либо <b>Файл → Управление своими пресетами…</b>) для удаления своих пресетов. "
+        "Встроенные пресеты защищены и всегда сохраняются."
+    ),
+    "layout": (
+        "<b>Макет и панели IDE</b>: переключение режимов Рядом (Схема | Графики), Стек "
+        "(Схема / Графики), только Схема или только Графики. Кнопки левой панели (<b>Ctrl/Cmd+B</b>) "
+        "и правой контекстной справки (<b>Shift+F1</b>) скрывают и раскрывают боковые панели."
+    ),
+    "theme": (
+        "<b>Цветовые темы</b>: переключение между Тёмной (Xcode), Тёмно-серой, Светлой и "
+        "Светло-серой палитрами для всех панелей, схем, графиков и документации."
+    ),
+    "bode_view": (
+        "<b>Полноэкранный режим Боде</b>: отображение всех графиков вместе либо раскрытие "
+        "АЧХ, ФЧХ или ГВЗ на 100% высоты панели."
+    ),
+    "edit_parts": (
+        "<b>Интерактивное редактирование схемы и BOM</b>: кликните по любой катушке, конденсатору, "
+        "резистору или каскаду на схеме — либо дважды кликните по строке в таблице BOM — чтобы изменить "
+        "номинал, округлить до ряда E или задать Q с мгновенным пересчётом графиков."
+    ),
+    "project": (
+        "<b>Проекты (.fbench.json)</b>: сохранение и загрузка полного состояния рабочей области "
+        "(параметры, реальные детали, раскладка, тема, панели и режим Боде) или сброс кнопкой Новый."
+    ),
+    "logs": (
+        "<b>Журнал и команда CLI</b>: фиксирует отчёты синтеза с метками времени, метрики верификации, "
+        "правки деталей, результаты Монте-Карло и точную воспроизводимую команду <code>filterbench</code>."
+    ),
+    "batch": (
+        "<b>Пакетный режим CLI и продакшн</b>: запуск FilterBench без GUI для сотен спецификаций через "
+        "<code>xargs -P</code> или <code>ProcessPoolExecutor</code> с <code>MPLBACKEND=Agg</code>, "
+        "<code>OMP_NUM_THREADS=1</code> и <code>--no-plot-file</code> с проверками ABCD, пассивности, "
+        "Монте-Карло и MNA SPICE. Подробнее — <b>Документация → Пакетный режим и CI</b>."
+    ),
+    "export": (
+        "<b>Экспорт SPICE (верифицирован симуляцией)</b><br>"
+        "Экспортирует линейную AC SPICE-цепь (.cir) для ngspice/LTspice и проверяет её повторным "
+        "разбором во встроенном MNA AC-решателе перед записью. Все файлы из GUI по умолчанию получают "
+        "метку даты и времени <code>YYYYMMDD_HHMMSS</code>.<br><br>"
+        "<b>Особенности моделей активных каскадов:</b><br>"
+        "• Идеальные ОУ моделируются как VCVS (источники E); инвертирующие каскады — пары G+E.<br>"
+        "• Пассивные звенья 1-го порядка RC/CR развязаны буферами (E=1).<br>"
+        "• Полосовые секции MFB экспортируются как математически эквивалентный 3-ОУ блок Tow-Thomas.<br>"
+        "• Пассивные LC-цепи включают явные резисторы потерь R_s катушек и ESR конденсаторов."
+    ),
+    "ringing": (
+        "<b>Звон фильтра (Импульсная характеристика)</b><br>"
+        "Звон — это затухающий колебательный отклик фильтра <code>h(t)</code> на единичный импульс. "
+        "На вкладке <b>Время и звон</b> показаны форма импульса, коридор установления ±2%, "
+        "первый выброс звона (% от пика), предзвон линейно-фазовых FIR, частота звона "
+        "<code>f_ring</code> и время установления.<br><br>"
+        "• <b>Gaussian / 1-й порядок RC</b>: 0% звона (апериодический).<br>"
+        "• <b>Bessel</b>: минимальный звон (&lt; 3%), плоское ГВЗ.<br>"
+        "• <b>Butterworth</b>: умеренный звон (~15–20%).<br>"
+        "• <b>Chebyshev / Elliptic</b>: выраженный звон как плата за крутой скат."
+    ),
+}
+
+CHART_DESC_RU: dict[str, str] = {
+    "bode": (
+        "Коэффициент передачи S21 / |H(f)|, обратные потери S11, идеальная кривая и расчётные маркеры "
+        "(fc, нули, минимум S11, пик ГВЗ). Наведите курсор на график для отслеживания точек."
+    ),
+    "smith": (
+        "Диаграмма Смита входного коэффициента отражения S11 (нормирована к R0) с точными "
+        "окружностями постоянного r и дугами постоянного x."
+    ),
+    "polar": (
+        "Полярная годограмма H(jω): радиус = |H(jω)|, угол = фаза. Отмечена частота среза."
+    ),
+    "pz": (
+        "Карта полюсов и нулей в s-плоскости (аналоговые, окружность ωc) или z-плоскости "
+        "(цифровые IIR, единичная окружность), либо отводы ИХ фильтра FIR."
+    ),
+    "time": (
+        "Переходная характеристика (перерегулирование, время нарастания 10–90%) и Импульсная "
+        "характеристика / Звон (1-й выброс, предзвон FIR, частота звона и коридор ±2%)."
+    ),
+}
+
+TIPS_HTML_EN = (
+    "<b>Tips:</b><br>"
+    "• Hover or focus any control to update this panel.<br>"
+    "• Click any element on the schematic or double-click a BOM row to tune values live.<br>"
+    "• Open <b>Settings</b> (<b>Cmd/Ctrl+,</b>) to customize theme, ringing band &amp; defaults."
+)
+
+TIPS_HTML_RU = (
+    "<b>Советы:</b><br>"
+    "• Наведите курсор или выберите любое поле — справка обновится автоматически.<br>"
+    "• Кликните элемент на схеме или строку BOM для мгновенной подстройки номиналов.<br>"
+    "• Откройте <b>Настройки</b> (<b>Cmd/Ctrl+,</b>) для выбора языка, темы и точности."
+)
+
+
+# ---------------------------------------------------------------------------
+# Russian Integrated Documentation HTML Generators
+# ---------------------------------------------------------------------------
+
+def docs_overview_ru() -> str:
+    return """
+    <h2>Добро пожаловать в FilterBench</h2>
+    <p>
+      <b>FilterBench</b> — инженерная среда проектирования фильтров с приоритетом верификации,
+      охватывающая <b>пассивные LC-цепи</b>, <b>однонагруженные LC-фильтры</b>,
+      <b>активные каскады на ОУ</b> и <b>цифровые БИХ/КИХ (IIR / FIR)</b> фильтры.
+      Каждая синтезированная схема независимо проверяется расчётом цепочечной матрицы ABCD
+      или линейным AC-моделированием (MNA SPICE) до экспорта.
+    </p>
+
+    <h2>Современный интерфейс и управление</h2>
+    <ul>
+      <li><b>Боковые панели IDE</b>: кнопки <b>левой панели</b> (<code>Ctrl/Cmd+B</code>) и
+          <b>правой контекстной справки</b> (<code>Shift+F1</code>) скрывают и раскрывают панели.
+          Все разделители свободно перетаскиваются мышью.</li>
+      <li><b>Настройки (<code>Ctrl/Cmd+,</code>)</b>: откройте меню <b>Настройки</b> или значок
+          шестерёнки на панели инструментов для выбора языка (EN / RU), темы, макета, опорного
+          импеданса R0, полосы установления звона (1% / 2% / 5%), автосинтеза и меток времени.</li>
+      <li><b>Четыре откалиброванные темы</b>: переключайтесь в любой момент между
+          <b>Тёмной (Xcode)</b>, <b>Тёмно-серой</b>, <b>Светлой (Xcode)</b> и <b>Светло-серой</b>.</li>
+      <li><b>Интерактивная правка схемы и BOM</b>: кликните по любой катушке, конденсатору,
+          резистору или каскаду на <b>Схеме</b> — либо дважды кликните строку в таблице <b>BOM</b> —
+          чтобы изменить номинал или Q с мгновенным обновлением графиков и левой панели.</li>
+      <li><b>Особые точки и курсор прямо на графике</b>: автоматически отмечаются частота среза
+          <code>fc</code>, нули передачи, минимум <code>S11</code>, пик ГВЗ, максимальная добротность
+          полюса, перерегулирование и время нарастания. Наведите курсор внутрь графика для живого считывания.</li>
+      <li><b>Полноэкранные графики Боде</b>: на вкладке <b>Боде</b> нажимайте
+          <code>Все</code>, <code>АЧХ</code>, <code>ФЧХ</code> или <code>ГВЗ</code> для просмотра
+          нужной кривой на 100% высоты панели.</li>
+      <li><b>Печатные отчёты PDF и пакетный CLI</b>: нажмите <code>Ctrl/Cmd+P</code> для создания
+          многостраничного векторного отчёта PDF, либо откройте вкладку <b>Пакетный режим и CI</b>
+          для многопоточного расчёта в продакшне.</li>
+    </ul>
+
+    <h2>Горячие клавиши</h2>
+    <table>
+      <tr><th>Комбинация</th><th>Действие</th></tr>
+      <tr><td><code>Ctrl / Cmd + ,</code></td><td>Открыть настройки FilterBench</td></tr>
+      <tr><td><code>Ctrl / Cmd + Z / Shift + Z</code></td><td>Отменить / повторить изменения проекта</td></tr>
+      <tr><td><code>Ctrl / Cmd + Return</code></td><td>Синтез и анализ текущих параметров</td></tr>
+      <tr><td><code>Ctrl / Cmd + B</code></td><td>Показать / скрыть левую панель параметров</td></tr>
+      <tr><td><code>Shift + F1</code></td><td>Показать / скрыть правую контекстную справку</td></tr>
+      <tr><td><code>F1</code></td><td>Открыть встроенную документацию</td></tr>
+      <tr><td><code>Ctrl / Cmd + P</code></td><td>Экспортировать печатный отчёт PDF</td></tr>
+      <tr><td><code>Ctrl / Cmd + N / O / S</code></td><td>Новый / Открыть / Сохранить проект <code>.fbench.json</code></td></tr>
+      <tr><td><code>Ctrl / Cmd + Shift + S</code></td><td>Сохранить проект как…</td></tr>
+    </table>
+    """
+
+
+def docs_math_ru() -> str:
+    return """
+    <h2>Семейства аналоговых аппроксимаций</h2>
+    <table>
+      <tr><th>Семейство</th><th>Полоса пропускания</th><th>Полоса заграждения</th><th>Область применения</th></tr>
+      <tr><td><b>Butterworth</b></td><td>Максимально гладкая (−3.01 dB на f_c)</td><td>Монотонная 20N dB/дек</td><td>Универсальная плоская АЧХ</td></tr>
+      <tr><td><b>Chebyshev I</b></td><td>Равноволновая (Rp dB)</td><td>Монотонная, круче Баттерворта</td><td>Крутой спад без конечных нулей</td></tr>
+      <tr><td><b>Chebyshev II</b></td><td>Максимально гладкая</td><td>Равноволновая (Rs dB), конечные нули</td><td>Гладкая полоса + глубокие режекторы</td></tr>
+      <tr><td><b>Elliptic (Cauer)</b></td><td>Равноволновая (Rp dB)</td><td>Равноволновая (Rs dB), конечные нули</td><td>Максимальная крутизна для порядка N</td></tr>
+      <tr><td><b>Bessel</b></td><td>Максимально плоское ГВЗ</td><td>Плавный монотонный спад</td><td>Передача импульсов без искажений</td></tr>
+      <tr><td><b>Gaussian</b></td><td>Монотонная гауссова форма</td><td>Плавный монотонный спад</td><td>Нулевой звон и минимальный выброс ПХ</td></tr>
+      <tr><td><b>Legendre (Optimum-L)</b></td><td>Монотонная</td><td>Самый крутой монотонный спад</td><td>Без пульсаций, круче Баттерворта</td></tr>
+    </table>
+
+    <h2>Топологии пассивных LC-фильтров</h2>
+    <ul>
+      <li><b>Butterworth и Chebyshev I (все порядки)</b>: двусторонне-согласованные схемы с
+          минимальным числом катушек (π) и конденсаторов (T) для ФНЧ, ФВЧ, полосовых и режекторных.
+          Для чётных Chebyshev-I точно соблюдается теорема рассогласования на DC (<code>R_L ≠ R_S</code>).</li>
+      <li><b>Связанные резонаторы (Band-Pass)</b>: точный синтез широкополосных и узкополосных
+          полосовых фильтров со связью Shunt-C и Series-C (Орчард–Темес / преобразование Нортона)
+          с одинаковыми индуктивностями и опциональной ёмкостной связью на входе/выходе (End Coupled).</li>
+      <li><b>Elliptic и Chebyshev II (нечётные N = 3..11)</b>: точное алгебраическое выделение
+          полюсов Дарлингтона/Фудзисавы с формированием последовательных параллельных LC-контуров (π)
+          или шунтирующих последовательных LC-ловушек (T) с точными частотами резонанса нулей.</li>
+      <li><b>Однонагруженные LC (Нагрузка / Источник / Ток)</b>: разложение в цепную дробь Кауэра-I
+          для Butterworth, нечётных Chebyshev-I, Bessel, Gaussian и Legendre.</li>
+    </ul>
+
+    <h2>Активные каскады на ОУ и асимметричный полосовой фильтр</h2>
+    <p>
+      Любой аналоговый прототип (включая Elliptic/Cheb-II с конечными нулями, высокие порядки Bessel и
+      <b>Асимметричные полосовые каскады ФНЧ·ФВЧ</b> с независимыми порядками N и N_hi)
+      синтезируется в верифицированную цепочку звеньев 1-го порядка RC/CR, Sallen-Key, MFB,
+      Tow-Thomas, Akerberg-Mossberg, SVF и режекторных биквадов.
+    </p>
+    """
+
+
+def docs_realworld_ru() -> str:
+    return """
+    <h2>Учёт реальной добротности Q и паразитов</h2>
+    <ul>
+      <li><b>ВЧ-модель Constant-Q (рекомендуется для ВЧ/УКВ)</b>:
+        <code>R_L(ω) = ω·L / Q_L</code> и <code>G_C(ω) = ω·C / Q_C</code>.
+        Сохраняет постоянную добротность во всём диапазоне частот.</li>
+      <li><b>Фиксированный ESR на f_0 (отключено, точно как в SPICE)</b>:
+        Вычисляет постоянные паразитные резисторы <code>R_s = ω_0·L / Q_L</code> и
+        <code>R_p = Q_C / (ω_0·C)</code> на частоте <code>f_0</code>, строго совпадая с линейным AC SPICE.</li>
+      <li><b>Независимые ряды E для L и C</b>: можно округлять катушки и конденсаторы к разным
+        стандартным рядам (E6, E12, E24, E48, E96) либо оставить один тип точным.</li>
+    </ul>
+
+    <h2>Поэлементная подстройка (клик по схеме или BOM)</h2>
+    <p>
+      Кликните по любому элементу на <b>Схеме</b> (или дважды кликните строку в таблице <b>BOM</b>),
+      чтобы задать точный номинал в единицах SI, округлить к E12/E24/E96, изменить индивидуальную
+      или общую добротность <code>Q_L</code>/<code>Q_C</code> либо сопротивления <code>RS</code>/<code>RL</code>.
+      Реальная кривая мгновенно пересчитывается поверх эталонной идеальной кривой <b>Идеал</b>.
+    </p>
+
+    <h2>Звон фильтра (Импульсная характеристика)</h2>
+    <p>
+      <b>Звон фильтра</b> — колебательный отклик <code>h(t)</code> на единичный импульс.
+      Крутые переходы в частотной области запасают реактивную энергию вблизи частоты среза, вызывая
+      затухающие колебания после основного пика (а в линейно-фазовых FIR также симметричный
+      <b>предзвон</b> до пика из-за явления Гиббса):
+    </p>
+    <ul>
+      <li><b>Gaussian / 1-й порядок RC</b>: <code>0%</code> звона (апериодическое затухание).</li>
+      <li><b>Bessel</b>: минимальный звон (<code>&lt; 3%</code> первый выброс) и плоское ГВЗ.</li>
+      <li><b>Butterworth</b>: умеренный звон (<code>~15–20%</code>), сбалансированный компромисс.</li>
+      <li><b>Chebyshev I / Elliptic</b>: сильный звон (<code>25–50%+</code>, много периодов) ради высокой избирательности.</li>
+      <li><b>Оконный FIR</b>: симметричные предзвон и послезвон; окна Kaiser/Blackman сильно снижают боковые выбросы.</li>
+    </ul>
+    <p>
+      Откройте вкладку <b>Время и звон</b> для просмотра коридора установления ±2%, величины 1-го выброса,
+      маркера предзвона, частоты звона <code>f_ring</code> и времени установления.
+    </p>
+
+    <h2>Особые точки и отслеживание курсора</h2>
+    <p>
+      Флажок <b>Точки</b> на панели графиков включает и отключает инженерные аннотации:
+      частоты среза (<code>fc</code>), нули передачи контуров (<code>fz1..fz3</code>),
+      глубочайший минимум <code>S11</code>, точку лучшего согласования на диаграмме Смита (<code>VSWR</code>),
+      доминирующий полюс <code>Q_max</code> / <code>max |z|</code>, пик ГВЗ, перерегулирование и время
+      нарастания 10%–90%. Наведите мышь внутрь любого графика для привязки к кривой.
+    </p>
+    """
+
+
+def docs_cli_exports_ru() -> str:
+    return """
+    <h2>Эквивалентные команды CLI</h2>
+    <p>
+      Каждый расчёт автоматически записывает точную воспроизводимую команду <code>filterbench</code>
+      во вкладку <b>Журнал</b>:
+    </p>
+<pre># 7-order 58 MHz RF Elliptic LC ladder with finite Q_L and Q_C
+filterbench design --approx elliptic --type lowpass --order 7 \
+  --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 \
+  --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-s2p ellip7.s2p
+
+# Active op-amp cascade with simulation-verified SPICE netlist
+filterbench design --approx chebyshev2 --type bandpass --asym \
+  --order 3 --order-hi 5 --cutoff 1000 --cutoff2 3000 --rs 40 \
+  --components --spice active_3x5.cir
+
+# Digital IIR &amp; FIR
+filterbench iir --approx elliptic --type lowpass --order 5 --cutoff 8000 --fs 48000 --rp 0.3 --rs 60
+filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 48000 --window kaiser --beta 6.5</pre>
+
+    <h2>Экспорт SPICE и особенности моделей</h2>
+    <ul>
+      <li>Активные SPICE-файлы (<code>.cir</code>) повторно парсятся и проверяются встроенным AC MNA-решателем на 4 001 точке.</li>
+      <li>Идеальные ОУ экспортируются как VCVS (источники <code>E</code>); инвертирующие каскады — пары <code>G+E</code>.</li>
+      <li>Пассивные звенья 1-го порядка RC/CR изолируются буферами с единичным усилением (<code>E=1</code>).</li>
+      <li>Полосовые звенья MFB экспортируются в виде эквивалентной схемы <b>Tow-Thomas</b> на 3 ОУ.</li>
+      <li>Пассивные LC-файлы SPICE содержат явные резисторы потерь катушек <code>R_s</code> и ESR конденсаторов.</li>
+    </ul>
+
+    <h2>Поддерживаемые форматы экспорта</h2>
+    <p>
+      Все файлы из GUI по умолчанию получают в имени дату и время (<code>_YYYYMMDD_HHMMSS</code>)
+      для <code>.pdf</code>, <code>.cir</code>, <code>.s2p</code>, <code>.csv</code>,
+      <code>.svg</code>, <code>.png</code>, <code>.fbench.json</code> и <code>.txt</code>,
+      чтобы новые итерации не перезаписывали предыдущие результаты.
+    </p>
+    <ul>
+      <li><b>Печатный векторный PDF (<code>.pdf</code>)</b>: многостраничный отчёт с параметрами, векторной схемой, таблицей BOM, графиками Боде, Смита, полярным, P-Z/отводами, временной областью и журналом.</li>
+      <li><b>Touchstone <code>.s2p</code></b>: стандарт IEEE/EIA Touchstone v1 (Hz, S, RI) для VNA / ADS / Qucs / scikit-rf.</li>
+      <li><b>CSV / SVG / PNG / <code>.fbench.json</code></b>: таблицы АЧХ, векторные схемы и файлы проектов.</li>
+    </ul>
+    """
+
+
+def docs_batch_production_ru() -> str:
+    return """
+    <h2>Пакетный CLI и архитектура для продакшна</h2>
+    <p>
+      Ядро синтеза FilterBench, проверка ABCD, MNA-симулятор SPICE, чтение/запись Touchstone,
+      анализ Монте-Карло и генерация PDF работают полностью <b>в консольном режиме без PySide6</b>.
+      Полные шаблоны для bash, Python и GitHub Actions CI находятся в файле
+      <code>docs/BATCH_AND_PRODUCTION.md</code>.
+    </p>
+
+    <h2>1. Настройка безголового запуска и производительности</h2>
+<pre># Minimal production install (no GUI extras required)
+pip install filterbench
+
+# Headless non-interactive backend + single-threaded BLAS per worker
+export MPLBACKEND=Agg
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export VECLIB_MAXIMUM_THREADS=1</pre>
+    <div class="callout">
+      <b>Совет по скорости:</b> в пакетном режиме CLI всегда передавайте <code>--no-plot-file</code>,
+      если картинки PNG не нужны. Синтез + верификация ABCD занимают <b>2–15 ms на фильтр</b>
+      (включая эллиптические LC 7–11 порядка) и линейно масштабируются по ядрам CPU.
+    </div>
+
+    <h2>2. Параллельный конвейер Shell (CSV + <code>xargs -P</code>)</h2>
+<pre>tail -n +2 specs.csv | MPLBACKEND=Agg OMP_NUM_THREADS=1 xargs -P 8 -I {} bash -c '
+  IFS="," read -r id approx ftype order fc f2 rp rs r0 ql qc eser &lt;&lt;&lt; "$1"
+  args=(design --approx "$approx" --type "$ftype" --order "$order"
+        --cutoff "$fc" --rp "$rp" --rs "$rs" --lc --r0 "$r0"
+        --lc-s2p "out/${id}.s2p" --lc-spice "out/${id}.cir"
+        --csv "out/${id}.csv" --no-plot-file)
+  [[ -n "$f2" ]]   &amp;&amp; args+=(--cutoff2 "$f2")
+  [[ -n "$ql" ]]   &amp;&amp; args+=(--lc-q "$ql" --lc-q-const)
+  [[ -n "$qc" ]]   &amp;&amp; args+=(--lc-q-cap "$qc")
+  [[ -n "$eser" ]] &amp;&amp; args+=(--lc-eseries "$eser")
+  filterbench "${args[@]}" &gt; "out/${id}.log" 2&gt;&amp;1 || exit 1
+' _ {}</pre>
+
+    <h2>3. Пакетный запуск из Python (<code>ProcessPoolExecutor</code>)</h2>
+    <p>
+      Для расчёта сотен и тысяч вариантов фильтров, подбора BOM или пакетной генерации PDF
+      вызывайте Python API FilterBench напрямую через <code>concurrent.futures.ProcessPoolExecutor</code>:
+    </p>
+<pre>from concurrent.futures import ProcessPoolExecutor
+import numpy as np
+from filterbench.lc_elliptic import stopband_lc_ladder
+from filterbench.lc import with_component_q, ladder_s_params
+from filterbench.eseries import round_ladder
+from filterbench.montecarlo import monte_carlo_gt
+from filterbench.exports import write_touchstone_s2p, write_spice_netlist
+
+def run_job(job):
+    lad = stopband_lc_ladder(job["order"], job["approx"], job["ftype"],
+                             job["r0"], job["fc"], job["rp"], job["rs"])
+    lad_s, rep = round_ladder(lad, series_l="E24", series_c="E24")
+    lad_q = with_component_q(lad_s, q_coil=job["ql"], q_cap=job["qc"], freq_dependent=True)
+    f = np.geomspace(job["fc"] / 12, job["fc"] * 10, 1400)
+    s11, s21 = ladder_s_params(lad_q, f)
+    assert np.max(np.abs(s11)**2 + np.abs(s21)**2) &lt;= 1.0 + 1e-9
+    mc = monte_carlo_gt(lad_q, np.array([0.8*job["fc"], job["fc"], 1.5*job["fc"]]),
+                        tol_pct=2.0, n=1000, seed=42)
+    write_touchstone_s2p(lad_q, f, f"out/{job['id']}.s2p")
+    write_spice_netlist(lad_q, f"out/{job['id']}.cir")
+    return {"id": job["id"], "max_delta_pct": rep.max_abs_deviation_pct}
+
+with ProcessPoolExecutor() as pool:
+    manifest = list(pool.map(run_job, jobs))</pre>
+
+    <h2>4. Контроль качества в продакшне (Quality Gates)</h2>
+    <table>
+      <tr><th>Контроль</th><th>API / Флаг CLI</th><th>Целевой порог</th></tr>
+      <tr><td><b>Точность пассивной LC</b></td><td>Проверка ABCD (<code>verify_butterworth</code> / <code>verify_chebyshev</code> / <code>verify_band</code>)</td><td>&lt; 1e-10 dB (идеал)</td></tr>
+      <tr><td><b>Инвариант пассивности</b></td><td><code>max(|S11|² + |S21|²)</code> по всему диапазону</td><td>≤ 1.0 + 1e-9</td></tr>
+      <tr><td><b>Проверка активного SPICE</b></td><td><code>write_active_spice(..., n_grid=4001)</code> / <code>--spice</code></td><td>≤ 1e-10 (жёсткий отказ)</td></tr>
+      <tr><td><b>Допуски и воспроизводимость</b></td><td><code>--lc-mc 2000 --lc-mc-tol 2 --lc-seed 42</code> + файлы <code>.fbench.json</code> в Git</td><td>Воспроизводимый CI</td></tr>
+    </table>
+    """

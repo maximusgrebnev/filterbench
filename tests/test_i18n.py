@@ -1,0 +1,258 @@
+"""Unit and GUI tests for EN / RU interface and help localization."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from filterbench.presets import BUILTIN_PRESETS
+from filterbench.settings import AppSettings, load_settings, save_settings
+from filterbench.ui.component_dialog import ComponentEditDialog, ManagePresetsDialog, SavePresetDialog
+from filterbench.ui.docs_dialog import DocsDialog
+from filterbench.ui.i18n import (
+    CHART_DESC_RU,
+    HELP_RU,
+    HELP_TITLES_RU,
+    UI_RU,
+    get_language,
+    set_language,
+    tr,
+)
+from filterbench.ui.main_window import CHART_DESC, HELP, HELP_TITLES, FilterBenchWindow
+from filterbench.ui.settings_dialog import SettingsDialog
+from filterbench.ui.tools_dialogs import DiscreteFitDialog, LCTransformsDialog
+
+
+@pytest.fixture(scope="module")
+def qt_app():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def test_help_and_chart_desc_ru_parity():
+    """Every Context Help key, title, and chart description must have a Russian translation."""
+    assert set(HELP_RU) == set(HELP)
+    assert set(HELP_TITLES_RU) == set(HELP_TITLES)
+    assert set(CHART_DESC_RU) == set(CHART_DESC)
+    for k in HELP:
+        assert HELP_RU[k].strip() and HELP_RU[k] != HELP[k], f"Untranslated HELP key: {k}"
+        assert HELP_TITLES_RU[k].strip() and HELP_TITLES_RU[k] != HELP_TITLES[k], f"Untranslated title: {k}"
+    for k in CHART_DESC:
+        assert CHART_DESC_RU[k].strip() and CHART_DESC_RU[k] != CHART_DESC[k]
+
+
+def test_settings_language_persistence_and_clamping(tmp_path: Path):
+    cfg = tmp_path / "settings.json"
+    s = AppSettings(language="ru")
+    save_settings(s, cfg)
+    loaded = load_settings(cfg)
+    assert loaded.language == "ru"
+
+    # Invalid codes clamp safely to "en"
+    assert AppSettings(language="fr").normalized().language == "en"
+    assert AppSettings(language="RU").normalized().language == "ru"
+
+
+def test_tr_passthrough_in_en_and_keeps_eseries_english():
+    assert tr("Synthesize && Analyze", "en") == "Synthesize && Analyze"
+    assert tr("Synthesize && Analyze", "ru") == "Синтез и анализ"
+    for ser in ("E6", "E12", "E24", "E48", "E96"):
+        assert tr(ser, "ru") == ser
+        assert ser not in UI_RU
+
+
+def test_live_en_ru_switching_and_english_invariants(qt_app, tmp_path: Path):
+    cfg = tmp_path / "settings.json"
+    win = FilterBenchWindow(
+        user_presets_path=tmp_path / "presets.json",
+        settings_path=cfg,
+        prompt_on_close=False,
+    )
+    try:
+        # Default startup is English
+        assert win._language == "en"
+        assert get_language() == "en"
+        assert win.btn_design.text() == "Synthesize && Analyze"
+        assert win.lbl_ctx_title.text().startswith("CONTEXT HELP ·")
+
+        # Switch live to Russian
+        win.set_language("ru")
+        assert win._language == "ru"
+        assert get_language() == "ru"
+        assert load_settings(cfg).language == "ru"
+
+        # Core UI chrome, menus, BOM headers, chart desc & Context Help are Russian
+        assert win.btn_design.text() == "Синтез и анализ"
+        assert win.btn_new_proj.text() == "Новый"
+        assert win.btn_help.text() == "Справка"
+        assert win.circuit_tabs.tabText(0) == "Схема"
+        assert win.tabs.tabText(4) == "Время и звон"
+        assert win.bom_table.horizontalHeaderItem(2).text() == "Номинал"
+        assert win.lbl_ctx_title.text().startswith("КОНТЕКСТНАЯ СПРАВКА ·")
+        assert "Домен фильтра" in win.lbl_context_help.text()
+        assert "Коэффициент передачи S21" in win.lbl_chart_desc.text()
+        assert win.menu_settings.title() == "&Настройки"
+        assert win._language_actions["ru"].isChecked()
+        assert not win._language_actions["en"].isChecked()
+
+        # Verify Context Help updates in Russian for every topic
+        win.show_context_help("ringing")
+        assert "Звон фильтра" in win.lbl_context_help.text()
+        assert "КОНТЕКСТНАЯ СПРАВКА · Звон фильтра (ИХ)" == win.lbl_ctx_title.text()
+
+        # ---- STRICT ENGLISH INVARIANTS ----
+        # 1. Preset names stay in English verbatim
+        preset_texts = [win.cb_preset.itemText(i) for i in range(win.cb_preset.count())]
+        assert preset_texts[0] == "Пользовательский / Вручную"
+        for builtin in BUILTIN_PRESETS[:5]:
+            expected_lbl = builtin.get("preset_label", builtin["title"])
+            assert expected_lbl in preset_texts, f"Preset name altered: {expected_lbl}"
+
+        # 2. SI units stay in English
+        assert win.sp_cutoff.available_units() == ["mHz", "Hz", "kHz", "MHz", "GHz"]
+        assert win.sp_r0.available_units() == ["mΩ", "Ω", "kΩ", "MΩ"]
+        assert win.sp_cap_nf.available_units() == ["pF", "nF", "µF", "mF"]
+        assert win.sp_coupled_l.available_units() == ["pH", "nH", "µH", "mH", "H"]
+
+        # 3. E-series names stay in English (only Exact translates)
+        es_l_texts = [win.cb_eseries_l.itemText(i) for i in range(win.cb_eseries_l.count())]
+        assert es_l_texts == ["Точные (Идеал)", "E6", "E12", "E24", "E48", "E96"]
+        es_c_texts = [win.cb_eseries_c.itemText(i) for i in range(win.cb_eseries_c.count())]
+        assert es_c_texts == ["Точные (Идеал)", "E6", "E12", "E24", "E48", "E96"]
+
+        # 4. Default export filenames & CLI commands stay in English
+        pdf_name = win._default_export_filename(".pdf", suffix="report")
+        assert pdf_name.startswith("filterbench_") and pdf_name.endswith(".pdf")
+        assert pdf_name.isascii()
+        assert win.build_cli_command().startswith("filterbench design ")
+
+        # Switch back to English cleanly
+        win.set_language("en")
+        assert win._language == "en"
+        assert win.btn_design.text() == "Synthesize && Analyze"
+        assert win.btn_new_proj.text() == "New"
+        assert win.bom_table.horizontalHeaderItem(2).text() == "Value"
+        assert win.lbl_ctx_title.text().startswith("CONTEXT HELP ·")
+        assert win.cb_eseries_l.itemText(0) == "Exact (Ideal)"
+    finally:
+        set_language("en")
+        win.close()
+
+
+def test_settings_dialog_and_docs_dialog_in_ru(qt_app, tmp_path: Path):
+    cfg = tmp_path / "settings.json"
+    save_settings(AppSettings(language="ru"), cfg)
+    win = FilterBenchWindow(
+        user_presets_path=tmp_path / "presets.json",
+        settings_path=cfg,
+        prompt_on_close=False,
+    )
+    try:
+        # Startup honors persisted language="ru"
+        assert win._language == "ru"
+        assert win.btn_design.text() == "Синтез и анализ"
+
+        # SettingsDialog opens in Russian and live-switches to EN when changed
+        sdlg = SettingsDialog(win._settings, win._pal, win)
+        assert sdlg.windowTitle() == "Настройки FilterBench"
+        assert sdlg.cb_language.currentData() == "ru"
+        assert sdlg.btn_done.text() == "Готово"
+
+        # DocsDialog renders all 5 HTML tabs in Russian while keeping preset titles English
+        ddlg = DocsDialog(win._pal, win, user_presets_path=tmp_path / "presets.json", language="ru")
+        assert "Документация" in ddlg.windowTitle()
+        assert ddlg.doc_tabs.tabText(0) == "Обзор"
+        assert ddlg.doc_tabs.tabText(3) == "Готовые примеры"
+        assert "Добро пожаловать в FilterBench" in ddlg._browsers["overview"].toHtml()
+        assert "Семейства аналоговых аппроксимаций" in ddlg._browsers["math"].toHtml()
+        assert "Звон фильтра" in ddlg._browsers["realworld"].toHtml()
+        assert "Эквивалентные команды CLI" in ddlg._browsers["cli_exports"].toHtml()
+        assert "Пакетный CLI" in ddlg._browsers["batch"].toHtml()
+        first_ex_key = BUILTIN_PRESETS[0]["key"]
+        assert ddlg._example_buttons[first_ex_key].text() == "Загрузить в проект"
+
+        # Component, Preset, and Engineering Tool dialogs open in Russian with EN units/E-series
+        cdlg = ComponentEditDialog(
+            refdes="L1",
+            kind_label="L_series",
+            current_value=100e-9,
+            unit="H",
+            ideal_value=100e-9,
+            allow_q=True,
+            current_q=130.0,
+            palette=win._pal,
+            parent=win,
+        )
+        assert cdlg.windowTitle() == "Редактировать элемент — L1"
+        assert [cdlg.cb_unit.itemText(i) for i in range(cdlg.cb_unit.count())] == ["pH", "nH", "µH", "mH", "H"]
+
+        pdlg = SavePresetDialog(default_name="My Test Filter", palette=win._pal, parent=win)
+        assert pdlg.windowTitle() == "Сохранить текущий фильтр как пресет"
+
+        mdlg = ManagePresetsDialog(user_presets_path=tmp_path / "presets.json", palette=win._pal, parent=win)
+        assert mdlg.windowTitle() == "Управление своими пресетами"
+
+        dfdlg = DiscreteFitDialog(ideal_ladder=win._last_lc_ideal, palette=win._pal, parent=win)
+        assert "Подбор дискретных номиналов" in dfdlg.windowTitle()
+        assert [dfdlg.cb_ser_l.itemText(i) for i in range(dfdlg.cb_ser_l.count())] == ["E6", "E12", "E24", "E48", "E96"]
+
+        xfdlg = LCTransformsDialog(win._last_lc_real, palette=win._pal, parent=win)
+        assert "LC-преобразования" in xfdlg.windowTitle()
+
+        # Live switch via SettingsDialog combo propagates cleanly
+        sdlg.settings_changed.connect(win.apply_settings)
+        idx_en = sdlg.cb_language.findData("en")
+        sdlg.cb_language.setCurrentIndex(idx_en)
+        assert sdlg.windowTitle() == "FilterBench Settings"
+        assert win._language == "en"
+        assert win.btn_design.text() == "Synthesize && Analyze"
+
+        for d in (sdlg, ddlg, cdlg, pdlg, mdlg, dfdlg, xfdlg):
+            d.close()
+    finally:
+        set_language("en")
+        win.close()
+
+
+def test_popup_menu_and_docs_combo_translucent_corners(qt_app, tmp_path: Path):
+    """Popup QMenu ('More Exports…') and Docs category combo must avoid square corner artifacts."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
+    from filterbench.ui.controls import CleanComboBox
+
+    win = FilterBenchWindow(
+        user_presets_path=tmp_path / "presets.json",
+        settings_path=tmp_path / "settings.json",
+        prompt_on_close=False,
+    )
+    try:
+        menu = win._export_more_menu
+        assert menu.testAttribute(Qt.WA_TranslucentBackground)
+        assert bool(menu.windowFlags() & Qt.FramelessWindowHint)
+        assert bool(menu.windowFlags() & Qt.NoDropShadowWindowHint)
+
+        menu.ensurePolished()
+        sz = menu.sizeHint()
+        menu.resize(sz)
+        img = QImage(sz, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        menu.render(img)
+        assert img.pixelColor(0, 0).alpha() == 0
+        assert img.pixelColor(sz.width() - 1, 0).alpha() == 0
+        assert img.pixelColor(0, sz.height() - 1).alpha() == 0
+        assert img.pixelColor(sz.width() - 1, sz.height() - 1).alpha() == 0
+        assert img.pixelColor(sz.width() // 2, sz.height() // 2).alpha() == 255
+
+        ddlg = DocsDialog(win._pal, win, user_presets_path=tmp_path / "presets.json")
+        assert isinstance(ddlg.cb_ex_filter, CleanComboBox)
+        ddlg.close()
+    finally:
+        set_language("en")
+        win.close()
