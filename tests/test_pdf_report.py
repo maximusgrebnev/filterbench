@@ -111,3 +111,103 @@ def test_export_pdf_report_directory_auto_timestamps_filename(tmp_path: Path):
     assert re.match(r"^Elliptic_10M_\d{8}_\d{6}\.pdf$", out.name)
     assert out.exists() and out.read_bytes().startswith(b"%PDF-")
 
+
+def _extract_pdf_pages_text(pdf_path: Path) -> list[str]:
+    from PySide6.QtPdf import QPdfDocument
+
+    doc = QPdfDocument()
+    doc.load(str(pdf_path))
+    try:
+        return [doc.getAllText(i).text() for i in range(doc.pageCount())]
+    finally:
+        doc.close()
+
+
+def test_export_pdf_strictly_single_language_en_and_ru(tmp_path: Path):
+    """Verify EN PDF has zero Cyrillic and RU PDF has zero English headings/labels."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from filterbench.core import Approximation
+    from filterbench.ui.main_window import FilterBenchWindow
+
+    _app = QApplication.instance() or QApplication([])
+    win = FilterBenchWindow(prompt_on_close=False)
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    win.sp_order.setValue(5)
+    win.sp_cutoff.setValue(39e6)
+    win.sp_rp.setValue(0.08)
+    win.sp_rs.setValue(30.0)
+    win.ck_ql.setChecked(True)
+    win.sp_ql.setValue(130.0)
+    win.ck_qc.setChecked(True)
+    win.sp_qc.setValue(300.0)
+    win.on_design()
+
+    # Switch to RU, export RU PDF; then switch back to EN and export EN PDF
+    win.set_language("ru", persist=False)
+    ru_pdf = win.export_pdf(tmp_path / "report_ru.pdf")
+    win.set_language("en", persist=False)
+    en_pdf = win.export_pdf(tmp_path / "report_en.pdf")
+
+    en_pages = _extract_pdf_pages_text(en_pdf)
+    ru_pages = _extract_pdf_pages_text(ru_pdf)
+    assert len(en_pages) >= 4
+    assert len(ru_pages) >= 4
+
+    en_all = "\n".join(en_pages)
+    ru_all = "\n".join(ru_pages)
+
+    # EN PDF must contain ZERO Cyrillic characters across every page
+    cyr_in_en = [ch for ch in en_all if "\u0400" <= ch <= "\u04FF"]
+    assert not cyr_in_en, f"Found unexpected Cyrillic in EN PDF: {''.join(cyr_in_en[:30])!r}"
+    assert "FilterBench Engineering Design Report" in en_pages[0]
+    assert "Design Specification" in en_pages[0]
+    assert "Bill of Materials (BOM)" in en_pages[0]
+    assert "Page 1 of" in en_pages[0]
+    assert "Magnitude (dB)" in en_pages[1]
+    assert "Smith Chart" in en_pages[2]
+
+    # RU PDF must be Russian on every page with zero leaked English section/header/axis labels
+    assert sum(1 for ch in ru_all if "\u0400" <= ch <= "\u04FF") > 600
+    assert "Инженерный отчёт FilterBench" in ru_pages[0]
+    assert "Спецификация фильтра" in ru_pages[0]
+    assert "Принципиальная схема (вектор)" in ru_pages[0]
+    assert "Спецификация элементов (BOM)" in ru_pages[0]
+    assert "Стр. 1 из" in ru_pages[0]
+    assert "Амплитуда (dB)" in ru_pages[1]
+    assert "Диаграмма Смита" in ru_pages[2]
+    assert "Карта полюсов и нулей" in ru_pages[2]
+    assert "Отчёт о реализации цепи и элементах" in ru_pages[3]
+    assert "Журнал приложения и история верификации" in ru_pages[3]
+
+    # Verify canonical technical tokens remain intact in RU PDF
+    assert "39 MHz" in ru_pages[0]
+    assert "50 Ω" in ru_pages[0]
+    assert "$ filterbench design" in ru_pages[0]
+
+    # Ensure zero leaked English UI/section/chart strings in RU PDF
+    forbidden_en_in_ru = (
+        "FilterBench Engineering Design Report",
+        "Design Specification",
+        "Circuit Schematic (Vector)",
+        "Bill of Materials (BOM)",
+        "Magnitude (dB)",
+        "Phase (deg)",
+        "Smith Chart",
+        "Polar Response",
+        "Pole-Zero Map",
+        "Step Response",
+        "Application Logs & Verification History",
+        "Network Realization & Element Report",
+        "Page 1 of",
+        "Generated ",
+        "Фильтр Ringing",
+        "устан.d",
+        "Verification:",
+        "Loss model:",
+    )
+    for bad in forbidden_en_in_ru:
+        assert bad not in ru_all, f"Leaked English phrase {bad!r} found in RU PDF"
+
+

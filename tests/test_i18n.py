@@ -294,3 +294,56 @@ def test_docs_cover_all_major_features_in_en_and_ru(qt_app, tmp_path: Path):
     finally:
         set_language("en")
         ddlg.close()
+
+
+def test_ru_gui_schematic_bom_logs_tf_translated(qt_app):
+    """Verify Schematic, BOM ('Спецификация (BOM)'), Logs, TF, and verify badge translate live EN <-> RU."""
+    win = FilterBenchWindow(prompt_on_close=False)
+    try:
+        win.set_language("ru", persist=False)
+
+        assert win.circuit_tabs.tabText(0) == "Схема"
+        assert win.circuit_tabs.tabText(1) == "Спецификация (BOM)"
+        assert win.circuit_tabs.tabText(2) == "Журнал"
+        assert win.circuit_tabs.tabText(3) == "H(s)/H(z)"
+
+        # Verify badge translates cleanly
+        assert "проверено" in win.lbl_verify.text().lower()
+
+        # BOM cells are Russian while RefDes and units stay canonical
+        assert win.bom_table.rowCount() >= 4
+        assert win.bom_table.item(0, 0).text() == "RS"
+        assert win.bom_table.item(0, 1).text() == "Сопр. источника"
+        assert win.bom_table.item(0, 7).text() == "Точно"
+        assert "Ω" in win.bom_table.item(0, 2).text()
+
+        # Logs console translates tags & prose while preserving CLI lines
+        ru_logs = win.log_view.toPlainText()
+        assert "[СИНТЕЗ]" in ru_logs
+        assert "Верификация:" in ru_logs
+        assert "$ filterbench design" in ru_logs
+
+        # TF tab translates headings & labels
+        ru_tf = win.tf_view.toPlainText()
+        assert "Непрерывная аналоговая передаточная функция H(s)" in ru_tf
+        assert "Числитель b(s):" in ru_tf
+        assert "Знаменатель a(s):" in ru_tf
+        assert "Полюсы (" in ru_tf
+        assert "Нули (" in ru_tf
+
+        # Switch back to EN -> every tab restores exact English with zero Cyrillic
+        win.set_language("en", persist=False)
+        assert win.circuit_tabs.tabText(1) == "BOM"
+        assert "Verified" in win.lbl_verify.text()
+        assert win.bom_table.item(0, 1).text() == "Source R"
+        assert win.bom_table.item(0, 7).text() == "Exact"
+        en_logs = win.log_view.toPlainText()
+        assert "[SYNTH]" in en_logs
+        assert "[СИНТЕЗ]" not in en_logs
+        en_tf = win.tf_view.toPlainText()
+        assert "Continuous-Time Analog Transfer Function H(s)" in en_tf
+        assert "Numerator b(s):" in en_tf
+    finally:
+        set_language("en")
+        win.close()
+

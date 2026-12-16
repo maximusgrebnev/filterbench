@@ -90,7 +90,15 @@ from ..core import (
 from ..core.tf import format_poly, format_poly_zinv
 from ..digital import DIGITAL_METHODS, WINDOWS, design_fir, design_iir
 from ..exports import timestamped_filename
-from ..pdf_report import PDFReportData, export_pdf_report
+from ..ftr_import import FTR_EXTENSIONS, FTRImportError, is_ftr_path, load_ftr_file
+from ..pdf_report import (
+    PDFReportData,
+    export_pdf_report,
+    localize_bom_field,
+    localize_engineering_phrase,
+    localize_log_text,
+    localize_network_report,
+)
 from ..presets import (
     all_presets,
     delete_user_preset,
@@ -1140,6 +1148,9 @@ class FilterBenchWindow(QMainWindow):
         self._pending_synthesis: bool = False
         self._loading_state: bool = False
         self._log_entries: int = 0
+        self._raw_log_blocks: list[str] = []
+        self._last_tf_args: tuple[str, Any, Any] | None = None
+        self._raw_verify_badge: str = ""
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(700)
@@ -1209,6 +1220,11 @@ class FilterBenchWindow(QMainWindow):
         act_open.setShortcut(QKeySequence.Open)
         act_open.triggered.connect(lambda: self.open_project())
         m_file.addAction(act_open)
+
+        act_imp_ftr = QAction("Import Filter File (.ftr / .tfr)…", self)
+        act_imp_ftr.setShortcut(QKeySequence("Ctrl+Shift+I"))
+        act_imp_ftr.triggered.connect(lambda: self.import_ftr_file())
+        m_file.addAction(act_imp_ftr)
 
         act_save = QAction("&Save Project", self)
         act_save.setShortcut(QKeySequence.Save)
@@ -2234,7 +2250,7 @@ class FilterBenchWindow(QMainWindow):
 
         self.btn_fit = QPushButton("Fit", self.schematic_toolbar)
         self.btn_fit.setObjectName("ToolButton")
-        self.btn_fit.setMinimumWidth(34)
+        self.btn_fit.setMinimumWidth(48)
         self.btn_fit.setFixedHeight(24)
         self.btn_fit.setStyleSheet("padding: 2px 6px;")
         self.btn_fit.setToolTip("Reset schematic zoom to fit (100%)")
@@ -2243,7 +2259,7 @@ class FilterBenchWindow(QMainWindow):
 
         self.btn_svg_quick = QPushButton("SVG", self.schematic_toolbar)
         self.btn_svg_quick.setObjectName("ToolButton")
-        self.btn_svg_quick.setMinimumWidth(38)
+        self.btn_svg_quick.setMinimumWidth(42)
         self.btn_svg_quick.setFixedHeight(24)
         self.btn_svg_quick.setStyleSheet("padding: 2px 6px;")
         self.btn_svg_quick.setToolTip("Export schematic as vector SVG")
@@ -2307,6 +2323,7 @@ class FilterBenchWindow(QMainWindow):
         tlay.addWidget(self.bom_variant_bar)
 
         self.circuit_tabs = QTabWidget(self.circuit_panel)
+        self.circuit_tabs.setObjectName("CircuitTabs")
         self.circuit_tabs.currentChanged.connect(self._update_circuit_tab_controls)
         self.schematic_view = SchematicWidget(self._pal, self.circuit_tabs)
         self.schematic_view.symbol_clicked.connect(self._on_schematic_symbol_clicked)
@@ -2431,6 +2448,7 @@ class FilterBenchWindow(QMainWindow):
         tf_bar.setSpacing(6)
         self.lbl_tf_title = QLabel("Transfer Function H(s) / H(z) & Pole-Zero Table", self.tf_tab)
         self.lbl_tf_title.setObjectName("MutedLabel")
+        self.lbl_tf_title.setWordWrap(True)
         tf_bar.addWidget(self.lbl_tf_title, 1)
 
         btn_copy_tf = QPushButton("Copy TF", self.tf_tab)
@@ -4344,8 +4362,18 @@ class FilterBenchWindow(QMainWindow):
             for ln in details.rstrip().splitlines():
                 lines.append(f"    {ln}")
         lines.append("")
-        self.log_view.appendPlainText("\n".join(lines))
+        raw_block = "\n".join(lines)
+        self._raw_log_blocks.append(raw_block)
+        self.log_view.appendPlainText(localize_log_text(raw_block, self._language))
         self._log_entries += 1
+        self.lbl_log_count.setText(_format_log_count(self._log_entries, self._language))
+
+    def _refresh_logs_view(self) -> None:
+        """Re-render all stored application log entries in ``self._language``."""
+        if not self._raw_log_blocks:
+            return
+        rendered = "\n".join(localize_log_text(b, self._language) for b in self._raw_log_blocks)
+        self.log_view.setPlainText(rendered)
         self.lbl_log_count.setText(_format_log_count(self._log_entries, self._language))
 
     def _copy_cli_command(self) -> None:
@@ -4457,6 +4485,7 @@ class FilterBenchWindow(QMainWindow):
 
     def _clear_logs(self) -> None:
         self.log_view.clear()
+        self._raw_log_blocks.clear()
         self._log_entries = 0
         self.lbl_log_count.setText(_format_log_count(0, self._language))
 
@@ -4760,19 +4789,22 @@ class FilterBenchWindow(QMainWindow):
         self._append_log("PROJECT", "Created new project workspace (default Butterworth N=4 LP).")
 
     def open_project(self, path: str | Path | None = None) -> bool:
-        """Load a saved .fbench.json workspace from disk."""
+        """Load a saved ``.fbench.json`` workspace or import a legacy ``.ftr`` / ``.tfr`` file."""
         if path is None:
             chosen, _ = QFileDialog.getOpenFileName(
                 self,
                 tr("Open FilterBench Project", self._language),
                 str(self._default_save_dir()),
-                f"FilterBench Projects (*{PROJECT_EXTENSION} *.json);;All Files (*)",
+                f"FilterBench Projects (*{PROJECT_EXTENSION} *.json);;Filter Files (*.ftr *.tfr);;All Files (*)",
             )
             if not chosen:
                 return False
             path = Path(chosen)
         else:
             path = Path(path)
+
+        if is_ftr_path(path):
+            return self.import_ftr_file(path)
 
         try:
             proj = load_project(path)
@@ -4785,6 +4817,56 @@ class FilterBenchWindow(QMainWindow):
         self._record_undo_step(f"Open {proj.name}")
         self._append_log("PROJECT", f"Opened workspace '{proj.name}' from {path}")
         self.statusBar().showMessage(f"Opened project -> {path}")
+        return True
+
+    def import_ftr_file(self, path: str | Path | None = None) -> bool:
+        """Import a legacy plain-text ``.ftr`` / ``.tfr`` filter design into the workbench."""
+        if path is None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                tr("Import Filter File (.ftr / .tfr)", self._language),
+                str(self._default_save_dir(for_export=True)),
+                "Filter Files (*.ftr *.tfr);;All Files (*)",
+            )
+            if not chosen:
+                return False
+            path = Path(chosen)
+        else:
+            path = Path(path)
+
+        try:
+            res = load_ftr_file(path)
+        except FTRImportError as exc:
+            self._set_error(f"Filter import failed: {exc}")
+            self._append_log("ERROR", f"Failed to import filter file {path}: {exc}")
+            return False
+
+        # Preserve user's active theme and IDE pane layout instead of overwriting with defaults
+        proj = res.project
+        proj.ui_state["theme"] = self._pal["name"]
+        proj.ui_state["layout"] = self._layout_mode
+        proj.ui_state["left_pane_visible"] = self.btn_toggle_left.isChecked()
+        proj.ui_state["context_help_visible"] = self.btn_context_help.isChecked()
+
+        self.apply_project(proj, path=None)
+        self._project_name = res.source_name
+        self._project_dirty = True
+        self._update_window_title()
+        self._remember_export_dir(path)
+
+        self._record_undo_step(f"Import {res.source_name}")
+        detail_lines = [f"Source: {path}", f"Parsed: {res.summary}"]
+        if res.reference_elements:
+            detail_lines.append(f"Embedded reference elements: {len(res.reference_elements)}")
+        if res.warnings:
+            detail_lines.append("Warnings: " + " | ".join(res.warnings))
+        self._append_log(
+            "IMPORT",
+            f"Imported filter file '{path.name}' -> {res.summary}",
+            details="\n".join(detail_lines),
+        )
+        self.statusBar().showMessage(f"Imported filter -> {path.name} ({res.summary})")
+        self.show_toast(tr_fmt("Imported filter · {name}", self._language, name=path.name))
         return True
 
     def save_project_file(self, path: str | Path | None = None) -> Path | None:
@@ -5071,10 +5153,15 @@ class FilterBenchWindow(QMainWindow):
         self.show_context_help(self._context_topic)
         self._on_tab_changed(self.tabs.currentIndex())
         self._set_pending_synthesis(self._pending_synthesis)
+        if not self._pending_synthesis and self._raw_verify_badge:
+            self.lbl_verify.setText(localize_engineering_phrase(self._raw_verify_badge, lang))
         self._sync_undo_ui()
         self._sync_bom_variant_ui()
         self._update_preset_actions()
         self._update_window_title()
+        self._populate_bom(self._last_doc)
+        self._refresh_logs_view()
+        self._refresh_tf_view()
         self.lbl_log_count.setText(_format_log_count(self._log_entries, lang))
         self.schematic_view.update()
 
@@ -5478,17 +5565,18 @@ class FilterBenchWindow(QMainWindow):
         self.bom_table.setRowCount(0)
         if doc is None:
             return
+        lang = self._language
         self.bom_table.setRowCount(len(doc.bom))
         for r, row in enumerate(doc.bom):
             cols = (
                 row.refdes,
-                row.kind,
+                localize_bom_field(row.kind, lang),
                 row.value,
-                row.loss_q,
+                localize_bom_field(row.loss_q, lang),
                 row.resonance,
                 str(row.qty),
                 row.ideal_value,
-                row.delta_status,
+                localize_bom_field(row.delta_status, lang),
             )
             for c, val in enumerate(cols):
                 item = QTableWidgetItem(val)
@@ -5496,7 +5584,7 @@ class FilterBenchWindow(QMainWindow):
                     Qt.AlignCenter if c in (0, 3, 4, 5, 7) else Qt.AlignLeft | Qt.AlignVCenter
                 )
                 if row.editable:
-                    item.setToolTip(f"Double-click to edit {row.refdes}")
+                    item.setToolTip(tr_fmt("Double-click to edit {refdes}", lang, refdes=row.refdes))
                 self.bom_table.setItem(r, c, item)
         self.bom_table.resizeColumnsToContents()
         for c in range(self.bom_table.columnCount()):
@@ -6102,6 +6190,9 @@ class FilterBenchWindow(QMainWindow):
                     details=f"$ {cli_cmd}",
                 )
 
+            self._raw_verify_badge = self.lbl_verify.text()
+            if self._language == "ru":
+                self.lbl_verify.setText(localize_engineering_phrase(self._raw_verify_badge, "ru"))
             self._redraw_plots()
             if self._last_ringing is not None:
                 self._append_log("RINGING", self._last_ringing.short_summary(), details=self._last_ringing.describe())
@@ -6144,24 +6235,38 @@ class FilterBenchWindow(QMainWindow):
             self.sp_fmin.blockSignals(False)
             self.sp_fmax.blockSignals(False)
 
+    def _refresh_tf_view(self) -> None:
+        """Re-render the Transfer Function tab in ``self._language``."""
+        if self._last_tf_args is not None:
+            domain, proto, dig = self._last_tf_args
+            self._update_tf_view(domain, proto=proto, dig=dig)
+
     def _update_tf_view(self, domain: str, *, proto=None, dig=None) -> None:
         """Render exact H(s) / H(z) polynomials, SOS sections, and pole/zero listings."""
+        self._last_tf_args = (domain, proto, dig)
+        is_ru = self._language == "ru"
         lines: list[str] = []
         if domain == "analog" and proto is not None:
-            lines.append(f"Continuous-Time Analog Transfer Function H(s) — Order {len(proto.poles)}")
-            lines.append(f"Gain k = {proto.gain:.8g}")
+            if is_ru:
+                lines.append(f"Непрерывная аналоговая передаточная функция H(s) — Порядок {len(proto.poles)}")
+                lines.append(f"Коэффициент усиления k = {proto.gain:.8g}")
+            else:
+                lines.append(f"Continuous-Time Analog Transfer Function H(s) — Order {len(proto.poles)}")
+                lines.append(f"Gain k = {proto.gain:.8g}")
             lines.append("")
             try:
                 b, a = transfer_function(proto.zeros, proto.poles, proto.gain)
-                lines.append("Numerator b(s):")
+                lines.append("Числитель b(s):" if is_ru else "Numerator b(s):")
                 lines.append(f"  {format_poly(b, var='s')}")
                 lines.append("")
-                lines.append("Denominator a(s):")
+                lines.append("Знаменатель a(s):" if is_ru else "Denominator a(s):")
                 lines.append(f"  {format_poly(a, var='s')}")
             except (PolynomialOverflowError, ValueError) as exc:
-                lines.append(f"Polynomial b(s)/a(s) unavailable: {exc}")
+                lines.append(
+                    f"Полиномы b(s)/a(s) недоступны: {exc}" if is_ru else f"Polynomial b(s)/a(s) unavailable: {exc}"
+                )
             lines.append("")
-            lines.append(f"Poles ({len(proto.poles)}):")
+            lines.append(f"Полюсы ({len(proto.poles)}):" if is_ru else f"Poles ({len(proto.poles)}):")
             for idx, p in enumerate(proto.poles, start=1):
                 w0 = abs(p)
                 f0 = w0 / (2.0 * math.pi)
@@ -6170,44 +6275,61 @@ class FilterBenchWindow(QMainWindow):
                     f"  p{idx}: {p.real:+.6g} {p.imag:+.6g}j rad/s   (f0 = {format_si(f0, 'Hz', 4)}{q_txt})"
                 )
             lines.append("")
-            lines.append(f"Zeros ({len(proto.zeros)}):")
+            lines.append(f"Нули ({len(proto.zeros)}):" if is_ru else f"Zeros ({len(proto.zeros)}):")
             if len(proto.zeros):
                 for idx, z in enumerate(proto.zeros, start=1):
                     f0 = abs(z) / (2.0 * math.pi)
                     lines.append(f"  z{idx}: {z.real:+.6g} {z.imag:+.6g}j rad/s   (f = {format_si(f0, 'Hz', 4)})")
             else:
-                lines.append("  (none — all-pole prototype)")
+                lines.append("  (нет — всеполюсный прототип)" if is_ru else "  (none — all-pole prototype)")
         elif domain == "iir" and dig is not None:
-            lines.append(f"Discrete-Time IIR Transfer Function H(z) — {dig.describe()}")
+            desc = localize_network_report(dig.describe(), self._language)
+            if is_ru:
+                lines.append(f"Дискретная IIR передаточная функция H(z) — {desc}")
+            else:
+                lines.append(f"Discrete-Time IIR Transfer Function H(z) — {desc}")
             lines.append("")
             try:
                 b, a = tf_from_sos(dig.sos)
-                lines.append("Numerator B(z⁻¹):")
+                lines.append("Числитель B(z⁻¹):" if is_ru else "Numerator B(z⁻¹):")
                 lines.append(f"  {format_poly_zinv(b)}")
                 lines.append("")
-                lines.append("Denominator A(z⁻¹):")
+                lines.append("Знаменатель A(z⁻¹):" if is_ru else "Denominator A(z⁻¹):")
                 lines.append(f"  {format_poly_zinv(a)}")
             except (PolynomialOverflowError, ValueError) as exc:
-                lines.append(f"Expanded B(z)/A(z) unavailable: {exc}")
+                lines.append(
+                    f"Развёрнутые B(z)/A(z) недоступны: {exc}" if is_ru else f"Expanded B(z)/A(z) unavailable: {exc}"
+                )
             lines.append("")
-            lines.append(f"Second-Order Sections (SOS, {len(dig.sos)} sections — [b0, b1, b2, a0, a1, a2]):")
+            if is_ru:
+                lines.append(f"Звенья 2-го порядка (SOS, {len(dig.sos)} каск. — [b0, b1, b2, a0, a1, a2]):")
+            else:
+                lines.append(f"Second-Order Sections (SOS, {len(dig.sos)} sections — [b0, b1, b2, a0, a1, a2]):")
             for idx, row in enumerate(dig.sos, start=1):
                 vals = ", ".join(f"{float(v):+.8g}" for v in row)
                 lines.append(f"  SOS{idx}: [{vals}]")
         elif domain == "fir" and dig is not None:
             taps = np.asarray(dig.taps, dtype=float)
-            lines.append(f"Discrete-Time FIR Transfer Function H(z) — {dig.describe()}")
-            lines.append(f"Taps: {len(taps)} · Sum(h) = {float(np.sum(taps)):.8g} · Energy = {float(np.sum(taps**2)):.8g}")
+            desc = localize_network_report(dig.describe(), self._language)
+            if is_ru:
+                lines.append(f"Дискретная FIR передаточная функция H(z) — {desc}")
+                lines.append(f"Отводы: {len(taps)} · Сумма(h) = {float(np.sum(taps)):.8g} · Энергия = {float(np.sum(taps**2)):.8g}")
+            else:
+                lines.append(f"Discrete-Time FIR Transfer Function H(z) — {desc}")
+                lines.append(f"Taps: {len(taps)} · Sum(h) = {float(np.sum(taps)):.8g} · Energy = {float(np.sum(taps**2)):.8g}")
             lines.append("")
             if len(taps) <= 33:
                 lines.append("H(z⁻¹) =")
                 lines.append(f"  {format_poly_zinv(taps)}")
             else:
-                lines.append("First 32 taps h[0..31]:")
+                lines.append("Первые 32 отвода h[0..31]:" if is_ru else "First 32 taps h[0..31]:")
                 for i in range(0, 32, 4):
                     chunk = "  ".join(f"h[{k:2d}]={taps[k]:+.6e}" for k in range(i, min(32, i + 4)))
                     lines.append(f"  {chunk}")
-                lines.append(f"  … ({len(taps) - 32} additional symmetric taps)")
+                if is_ru:
+                    lines.append(f"  … (ещё {len(taps) - 32} симметричных отводов)")
+                else:
+                    lines.append(f"  … ({len(taps) - 32} additional symmetric taps)")
         self.tf_view.setPlainText("\n".join(lines))
 
     # ------------------------------------------------------------------
@@ -6775,7 +6897,8 @@ class FilterBenchWindow(QMainWindow):
         self._last_doc = doc
         self.schematic_view.set_document(doc)
         self._populate_bom(doc)
-        self.lbl_verify.setText(str(var["verify_label"]))
+        self._raw_verify_badge = str(var["verify_label"])
+        self.lbl_verify.setText(localize_engineering_phrase(self._raw_verify_badge, self._language))
         self.lbl_verify.setToolTip(str(var["tooltip"]))
         self._set_pending_synthesis(False)
         self._sync_bom_variant_ui()
@@ -7359,70 +7482,204 @@ class FilterBenchWindow(QMainWindow):
             self._set_error(f"PNG export failed: {exc}")
             self._append_log("ERROR", f"PNG export failed: {exc}")
 
-    def build_pdf_report_data(self) -> PDFReportData:
-        """Assemble all live workbench data (specs, schematic, BOM, plots, logs) for PDF export."""
+    def build_pdf_report_data(self, language: str | None = None) -> PDFReportData:
+        """Assemble all live workbench data (specs, schematic, BOM, plots, logs) for PDF export.
+
+        The generated report is strictly single-language (``"en"`` or ``"ru"``):
+        every heading, specification key/value, BOM header/element label, chart
+        label, footer, and metadata field uses ``language`` (defaulting to the
+        active UI language), while SI units, E-series names, RefDes, and CLI
+        commands remain canonical English.
+        """
+        lang = "ru" if str(language or self._language).strip().lower().startswith("ru") else "en"
+        is_ru = lang == "ru"
+
+        def _k(en: str, ru: str) -> str:
+            return ru if is_ru else en
+
         domain = str(self.cb_domain.currentData())
+        ftype = self._current_ftype()
+        approx = self._current_approx()
         pd = self._last_plot_data
+
+        domain_labels = {
+            "analog": _k("Analog (LC / Active)", "Аналоговый (LC / Активный)"),
+            "iir": _k("Digital IIR", "Цифровой IIR"),
+            "fir": _k("Digital FIR (Windowed-Sinc)", "Цифровой FIR (Оконный)"),
+        }
+        ftype_labels = {
+            FilterType.LOWPASS: _k("Lowpass", "ФНЧ"),
+            FilterType.HIGHPASS: _k("Highpass", "ФВЧ"),
+            FilterType.BANDPASS: _k("Bandpass", "Полосовой (ПФ)"),
+            FilterType.BANDSTOP: _k("Bandstop", "Режекторный (РФ)"),
+        }
+        approx_labels = {
+            Approximation.BUTTERWORTH: _k("Butterworth", "Баттерворт"),
+            Approximation.CHEBYSHEV1: _k("Chebyshev I", "Чебышёв I"),
+            Approximation.CHEBYSHEV2: _k("Chebyshev II", "Чебышёв II"),
+            Approximation.ELLIPTIC: _k("Elliptic (Cauer)", "Эллиптический (Кауэр)"),
+            Approximation.BESSEL: _k("Bessel", "Бессель"),
+            Approximation.GAUSSIAN: _k("Gaussian", "Гауссов"),
+            Approximation.LEGENDRE: _k("Legendre", "Лежандр"),
+        }
+        topo_labels = {
+            "lc_pi": _k("LC — Min Inductor (π)", "LC — Мин. индуктивностей (π)"),
+            "lc_t": _k("LC — Min Capacitor (T)", "LC — Мин. конденсаторов (T)"),
+            "lc_coupled_shunt_c": _k("LC — Coupled Shunt-C", "LC — Связ. Шунт C"),
+            "lc_coupled_series_c": _k("LC — Coupled Series-C", "LC — Связ. Послед. C"),
+            "lc_equal_l": _k("LC — Equal Inductors", "LC — Равные индуктивности"),
+            "st_load": _k("Singly-Term LC (Load)", "Одност. нагрузка (выход)"),
+            "st_source": _k("Singly-Term LC (Source)", "Одност. нагрузка (вход)"),
+            "st_current": _k("Singly-Term LC (Current)", "Одност. нагрузка (ток)"),
+            "active": _k("Active Op-Amp Cascade", "Активный каскад ОУ"),
+        }
+        win_labels = {
+            "rectangular": _k("Rectangular", "Прямоугольное"),
+            "hann": _k("Hann", "Ханна"),
+            "hamming": _k("Hamming", "Хэмминга"),
+            "blackman": _k("Blackman", "Блэкмана"),
+            "blackmanharris": _k("Blackman-Harris", "Блэкмана-Харриса"),
+            "kaiser": _k("Kaiser", "Кайзера"),
+        }
+        method_labels = {
+            "bilinear": _k("Bilinear", "Билинейное"),
+            "impulse_invariance": _k("Impulse Invariance", "Инвариантность ИХ"),
+            "matched_z": _k("Matched-Z", "Согласованное Z"),
+        }
+
         spec_rows: list[tuple[str, str]] = [
-            ("Domain", self.cb_domain.currentText()),
-            ("Response", self._current_ftype().value.title()),
+            (_k("Domain", "Область"), domain_labels.get(domain, domain.upper())),
+            (_k("Response", "Тип АЧХ"), ftype_labels.get(ftype, ftype.value.title())),
         ]
         if domain != "fir":
-            spec_rows.append(("Approximation", self.cb_approx.currentText()))
+            spec_rows.append((
+                _k("Approximation", "Аппроксимация"),
+                approx_labels.get(approx, approx.value.title()),
+            ))
             if self._last_spec is not None and self._last_spec.asymmetric and self._last_spec.order_hi:
-                spec_rows.append(("Order", f"Asym {self._last_spec.order} + {self._last_spec.order_hi}"))
-            else:
-                spec_rows.append(("Order (N)", str(self._last_spec.order if self._last_spec else self.sp_order.value())))
-            spec_rows.append(("Cutoff f_c", format_si(self.sp_cutoff.value(), "Hz", 4)))
-            if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
-                spec_rows.append(("Upper Edge f_2", format_si(self.sp_cutoff2.value(), "Hz", 4)))
-            if self._current_approx() in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
-                spec_rows.append(("Passband Rp", f"{self.sp_rp.value():g} dB"))
-            if self._current_approx() in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
-                spec_rows.append(("Stopband Rs", f"{self.sp_rs.value():g} dB"))
-        else:
-            spec_rows.append(("FIR Taps", str(self.sp_taps.value())))
-            win_txt = str(self.cb_window.currentText())
-            if self.cb_window.currentData() == "kaiser":
-                win_txt += f" (β={self.sp_beta.value():g})"
-            spec_rows.append(("Window", win_txt))
-            spec_rows.append(("Cutoff f_c", format_si(self.sp_cutoff.value(), "Hz", 4)))
-            if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
-                spec_rows.append(("Upper Edge f_2", format_si(self.sp_cutoff2.value(), "Hz", 4)))
-
-        if domain == "analog":
-            spec_rows.append(("Topology", self.cb_analog_mode.currentText()))
-            if self.cb_analog_mode.currentData() == "active":
-                spec_rows.append(("Biquad Stage", self.cb_active_stage_topo.currentText()))
-                spec_rows.append(("Active Base C", format_si(self.sp_cap_nf.value() * 1e-9, "F", 4)))
                 spec_rows.append((
-                    "E-Series (R / C)",
-                    f"{self.cb_active_eseries_r.currentData() or 'Exact'} / {self.cb_active_eseries_c.currentData() or 'Exact'}",
+                    _k("Order", "Порядок"),
+                    f"{_k('Asym', 'Асимм.')} {self._last_spec.order} + {self._last_spec.order_hi}",
                 ))
             else:
-                spec_rows.append(("Impedance R0", format_si(self.sp_r0.value(), "Ω", 4)))
-                ql_txt = f"{self.sp_ql.value():g}" if self.ck_ql.isChecked() else "Ideal (∞)"
-                qc_txt = f"{self.sp_qc.value():g}" if self.ck_qc.isChecked() else "Ideal (∞)"
-                spec_rows.append(("Inductor Q_L", ql_txt))
-                spec_rows.append(("Capacitor Q_C", qc_txt))
-                spec_rows.append(("Loss Model", "Constant-Q RF" if self.ck_q_const.isChecked() else "Fixed-f0 ESR"))
-                meta = self._lc_bom_meta
-                if meta.get("source_mode") == "fit":
-                    es_txt = f"Discrete Fit (L={meta.get('series_l') or 'Exact'} / C={meta.get('series_c') or 'Opt'})"
-                elif meta.get("source_mode") == "transform":
-                    es_txt = "LC Transformed"
-                elif meta.get("source_mode") == "manual":
-                    es_txt = "Manual Tune"
-                else:
-                    es_txt = f"{self.cb_eseries_l.currentData() or 'Exact'} / {self.cb_eseries_c.currentData() or 'Exact'}"
-                spec_rows.append(("E-Series (L / C)", es_txt))
+                spec_rows.append((
+                    _k("Order (N)", "Порядок (N)"),
+                    str(self._last_spec.order if self._last_spec else self.sp_order.value()),
+                ))
+            spec_rows.append((
+                _k("Cutoff f_c", "Частота среза f_c"),
+                format_si(self.sp_cutoff.value(), "Hz", 4),
+            ))
+            if ftype in (FilterType.BANDPASS, FilterType.BANDSTOP):
+                spec_rows.append((
+                    _k("Upper Edge f_2", "Верх. граница f_2"),
+                    format_si(self.sp_cutoff2.value(), "Hz", 4),
+                ))
+            if approx in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
+                spec_rows.append((
+                    _k("Passband Rp", "Пульсации Rp"),
+                    f"{self.sp_rp.value():g} dB",
+                ))
+            if approx in (Approximation.CHEBYSHEV2, Approximation.ELLIPTIC):
+                spec_rows.append((
+                    _k("Stopband Rs", "Заграждение Rs"),
+                    f"{self.sp_rs.value():g} dB",
+                ))
         else:
-            spec_rows.append(("Sample Rate f_s", format_si(self.sp_fs.value(), "Hz", 4)))
+            spec_rows.append((_k("FIR Taps", "Отводы FIR"), str(self.sp_taps.value())))
+            w_key = str(self.cb_window.currentData() or "hamming")
+            win_txt = win_labels.get(w_key, w_key.title())
+            if w_key == "kaiser":
+                win_txt += f" (β={self.sp_beta.value():g})"
+            spec_rows.append((_k("Window", "Окно"), win_txt))
+            spec_rows.append((
+                _k("Cutoff f_c", "Частота среза f_c"),
+                format_si(self.sp_cutoff.value(), "Hz", 4),
+            ))
+            if ftype in (FilterType.BANDPASS, FilterType.BANDSTOP):
+                spec_rows.append((
+                    _k("Upper Edge f_2", "Верх. граница f_2"),
+                    format_si(self.sp_cutoff2.value(), "Hz", 4),
+                ))
+
+        if domain == "analog":
+            amode = str(self.cb_analog_mode.currentData() or "lc_pi")
+            spec_rows.append((
+                _k("Topology", "Топология"),
+                topo_labels.get(amode, amode),
+            ))
+            if amode == "active":
+                bkey = str(self.cb_active_stage_topo.currentData() or "auto")
+                biquad_en = ACTIVE_TOPOLOGY_LABELS.get(bkey, bkey)
+                spec_rows.append((
+                    _k("Biquad Stage", "Биквад-каскад"),
+                    tr(biquad_en, lang),
+                ))
+                spec_rows.append((
+                    _k("Active Base C", "Базовый C"),
+                    format_si(self.sp_cap_nf.value() * 1e-9, "F", 4),
+                ))
+                exact_lbl = _k("Exact", "Точно")
+                spec_rows.append((
+                    _k("E-Series (R / C)", "Ряд E (R / C)"),
+                    f"{self.cb_active_eseries_r.currentData() or exact_lbl} / {self.cb_active_eseries_c.currentData() or exact_lbl}",
+                ))
+            else:
+                spec_rows.append((
+                    _k("Impedance R0", "Импеданс R0"),
+                    format_si(self.sp_r0.value(), "Ω", 4),
+                ))
+                ideal_lbl = _k("Ideal (∞)", "Идеал (∞)")
+                ql_txt = f"{self.sp_ql.value():g}" if self.ck_ql.isChecked() else ideal_lbl
+                qc_txt = f"{self.sp_qc.value():g}" if self.ck_qc.isChecked() else ideal_lbl
+                spec_rows.append((_k("Inductor Q_L", "Добротность Q_L"), ql_txt))
+                spec_rows.append((_k("Capacitor Q_C", "Добротность Q_C"), qc_txt))
+                spec_rows.append((
+                    _k("Loss Model", "Модель потерь"),
+                    _k("Constant-Q RF", "Пост. Q (ВЧ)") if self.ck_q_const.isChecked() else _k("Fixed-f0 ESR", "Фикс. f0 ESR"),
+                ))
+                meta = self._lc_bom_meta
+                exact_lbl = _k("Exact", "Точно")
+                if meta.get("source_mode") == "fit":
+                    es_txt = (
+                        f"{_k('Discrete Fit', 'Подбор E')} "
+                        f"(L={meta.get('series_l') or exact_lbl} / C={meta.get('series_c') or _k('Opt', 'Опт.')})"
+                    )
+                elif meta.get("source_mode") == "transform":
+                    es_txt = _k("LC Transformed", "LC трансформ.")
+                elif meta.get("source_mode") == "manual":
+                    es_txt = _k("Manual Tune", "Ручная подстр.")
+                else:
+                    es_txt = f"{self.cb_eseries_l.currentData() or exact_lbl} / {self.cb_eseries_c.currentData() or exact_lbl}"
+                spec_rows.append((_k("E-Series (L / C)", "Ряд E (L / C)"), es_txt))
+        else:
+            spec_rows.append((
+                _k("Sample Rate f_s", "Частота дискр. f_s"),
+                format_si(self.sp_fs.value(), "Hz", 4),
+            ))
             if domain == "iir":
-                spec_rows.append(("Transform", str(self.cb_method.currentData())))
+                m_key = str(self.cb_method.currentData() or "bilinear")
+                spec_rows.append((
+                    _k("Transform", "Преобразование"),
+                    method_labels.get(m_key, m_key),
+                ))
 
         if self._last_ringing is not None:
-            spec_rows.append(("Filter Ringing", self._last_ringing.short_summary()))
+            r = self._last_ringing
+            if is_ru:
+                sev_ru = {
+                    "Minimal": "Минимальный",
+                    "Low": "Низкий",
+                    "Moderate": "Умеренный",
+                    "High": "Высокий",
+                    "Severe": "Сильный",
+                }.get(r.severity, r.severity)
+                ring_txt = f"{sev_ru} · 1-й выброс {r.ringing_ratio_pct:.1f}% · {r.ringing_energy_pct:.1f}% энергии"
+                if r.settling_time_s is not None and r.settling_time_s > 0.0:
+                    ring_txt += f" · устан. {format_si(r.settling_time_s, 's', 3)}"
+            else:
+                ring_txt = r.short_summary()
+            spec_rows.append((_k("Filter Ringing", "Звон фильтра"), ring_txt))
 
         net_details = ""
         if self._last_lc_real is not None:
@@ -7434,11 +7691,25 @@ class FilterBenchWindow(QMainWindow):
         elif self._last_dig is not None:
             net_details = self._last_dig.describe()
 
+        raw_proj = self._project_path.stem if self._project_path else self._project_name
+        if raw_proj == "Untitled Project":
+            proj_name = _k("Untitled Project", "Безымянный проект")
+        else:
+            proj_name = raw_proj
+
+        raw_title = pd.get("title") or (self._last_spec.describe() if self._last_spec else _k("FilterBench Design", "Проект FilterBench"))
+
+        raw_badge = self._raw_verify_badge if (not self._pending_synthesis and self._raw_verify_badge) else self.lbl_verify.text()
+        if not is_ru and raw_badge == tr("● Pending", "ru"):
+            raw_badge = "● Pending"
+        elif is_ru and raw_badge == "● Pending":
+            raw_badge = tr("● Pending", "ru")
+
         return PDFReportData(
-            project_name=self._project_path.stem if self._project_path else self._project_name,
-            title=pd.get("title") or (self._last_spec.describe() if self._last_spec else "FilterBench Design"),
+            project_name=proj_name,
+            title=str(raw_title),
             domain=domain,
-            verify_badge=self.lbl_verify.text(),
+            verify_badge=raw_badge,
             cli_command=self.build_cli_command(),
             spec_summary=spec_rows,
             schematic=self._last_doc,
@@ -7468,14 +7739,15 @@ class FilterBenchWindow(QMainWindow):
             imp_t=pd.get("imp_t"),
             imp_y=pd.get("imp_y"),
             network_details=net_details,
-            logs_text=self.log_view.toPlainText(),
+            logs_text="\n".join(self._raw_log_blocks) if self._raw_log_blocks else self.log_view.toPlainText(),
+            language=lang,
         )
 
-    def export_pdf(self, path: str | Path) -> Path:
+    def export_pdf(self, path: str | Path, *, language: str | None = None) -> Path:
         """Export a complete printable multi-page PDF engineering report to ``path``."""
         if self._last_state is None:
             raise ValueError("Synthesize a filter before exporting a PDF report.")
-        data = self.build_pdf_report_data()
+        data = self.build_pdf_report_data(language=language)
         return export_pdf_report(data, path)
 
     def _on_export_pdf(self) -> None:
@@ -7573,12 +7845,12 @@ def run(argv: list[str] | None = None) -> int:
     app.setWindowIcon(create_app_icon())
     win = FilterBenchWindow(settings_path=default_settings_path())
     win.show()
-    # Support dragging/opening a .fbench.json file directly with FilterBench.exe
+    # Support dragging/opening a .fbench.json or .ftr/.tfr file directly with FilterBench
     for cand in args[1:]:
         if cand.startswith("-"):
             continue
         p = Path(cand)
-        if p.is_file() and p.suffix.lower() in (".json", ".fbench"):
+        if p.is_file() and (p.suffix.lower() in (".json", ".fbench") or p.suffix.lower() in FTR_EXTENSIONS):
             win.open_project(p)
             break
     return app.exec()

@@ -8,8 +8,9 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
+from ..pdf_report import localize_bom_field, localize_engineering_phrase
 from ..schematic import SchematicDocument, Symbol, to_svg
-from .i18n import tr
+from .i18n import get_language, tr
 from .theme import DARK_PALETTE
 
 
@@ -180,18 +181,21 @@ class SchematicWidget(QWidget):
                         if b.element_index == hit.element_index and b.sub_part == hit.sub_part:
                             bom_match = b
                             break
+                lang = get_language()
                 if bom_match is not None:
                     if bom_match.qty > 1:
-                        parts.append(f"Qty {bom_match.qty}")
+                        qty_lbl = "Кол-во" if lang == "ru" else "Qty"
+                        parts.append(f"{qty_lbl} {bom_match.qty}")
                     if bom_match.ideal_value and bom_match.ideal_value != "—":
-                        parts.append(f"Ideal {bom_match.ideal_value}")
+                        id_lbl = "Идеал" if lang == "ru" else "Ideal"
+                        parts.append(f"{id_lbl} {bom_match.ideal_value}")
                     if bom_match.delta_status and bom_match.delta_status != "Exact":
-                        parts.append(bom_match.delta_status)
+                        parts.append(localize_bom_field(bom_match.delta_status, lang))
                     if bom_match.loss_q and bom_match.loss_q not in ("—", "Ideal"):
-                        parts.append(bom_match.loss_q)
+                        parts.append(localize_bom_field(bom_match.loss_q, lang))
                 QToolTip.showText(
                     event.globalPosition().toPoint(),
-                    " · ".join(parts) + " (click to edit)",
+                    " · ".join(parts) + " " + tr("(click to edit)", lang),
                     self,
                 )
             else:
@@ -284,13 +288,15 @@ class SchematicWidget(QWidget):
         p.fillRect(self.rect(), QColor(self._pal["plot_bg"]))
 
         if self._doc is None:
+            lang = get_language()
             p.setPen(QColor(self._pal["muted"]))
             f = QFont()
             f.setPointSize(11)
             p.setFont(f)
+            empty_txt = localize_engineering_phrase(tr(self._empty_message, lang), lang)
             p.drawText(self.rect().adjusted(24, 16, -24, -16),
                        Qt.AlignCenter | Qt.TextWordWrap,
-                       self._empty_message)
+                       empty_txt)
             p.end()
             return
 
@@ -499,20 +505,22 @@ class SchematicWidget(QWidget):
                     p.drawText(QRectF(x - bw * 0.48, y + 12, bw * 0.96, 20), Qt.AlignCenter, s.extra_str)
 
         # Annotations
+        lang = get_language()
         for a in doc.annotations:
+            ann_txt = localize_engineering_phrase(a.text, lang) if a.role != "freq" else a.text
             if a.role == "title":
                 p.setPen(text_col); p.setFont(font_title)
                 p.drawText(QRectF(a.x, a.y - 16, doc.width - 180, 22),
-                           Qt.AlignLeft | Qt.AlignVCenter, a.text)
+                           Qt.AlignLeft | Qt.AlignVCenter, ann_txt)
             elif a.role == "freq":
                 p.setPen(freq_col); p.setFont(font_freq)
-                p.drawText(QRectF(a.x - 58, a.y - 11, 116, 18), Qt.AlignCenter, a.text)
+                p.drawText(QRectF(a.x - 58, a.y - 11, 116, 18), Qt.AlignCenter, ann_txt)
             else:
                 p.setPen(muted_col); p.setFont(font_sub)
                 p.drawText(QRectF(a.x, a.y - 12, doc.width - 40, 18),
-                           Qt.AlignLeft | Qt.AlignVCenter, a.text)
+                           Qt.AlignLeft | Qt.AlignVCenter, ann_txt)
 
         if doc.badge:
             p.setPen(q_col); p.setFont(font_ref)
             p.drawText(QRectF(doc.width - 230, 8, 214, 22),
-                       Qt.AlignRight | Qt.AlignVCenter, doc.badge)
+                       Qt.AlignRight | Qt.AlignVCenter, localize_engineering_phrase(doc.badge, lang))

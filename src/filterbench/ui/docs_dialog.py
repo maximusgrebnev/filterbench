@@ -163,8 +163,13 @@ def _overview_html() -> str:
           click <code>All</code>, <code>Mag</code>, <code>Phase</code>, or <code>Delay</code> to expand any
           curve to 100% pane height. Hover inside any chart for live snapped on-chart readouts.</li>
       <li><b>Printable PDF Reports &amp; Batch CLI</b>: Press <code>Ctrl/Cmd+P</code> to export
-          a complete multi-page vector PDF dossier, or see the <b>Batch &amp; Production</b> tab
-          for automated multi-core production synthesis.</li>
+          a complete multi-page vector PDF dossier strictly in the active interface language
+          (English or Russian, keeping SI units, E-series, RefDes, and CLI commands standard), or
+          see the <b>Batch &amp; Production</b> tab for automated multi-core production synthesis.</li>
+      <li><b>Legacy Filter Import (<code>.ftr</code> / <code>.tfr</code>)</b>: Use
+          <b>File → Import Filter File (.ftr / .tfr)…</b> (<code>Ctrl/Cmd+Shift+I</code>) or pick a
+          <code>.ftr</code> / <code>.tfr</code> file directly in <b>Open Project…</b> to import
+          approximation, frequencies, ripple, stopband attenuation, R0, Q_L/Q_C, and topology.</li>
     </ul>
 
     <h2>Keyboard Shortcuts</h2>
@@ -177,6 +182,7 @@ def _overview_html() -> str:
       <tr><td><code>Shift + F1</code></td><td>Toggle Right Context Help sidebar</td></tr>
       <tr><td><code>F1</code></td><td>Open integrated Documentation</td></tr>
       <tr><td><code>Ctrl / Cmd + P</code></td><td>Export printable multi-page PDF engineering report</td></tr>
+      <tr><td><code>Ctrl / Cmd + Shift + I</code></td><td>Import legacy filter file (<code>.ftr</code> / <code>.tfr</code>)</td></tr>
       <tr><td><code>Ctrl / Cmd + N / O / S</code></td><td>New / Open / Save <code>.fbench.json</code> workspace</td></tr>
       <tr><td><code>Ctrl / Cmd + Shift + S</code></td><td>Save project workspace as…</td></tr>
     </table>
@@ -435,7 +441,8 @@ filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 4800
       automatically remember your last chosen export folder.
     </p>
     <ul>
-      <li><b>Printable Vector PDF (<code>.pdf</code>)</b>: Multi-page white-paper dossier containing Specs, Vector Schematic, BOM, Bode, Smith, Polar, Pole-Zero/Taps, Time Domain, and paginated App Logs.</li>
+      <li><b>Printable Vector PDF (<code>.pdf</code>)</b>: Multi-page white-paper dossier generated strictly in the active interface language (EN or RU) containing Specs, Vector Schematic, BOM, Bode, Smith, Polar, Pole-Zero/Taps, Time Domain, and paginated App Logs.</li>
+      <li><b>Legacy Filter Import (<code>.ftr</code> / <code>.tfr</code>)</b>: Import plain-text filter specifications (approximation, LP/HP/BP/BS frequencies, ripple, stopband attenuation, impedance R0, Q_L/Q_C, topology) via <b>File → Import Filter File (.ftr / .tfr)…</b> or <b>Open Project…</b>.</li>
       <li><b>Touchstone <code>.s2p</code></b>: IEEE/EIA Touchstone v1 (Hz, S, RI) for VNA / ADS / Qucs / scikit-rf workflows.</li>
       <li><b>CSV / SVG / PNG / <code>.fbench.json</code></b>: Sweeps, vector schematics, and versioned project workspaces.</li>
     </ul>

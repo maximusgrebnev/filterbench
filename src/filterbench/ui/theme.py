@@ -843,6 +843,11 @@ def build_qss(pal: dict) -> str:
         color: {pal['accent']};
         border: 1px solid {hairline};
     }}
+    QTabWidget#CircuitTabs QTabBar::tab {{
+        padding: 4px 7px;
+        margin-right: 2px;
+        font-size: 11px;
+    }}
 
     /* BOM Table */
     QTableWidget {{

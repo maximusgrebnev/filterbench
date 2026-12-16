@@ -16,12 +16,14 @@ from __future__ import annotations
 import datetime
 import math
 import os
+import re
 import tempfile
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from matplotlib import rc_context
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 from matplotlib.patches import Arc, Circle, FancyBboxPatch, Polygon
@@ -32,7 +34,461 @@ from .exports import timestamped_filename
 from .schematic import BOMRow, SchematicDocument
 from .smith import constant_r_circle, constant_x_circle
 
-__all__ = ["PDFReportData", "export_pdf_report"]
+__all__ = [
+    "PDFReportData",
+    "export_pdf_report",
+    "localize_engineering_phrase",
+    "localize_bom_field",
+    "localize_network_report",
+    "localize_log_text",
+]
+
+SUPPORTED_PDF_LANGUAGES = ("en", "ru")
+
+
+def _norm_lang(lang: str | None) -> str:
+    s = str(lang or "en").strip().lower()
+    return "ru" if s.startswith("ru") else "en"
+
+
+_PDF_RU: dict[str, str] = {
+    "report_banner": "Инженерный отчёт FilterBench",
+    "design_spec": "Спецификация фильтра",
+    "fallback_design": "Проект",
+    "fallback_domain": "Область",
+    "schematic_title": "Принципиальная схема (вектор)",
+    "bom_title": "Спецификация элементов (BOM)",
+    "bom_cont": "Спецификация элементов (продолжение)",
+    "realization_summary": "Сводка реализации фильтра",
+    "digital_no_sch": "Цифровая реализация (без аналоговой LC/ОУ схемы).",
+    "net_report": "Отчёт о реализации цепи и элементах",
+    "logs_title": "Журнал приложения и история верификации",
+    "logs_cont": "Журнал приложения (продолжение)",
+    "logs_empty": "(Записи журнала приложения отсутствуют.)",
+    "footer_gen": "Создано {timestamp}  ·  FilterBench Open-Source EDA (Apache-2.0)",
+    "footer_page": "Стр. {page} из {total}",
+    "meta_title": "Отчёт FilterBench — {title}",
+    "meta_subject": "Синтез фильтра, схема, спецификация (BOM), S-параметры и журнал ({project})",
+    # BOM column headers
+    "col_refdes": "Поз.",
+    "col_element": "Элемент",
+    "col_value": "Номинал",
+    "col_q": "Q / Потери",
+    "col_res": "Резонанс",
+    "col_qty": "Кол-во",
+    "col_ideal": "Идеал",
+    "col_delta": "Δ / Статус",
+    # Bode page
+    "bode_title": "Частотная характеристика / S-параметры — {title}",
+    "mag_ylabel": "Амплитуда (dB)",
+    "phase_ylabel": "Фаза (deg)",
+    "delay_ylabel": "ГВЗ ({unit})",
+    "freq_xlabel": "Частота ({unit})",
+    "base_s21": "Идеал S21",
+    "base_s11": "Идеал S11",
+    "base_phase": "Идеал ФЧХ",
+    "base_delay": "Идеал ГВЗ",
+    # RF & Time page
+    "smith_title": "Диаграмма Смита (R0 = {r0:g} Ω)",
+    "smith_na": "Диаграмма Смита применима к пассивным LC-цепям",
+    "base_s11_short": "Идеал S11",
+    "polar_title": "Полярная характеристика H(jω)",
+    "fir_title": "Отводы ИХ FIR ({n}, {win})",
+    "sample_xlabel": "Отсчёт n",
+    "pz_title": "Карта полюсов и нулей ({dom}-плоскость)",
+    "pz_real": "Действ. (σ, {unit})",
+    "pz_imag": "Мним. (jω, {unit})",
+    "poles": "Полюсы",
+    "zeros": "Нули",
+    "time_title": "Переходная и импульсная характеристики (звон)",
+    "time_title_short": "Временные характеристики",
+    "time_na": "Временные характеристики недоступны",
+    "step_lbl": "ПХ",
+    "step_ylabel": "Переходная х-ка",
+    "imp_lbl": "ИХ",
+    "imp_ylabel": "Импульс / Звон",
+    "imp_ylabel_scaled": "Импульс / Звон ({scale})",
+    "time_xlabel": "Время ({unit})",
+    "ring_line1": "Звон фильтра ({sev}): 1-й выброс {lobe:.1f}% · {energy:.1f}% энергии",
+    "ring_pre": " · предзвон {pre:.1f}%",
+    "ring_settle": "±{pct}% устан. {val:.3g} {unit}",
+    # Ringing severities
+    "sev_Minimal": "Минимальный",
+    "sev_Low": "Низкий",
+    "sev_Moderate": "Умеренный",
+    "sev_High": "Высокий",
+    "sev_Severe": "Сильный",
+    # BOM cell tokens
+    "bom_Source R": "Сопр. источника",
+    "bom_Source R (bal ×2)": "Сопр. источника (симм. ×2)",
+    "bom_Load R": "Сопр. нагрузки",
+    "bom_Load R (diff)": "Сопр. нагрузки (дифф.)",
+    "bom_Series Inductor": "Послед. индуктивность",
+    "bom_Shunt Inductor": "Паралл. индуктивность",
+    "bom_Series Capacitor": "Послед. конденсатор",
+    "bom_Shunt Capacitor": "Паралл. конденсатор",
+    "bom_Series L (bal ×2)": "Послед. L (симм. ×2)",
+    "bom_Series C (bal ×2)": "Послед. C (симм. ×2)",
+    "bom_Shunt L (diff)": "Паралл. L (дифф.)",
+    "bom_Shunt C (diff)": "Паралл. C (дифф.)",
+    "bom_Series L (BP)": "Послед. L (ПФ)",
+    "bom_Series C (BP)": "Послед. C (ПФ)",
+    "bom_Shunt L (BP)": "Паралл. L (ПФ)",
+    "bom_Shunt C (BP)": "Паралл. C (ПФ)",
+    "bom_Series L (BP, bal ×2)": "Послед. L (ПФ, симм. ×2)",
+    "bom_Series C (BP, bal ×2)": "Послед. C (ПФ, симм. ×2)",
+    "bom_Shunt L (BP, diff)": "Паралл. L (ПФ, дифф.)",
+    "bom_Shunt C (BP, diff)": "Паралл. C (ПФ, дифф.)",
+    "bom_Tank L (series)": "Послед. контур L",
+    "bom_Tank C (series)": "Послед. контур C",
+    "bom_Tank L (bal ×2)": "Послед. контур L (симм. ×2)",
+    "bom_Tank C (bal ×2)": "Послед. контур C (симм. ×2)",
+    "bom_Shunt SLC L": "Паралл. контур L",
+    "bom_Shunt SLC C": "Паралл. контур C",
+    "bom_Shunt SLC L (diff)": "Паралл. контур L (дифф.)",
+    "bom_Shunt SLC C (diff)": "Паралл. контур C (дифф.)",
+    "bom_Sallen-Key LP (1 OA)": "Саллен-Ки ФНЧ (1 ОУ)",
+    "bom_Sallen-Key HP (1 OA)": "Саллен-Ки ФВЧ (1 ОУ)",
+    "bom_MFB LP (1 OA)": "MFB ФНЧ (1 ОУ)",
+    "bom_MFB BP (1 OA)": "MFB ПФ (1 ОУ)",
+    "bom_Notch Summer (3 OA)": "Режектор-сумматор (3 ОУ)",
+    "bom_1st-Order RC LP": "RC ФНЧ 1-го порядка",
+    "bom_1st-Order CR HP": "CR ФВЧ 1-го порядка",
+    "bom_Ideal": "Идеал",
+    "bom_Exact": "Точно",
+    "bom_Unity": "1×",
+}
+
+_PDF_EN: dict[str, str] = {
+    "report_banner": "FilterBench Engineering Design Report",
+    "design_spec": "Design Specification",
+    "fallback_design": "Design",
+    "fallback_domain": "Domain",
+    "schematic_title": "Circuit Schematic (Vector)",
+    "bom_title": "Bill of Materials (BOM)",
+    "bom_cont": "Bill of Materials (Continued)",
+    "realization_summary": "Filter Realization Summary",
+    "digital_no_sch": "Digital domain realization (no analog LC/op-amp schematic).",
+    "net_report": "Network Realization & Element Report",
+    "logs_title": "Application Logs & Verification History",
+    "logs_cont": "Application Logs (Continued)",
+    "logs_empty": "(No application log entries recorded.)",
+    "footer_gen": "Generated {timestamp}  ·  FilterBench Open-Source EDA (Apache-2.0)",
+    "footer_page": "Page {page} of {total}",
+    "meta_title": "FilterBench Report — {title}",
+    "meta_subject": "Filter Synthesis, Schematic, BOM, S-Parameters & Logs ({project})",
+    "col_refdes": "RefDes",
+    "col_element": "Element",
+    "col_value": "Value",
+    "col_q": "Q / Loss",
+    "col_res": "Resonance",
+    "col_qty": "Qty",
+    "col_ideal": "Ideal",
+    "col_delta": "Δ / Status",
+    "bode_title": "Frequency Response / S-Parameters — {title}",
+    "mag_ylabel": "Magnitude (dB)",
+    "phase_ylabel": "Phase (deg)",
+    "delay_ylabel": "Delay ({unit})",
+    "freq_xlabel": "Frequency ({unit})",
+    "base_s21": "Base S21 (ideal)",
+    "base_s11": "Base S11 (ideal)",
+    "base_phase": "Base Phase",
+    "base_delay": "Base Delay",
+    "smith_title": "Smith Chart (R0 = {r0:g} Ω)",
+    "smith_na": "Smith chart applies to Passive LC ladders",
+    "base_s11_short": "Base S11",
+    "polar_title": "Polar Response H(jω)",
+    "fir_title": "FIR Impulse Taps ({n}, {win})",
+    "sample_xlabel": "Sample n",
+    "pz_title": "{dom}-Plane Pole-Zero Map",
+    "pz_real": "Real (σ, {unit})",
+    "pz_imag": "Imag (jω, {unit})",
+    "poles": "Poles",
+    "zeros": "Zeros",
+    "time_title": "Time-Domain Step & Impulse Ringing",
+    "time_title_short": "Time-Domain Response",
+    "time_na": "Time-domain response unavailable",
+    "step_lbl": "Step",
+    "step_ylabel": "Step Response",
+    "imp_lbl": "Impulse",
+    "imp_ylabel": "Impulse / Ringing",
+    "imp_ylabel_scaled": "Impulse / Ringing ({scale})",
+    "time_xlabel": "Time ({unit})",
+    "ring_line1": "Filter Ringing ({sev}): 1st lobe {lobe:.1f}% · {energy:.1f}% energy",
+    "ring_pre": " · pre {pre:.1f}%",
+    "ring_settle": "±{pct}% settle {val:.3g} {unit}",
+}
+
+
+def _pt(key: str, lang: str, **kwargs) -> str:
+    table = _PDF_RU if lang == "ru" else _PDF_EN
+    template = table.get(key, _PDF_EN.get(key, key))
+    return template.format(**kwargs) if kwargs else template
+
+
+_RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    # Longest phrases first so shorter words never split longer phrases
+    ("FilterBench Engineering Design Report", "Инженерный отчёт FilterBench"),
+    ("Coupled Shunt-C LC Ladder", "LC-цепь (связ. Шунт C)"),
+    ("Coupled Series-C LC Ladder", "LC-цепь (связ. Послед. C)"),
+    ("Equal Inductors LC Ladder", "LC-цепь (равные L)"),
+    ("Singly Terminated at Load", "Одност. нагрузка (выход)"),
+    ("Singly Terminated at Source", "Одност. нагрузка (вход)"),
+    ("Singly Terminated (Current)", "Одност. нагрузка (ток)"),
+    ("Singly Terminated", "Одност. нагрузка"),
+    ("Coupled Shunt-C", "Связ. Шунт C"),
+    ("Coupled Series-C", "Связ. Послед. C"),
+    ("Equal Inductors", "Равные индуктивности"),
+    ("Active Op-Amp Cascade", "Активный каскад ОУ"),
+    ("Active Cascade", "Активный каскад"),
+    ("LC Ladder", "LC-цепь"),
+    ("ABCD Verified", "ABCD проверено"),
+    ("Discrete Fit", "Подбор E"),
+    ("LC Transformed", "LC трансформ."),
+    ("Manual Tune", "Ручная подстр."),
+    ("Prototype Only (Asym BP)", "Только прототип (асимм. ПФ)"),
+    ("Prototype Only", "Только прототип"),
+    ("Constant-Q RF", "Пост. Q (ВЧ)"),
+    ("Constant-Q", "Пост. Q"),
+    ("Fixed-f0 ESR", "Фикс. f0 ESR"),
+    ("Balanced", "Симметричн."),
+    ("Topology:", "Топология:"),
+    ("Prototype ", "Прототип "),
+    ("Realized ", "Реализ. "),
+    ("Realized", "Реализ."),
+    ("Lowpass", "ФНЧ"),
+    ("Highpass", "ФВЧ"),
+    ("Bandpass", "ПФ"),
+    ("Bandstop", "РФ"),
+    ("Low-Pass", "ФНЧ"),
+    ("High-Pass", "ФВЧ"),
+    ("Band-Pass", "ПФ"),
+    ("Band-Stop", "РФ"),
+    ("Butterworth", "Баттерворт"),
+    ("Chebyshev II", "Чебышёв II"),
+    ("Chebyshev I", "Чебышёв I"),
+    ("Elliptic (Cauer)", "Эллиптический (Кауэр)"),
+    ("Elliptic", "Эллиптический"),
+    ("Bessel", "Бессель"),
+    ("Gaussian", "Гауссов"),
+    ("Legendre", "Лежандр"),
+    ("Tuned", "Подстр."),
+    ("Transformed", "Трансф."),
+    ("Fitted", "Подобр."),
+    ("Exact", "Точно"),
+    ("Ideal", "Идеал"),
+    ("Source", "Источник"),
+    ("Load", "Нагрузка"),
+    ("Order", "Порядок"),
+    ("Stage", "Каскад"),
+    ("Stages", "Каскады"),
+    ("Elements", "Элементы"),
+    ("Element", "Элемент"),
+    ("Taps", "Отводы"),
+    ("Window", "Окно"),
+    ("Sample Rate", "Частота дискр."),
+    ("Cutoff", "Срез"),
+    ("Ripple", "Пульсации"),
+    ("Stopband", "Полоса загражд."),
+    ("Passband", "Полоса пропускания"),
+    ("Impedance", "Импеданс"),
+    ("Linear Phase", "Линейная фаза"),
+    ("Stable IIR", "Устойчивый IIR"),
+    ("Check Poles", "Проверьте полюсы"),
+    ("Source: ", "Источник: "),
+    ("Parsed: ", "Распознано: "),
+    ("Embedded reference elements:", "Встроенных эталонных элементов:"),
+    ("Warnings:", "Предупреждения:"),
+    ("Active cascade unavailable:", "Активный каскад недоступен:"),
+    ("Singly-terminated LC unavailable:", "Однонагруженная LC-цепь недоступна:"),
+    ("LC synthesis unavailable:", "Синтез LC-цепи недоступен:"),
+    ("Double-click to edit", "Двойной клик для правки"),
+    ("Cutoff ", "Срез "),
+    ("Filter Ringing", "Звон фильтра"),
+    ("Impulse Response", "Импульсная х-ка"),
+    ("1st lobe", "1-й выброс"),
+    ("settled @", "устан. @"),
+    ("settle ", "устан. "),
+    ("ringing energy", "энергия звона"),
+    ("of impulse energy outside main lobe", "энергии ИХ вне главного лепестка"),
+    ("energy", "энергии"),
+    ("Severity:", "Уровень:"),
+    ("Minimal", "Минимальный"),
+    ("Moderate", "Умеренный"),
+    ("Severe", "Сильный"),
+    ("Low", "Низкий"),
+    ("High", "Высокий"),
+    ("smp", "отсч."),
+)
+
+_RU_LOG_TAG_MAP: dict[str, str] = {
+    "[SYNTH]": "[СИНТЕЗ]",
+    "[PROJECT]": "[ПРОЕКТ]",
+    "[EXPORT]": "[ЭКСПОРТ]",
+    "[IMPORT]": "[ИМПОРТ]",
+    "[RINGING]": "[ЗВОН]",
+    "[PRESET]": "[ПРЕСЕТ]",
+    "[EDIT]": "[ПРАВКА]",
+    "[FIT]": "[ПОДБОР]",
+    "[TRANSFORM]": "[ТРАНСФ.]",
+    "[BOM]": "[BOM]",
+    "[UNDO]": "[ОТМЕНА]",
+    "[REDO]": "[ПОВТОР]",
+    "[ERROR]": "[ОШИБКА]",
+    "[AUTO-SAVE]": "[АВТОСОХР.]",
+    "[COMPARE]": "[СРАВНЕНИЕ]",
+    "[MONTE CARLO]": "[МОНТЕ-КАРЛО]",
+    "[MATCH]": "[СОГЛАС.]",
+    "[DELAY EQ]": "[КОРР. ГВЗ]",
+    "[S2P]": "[S2P]",
+}
+
+
+def _localize_phrase(text: str, lang: str) -> str:
+    """Localize known English engineering phrases for Russian PDF output."""
+    if lang != "ru" or not text:
+        return text
+    out = text
+    for en, ru in _RU_PHRASE_REPLACEMENTS:
+        if en in out:
+            out = out.replace(en, ru)
+    return out
+
+
+def _localize_bom_field(text: str, lang: str) -> str:
+    if lang != "ru" or not text:
+        return text
+    direct = _PDF_RU.get(f"bom_{text}")
+    if direct is not None:
+        return direct
+    if text.startswith("Tow-Thomas "):
+        return text.replace("Tow-Thomas ", "Тоу-Томас ").replace("(3 OA)", "(3 ОУ)")
+    if text.startswith("Akerberg-Mossberg "):
+        return text.replace("Akerberg-Mossberg ", "Акерберг-Моссберг ").replace("(3 OA)", "(3 ОУ)")
+    if text.startswith("State-Variable "):
+        return text.replace("State-Variable ", "С перем. сост. ").replace("(3 OA)", "(3 ОУ)")
+    if text.startswith("Gain ("):
+        return text.replace("Gain (", "Усиление (")
+    return _localize_phrase(text, lang)
+
+
+def _localize_network_report(text: str, lang: str) -> str:
+    """Translate structural English labels in monospace network descriptions for RU PDF."""
+    if lang != "ru" or not text:
+        return text
+    lines: list[str] = []
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("$ "):
+            lines.append(raw)
+            continue
+        ln = _localize_phrase(raw, lang)
+        for pat, repl in (
+            (r"\bLC ladder\b", "LC-цепь"),
+            (r"\bSeries L\b", "Послед. L"),
+            (r"\bShunt L\b", "Паралл. L"),
+            (r"\bSeries C\b", "Послед. C"),
+            (r"\bShunt C\b", "Паралл. C"),
+            (r"\bSeries tank\b", "Послед. контур"),
+            (r"\bShunt tank\b", "Паралл. контур"),
+            (r"\(series resonator,", "(послед. резонатор,"),
+            (r"\(shunt resonator,", "(паралл. резонатор,"),
+            (r"\(series\)", "(послед.)"),
+            (r"\(shunt\)", "(паралл.)"),
+            (r"\bseries resonator\b", "послед. резонатор"),
+            (r"\bshunt resonator\b", "паралл. резонатор"),
+            (r"\blowpass\b", "ФНЧ"),
+            (r"\bhighpass\b", "ФВЧ"),
+            (r"\bbandpass\b", "ПФ"),
+            (r"\bbandstop\b", "РФ"),
+            (r"\bbutterworth\b", "Баттерворт"),
+            (r"\bchebyshev1\b", "Чебышёв I"),
+            (r"\bchebyshev2\b", "Чебышёв II"),
+            (r"\belliptic\b", "Эллиптический"),
+            (r"\bbessel\b", "Бессель"),
+            (r"\bgaussian\b", "Гауссов"),
+            (r"\blegendre\b", "Лежандр"),
+            (r"\bohm\b", "Ω"),
+            (r"\brealized order\b", "реализ. порядок"),
+            (r"\bVerified\b", "Проверено"),
+            (r"\bUnverified\b", "Не проверено"),
+            (r"\bSynthesis\b", "Синтез"),
+            (r"\bDesign\b", "Проект"),
+            (r"\bFilter\b", "Фильтр"),
+            (r"\bDigital\b", "Цифровой"),
+            (r"\bAnalog\b", "Аналоговый"),
+            (r"\bPassive\b", "Пассивный"),
+            (r"\bActive\b", "Активный"),
+            (r"\bLossless\b", "Без потерь"),
+        ):
+            ln = re.sub(pat, repl, ln)
+        lines.append(ln)
+    return "\n".join(lines)
+
+
+def _localize_logs(text: str, lang: str) -> str:
+    """Localize log category tags and standard phrases for Russian PDF output."""
+    if lang != "ru" or not text:
+        return text
+    out_lines: list[str] = []
+    for raw in text.splitlines():
+        # Preserve literal CLI commands verbatim
+        if raw.lstrip().startswith("$ "):
+            out_lines.append(raw)
+            continue
+        ln = raw
+        for en_tag, ru_tag in _RU_LOG_TAG_MAP.items():
+            if en_tag in ln:
+                ln = ln.replace(en_tag, ru_tag, 1)
+                break
+        for en_s, ru_s in (
+            ("Created new project workspace", "Создан новый проект"),
+            ("Opened workspace", "Открыт проект"),
+            ("Saved workspace", "Сохранён проект"),
+            ("Auto-saved workspace", "Автосохранение проекта"),
+            ("Imported filter file", "Импортирован файл фильтра"),
+            ("Loaded preset:", "Загружен пресет:"),
+            ("Saved custom preset", "Сохранён пользовательский пресет"),
+            ("Removed custom preset", "Удалён пользовательский пресет"),
+            ("Wrote printable PDF engineering report ->", "Сохранён печатный PDF-отчёт ->"),
+            ("Wrote Passive LC SPICE netlist ->", "Сохранён SPICE-список соединений ->"),
+            ("Wrote Touchstone .s2p ->", "Сохранён Touchstone .s2p ->"),
+            ("Wrote response CSV ->", "Сохранена АЧХ/ФЧХ в CSV ->"),
+            ("Wrote schematic SVG ->", "Сохранена схема SVG ->"),
+            ("Wrote schematic PNG ->", "Сохранена схема PNG ->"),
+            ("Pinned reference overlay:", "Закреплена опорная кривая:"),
+            ("Reset BOM", "Сброс BOM"),
+            ("Reverted", "Отменено"),
+            ("Re-applied", "Повторено"),
+            ("Synthesis failed:", "Ошибка синтеза:"),
+            ("Tolerance & Sensitivity Analysis", "Анализ допусков и чувствительности"),
+            ("Verification:", "Верификация:"),
+            ("Loss model:", "Модель потерь:"),
+            ("main peak:", "главный пик:"),
+            ("post-ring 1st lobe:", "послезвон (1-й выброс):"),
+            ("pre-ring 1st lobe:", "предзвон (1-й выброс):"),
+            ("of peak", "от пика"),
+            ("ringing frequency:", "частота звона:"),
+            ("(period ", "(период "),
+            ("ringing decay", "затухание звона"),
+            ("(duration ", "(длит. "),
+            (" cycles)", " циклов)"),
+            ("first undershoot", "1-й выброс"),
+            ("pre-ringing", "предзвон"),
+            ("settling", "установление"),
+            ("default", "по умолчанию"),
+        ):
+            if en_s in ln:
+                ln = ln.replace(en_s, ru_s)
+        ln = _localize_network_report(ln, lang)
+        out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
+# Public aliases shared with GUI widgets (Schematic, BOM, Logs, TF)
+localize_engineering_phrase = _localize_phrase
+localize_bom_field = _localize_bom_field
+localize_network_report = _localize_network_report
+localize_log_text = _localize_logs
 
 # US Letter dimensions (inches) — prints cleanly on both Letter and A4 ("Fit")
 PAGE_W = 8.5
@@ -110,6 +566,7 @@ class PDFReportData:
     network_details: str = ""
     logs_text: str = ""
     generated_at: str = ""
+    language: str = "en"
 
 
 def _freq_scale_unit(f_hz: np.ndarray, ref_hz: float | None = None) -> tuple[float, str]:
@@ -244,6 +701,7 @@ def _stamp_chrome(
     page_num: int,
     total_pages: int,
     is_cover: bool = False,
+    lang: str = "en",
 ) -> None:
     """Stamp crisp running headers, footers, and page numbers onto a PDF figure."""
     if not is_cover:
@@ -258,13 +716,13 @@ def _stamp_chrome(
     ax_bot = fig.add_axes([0.065, 0.044, 0.87, 0.002])
     ax_bot.axis("off")
     ax_bot.plot([0, 1], [0.5, 0.5], color=_PRINT["hairline"], lw=0.8)
-    fig.text(0.065, 0.028, f"Generated {timestamp}  ·  FilterBench Open-Source EDA (Apache-2.0)",
+    fig.text(0.065, 0.028, _pt("footer_gen", lang, timestamp=timestamp),
              fontsize=7.5, color=_PRINT["muted"], va="center")
-    fig.text(0.935, 0.028, f"Page {page_num} of {total_pages}",
+    fig.text(0.935, 0.028, _pt("footer_page", lang, page=page_num, total=total_pages),
              fontsize=8, fontweight="bold", color=_PRINT["ink"], ha="right", va="center")
 
 
-def _draw_schematic_vector(ax, doc: SchematicDocument) -> None:
+def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> None:
     """Render a :class:`SchematicDocument` as 100% vector paths on a Matplotlib Axes."""
     ax.set_facecolor(_PRINT["paper"])
     ax.set_xlim(-8.0, doc.width + 8.0)
@@ -413,18 +871,19 @@ def _draw_schematic_vector(ax, doc: SchematicDocument) -> None:
                         fontsize=5.6, family="monospace", color=_PRINT["q_col"], zorder=4)
 
     for a in doc.annotations:
+        ann_txt = _localize_phrase(a.text, lang) if a.role != "freq" else a.text
         if a.role == "title":
-            ax.text(a.x, a.y - 3, a.text, ha="left", va="center",
+            ax.text(a.x, a.y - 3, ann_txt, ha="left", va="center",
                     fontsize=8.2, fontweight="bold", color=_PRINT["ink"])
         elif a.role == "freq":
-            ax.text(a.x, a.y - 2, a.text, ha="center", va="center",
+            ax.text(a.x, a.y - 2, ann_txt, ha="center", va="center",
                     fontsize=6.2, fontweight="bold", family="monospace", color=_PRINT["freq_col"])
         else:
-            ax.text(a.x, a.y - 2, a.text, ha="left", va="center",
+            ax.text(a.x, a.y - 2, ann_txt, ha="left", va="center",
                     fontsize=6.4, color=_PRINT["muted"])
 
     if doc.badge:
-        ax.text(doc.width - 14.0, 20.0, doc.badge, ha="right", va="center",
+        ax.text(doc.width - 14.0, 20.0, _localize_phrase(doc.badge, lang), ha="right", va="center",
                 fontsize=6.5, fontweight="bold", family="monospace", color=_PRINT["q_col"])
 
 
@@ -432,8 +891,17 @@ _BOM_COL_WIDTHS = [0.09, 0.16, 0.18, 0.13, 0.11, 0.05, 0.12, 0.16]
 _BOM_COL_CHARS = [9, 16, 18, 13, 11, 4, 12, 16]
 
 
-def _wrap_bom_row(r: BOMRow) -> list[str]:
-    raw = [r.refdes, r.kind, r.value, r.loss_q, r.resonance, str(r.qty), r.ideal_value, r.delta_status]
+def _wrap_bom_row(r: BOMRow, *, lang: str = "en") -> list[str]:
+    raw = [
+        r.refdes,
+        _localize_bom_field(r.kind, lang),
+        r.value,
+        _localize_bom_field(r.loss_q, lang),
+        r.resonance,
+        str(r.qty),
+        r.ideal_value,
+        _localize_bom_field(r.delta_status, lang),
+    ]
     return [_wrap_cell(val, w) for val, w in zip(raw, _BOM_COL_CHARS)]
 
 
@@ -442,12 +910,22 @@ def _draw_bom_table(
     wrapped_rows: list[list[str]],
     *,
     ax_height_in: float,
-    heading: str = "Bill of Materials (BOM)",
+    heading: str | None = None,
+    lang: str = "en",
 ) -> None:
     ax.axis("off")
-    ax.text(0.0, 1.015, heading, fontsize=9.5, fontweight="bold",
+    ax.text(0.0, 1.015, heading or _pt("bom_title", lang), fontsize=9.5, fontweight="bold",
             color=_PRINT["accent"], transform=ax.transAxes, va="bottom")
-    headers = ["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Δ / Status"]
+    headers = [
+        _pt("col_refdes", lang),
+        _pt("col_element", lang),
+        _pt("col_value", lang),
+        _pt("col_q", lang),
+        _pt("col_res", lang),
+        _pt("col_qty", lang),
+        _pt("col_ideal", lang),
+        _pt("col_delta", lang),
+    ]
     tbl = ax.table(
         cellText=wrapped_rows,
         colLabels=headers,
@@ -480,7 +958,7 @@ def _draw_bom_table(
                 cell.get_text().set_family("monospace")
 
 
-def _build_cover_and_bom_pages(data: PDFReportData) -> list[Figure]:
+def _build_cover_and_bom_pages(data: PDFReportData, lang: str) -> list[Figure]:
     """Build Page 1 (Summary + Schematic + BOM) and overflow BOM pages if needed."""
     pages: list[Figure] = []
     fig = _new_page()
@@ -498,21 +976,26 @@ def _build_cover_and_bom_pages(data: PDFReportData) -> list[Figure]:
         edgecolor=_PRINT["accent"],
         lw=1.0,
     )
-    banner.text(0.025, 0.67, "FilterBench Engineering Design Report",
+    banner.text(0.025, 0.67, _pt("report_banner", lang),
                 fontsize=13, fontweight="bold", color=_PRINT["accent"], transform=banner.transAxes, va="center")
     sub_limit = 56 if data.verify_badge else 84
-    sub_text = _clip_line(f"{data.project_name}  ·  {data.title}", sub_limit)
+    title_loc = _localize_phrase(data.title, lang)
+    sub_text = _clip_line(f"{data.project_name}  ·  {title_loc}", sub_limit)
     banner.text(0.025, 0.26, sub_text,
                 fontsize=9.1, fontweight="bold", color=_PRINT["ink"], transform=banner.transAxes, va="center")
     if data.verify_badge:
-        banner.text(0.975, 0.50, _clip_line(data.verify_badge, 32), fontsize=8.3, fontweight="bold",
+        badge_loc = _localize_phrase(data.verify_badge, lang)
+        banner.text(0.975, 0.50, _clip_line(badge_loc, 34), fontsize=8.1, fontweight="bold",
                     color=_PRINT["badge_fg"], ha="right", va="center",
                     bbox=dict(boxstyle="round,pad=0.35", facecolor=_PRINT["badge_bg"],
                               edgecolor="#86EFAC", lw=0.8),
                     transform=banner.transAxes)
 
     # 2-column Specification Summary Table with cell wrapping (zero overflow)
-    spec_rows = data.spec_summary or [("Design", data.title), ("Domain", data.domain.upper())]
+    spec_rows = data.spec_summary or [
+        (_pt("fallback_design", lang), title_loc),
+        (_pt("fallback_domain", lang), data.domain.upper()),
+    ]
     half = (len(spec_rows) + 1) // 2
     left_s = spec_rows[:half]
     right_s = spec_rows[half:]
@@ -539,7 +1022,7 @@ def _build_cover_and_bom_pages(data: PDFReportData) -> list[Figure]:
     spec_y = spec_top - spec_h
     ax_sp = fig.add_axes([0.065, spec_y, 0.87, spec_h])
     ax_sp.axis("off")
-    ax_sp.text(0.0, 1.03, "Design Specification", fontsize=9.5, fontweight="bold",
+    ax_sp.text(0.0, 1.03, _pt("design_spec", lang), fontsize=9.5, fontweight="bold",
                color=_PRINT["accent"], transform=ax_sp.transAxes, va="bottom")
     stbl = ax_sp.table(
         cellText=table_rows,
@@ -585,14 +1068,14 @@ def _build_cover_and_bom_pages(data: PDFReportData) -> list[Figure]:
 
     # Vector Circuit Schematic + Height-Aware Paginated BOM
     bom_rows = data.schematic.bom if data.schematic is not None else []
-    wrapped_bom = [_wrap_bom_row(r) for r in bom_rows]
+    wrapped_bom = [_wrap_bom_row(r, lang=lang) for r in bom_rows]
     if data.schematic is not None:
         sch_h = 0.238
         sch_y = cli_y - sch_h - 0.028
         ax_sch = fig.add_axes([0.065, sch_y, 0.87, sch_h])
-        fig.text(0.065, sch_y + sch_h + 0.005, "Circuit Schematic (Vector)",
+        fig.text(0.065, sch_y + sch_h + 0.005, _pt("schematic_title", lang),
                  fontsize=9.5, fontweight="bold", color=_PRINT["accent"])
-        _draw_schematic_vector(ax_sch, data.schematic)
+        _draw_schematic_vector(ax_sch, data.schematic, lang=lang)
 
         bom_top = sch_y - 0.026
         bom_bot = 0.062
@@ -614,7 +1097,7 @@ def _build_cover_and_bom_pages(data: PDFReportData) -> list[Figure]:
         bom_rest = wrapped_bom[split_idx:]
         if bom_first:
             ax_bom = fig.add_axes([0.065, bom_bot, 0.87, bom_avail_h])
-            _draw_bom_table(ax_bom, bom_first, ax_height_in=bom_avail_in)
+            _draw_bom_table(ax_bom, bom_first, ax_height_in=bom_avail_in, lang=lang)
         pages.append(fig)
 
         # Overflow BOM pages sized dynamically by wrapped row height
@@ -634,16 +1117,17 @@ def _build_cover_and_bom_pages(data: PDFReportData) -> list[Figure]:
                     break
             bf = _new_page()
             ax_b2 = bf.add_axes([0.065, 0.075, 0.87, ov_h])
-            _draw_bom_table(ax_b2, chunk, ax_height_in=ov_in, heading="Bill of Materials (Continued)")
+            _draw_bom_table(ax_b2, chunk, ax_height_in=ov_in, heading=_pt("bom_cont", lang), lang=lang)
             pages.append(bf)
     else:
         # Digital IIR/FIR: place network description cleanly on cover page
         note_h = max(0.20, cli_y - 0.085)
         ax_note = fig.add_axes([0.065, 0.070, 0.87, note_h])
         ax_note.axis("off")
-        ax_note.text(0.0, 0.98, "Filter Realization Summary", fontsize=9.5,
+        ax_note.text(0.0, 0.98, _pt("realization_summary", lang), fontsize=9.5,
                      fontweight="bold", color=_PRINT["accent"], va="top", transform=ax_note.transAxes)
-        txt = data.network_details or f"{data.title}\nDigital domain realization (no analog LC/op-amp schematic)."
+        raw_txt = data.network_details or f"{title_loc}\n{_pt('digital_no_sch', lang)}"
+        txt = _localize_network_report(raw_txt, lang)
         wrapped = "\n".join(textwrap.fill(ln, width=92) for ln in txt.splitlines())
         ax_note.text(0.0, 0.90, wrapped, fontsize=7.9, family="monospace",
                      color=_PRINT["ink"], va="top", transform=ax_note.transAxes)
@@ -666,7 +1150,7 @@ def _style_print_ax(ax, *, polar: bool = False) -> None:
     ax.grid(True, which="both", color=_PRINT["grid"], linewidth=0.65)
 
 
-def _build_bode_page(data: PDFReportData) -> Figure | None:
+def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
     """Page 2: Full printable vector S-Parameters / Bode Analysis."""
     if data.f_hz is None or data.s21_db is None:
         return None
@@ -682,10 +1166,10 @@ def _build_bode_page(data: PDFReportData) -> Figure | None:
 
     if data.base_s21_db is not None:
         ax_mag.plot(x, data.base_s21_db, color=_PRINT["base"], lw=1.2, alpha=0.8,
-                    ls="-", label="Base S21 (ideal)", zorder=2)
+                    ls="-", label=_pt("base_s21", lang), zorder=2)
     if data.base_s11_db is not None:
         ax_mag.plot(x, data.base_s11_db, color=_PRINT["base"], lw=1.0, alpha=0.7,
-                    ls="--", label="Base S11 (ideal)", zorder=2)
+                    ls="--", label=_pt("base_s11", lang), zorder=2)
     lbl = "S21 (dB)" if data.s11_db is not None else "|H(f)| (dB)"
     ax_mag.plot(x, data.s21_db, color=_PRINT["s21"], lw=1.8, label=lbl, zorder=4)
     if data.s11_db is not None:
@@ -699,8 +1183,9 @@ def _build_bode_page(data: PDFReportData) -> Figure | None:
         target_lo = min(p5_mag - 12.0, max(-100.0, min_mag - 6.0))
         y_lo = max(-100.0, min(-60.0, math.floor(target_lo / 5.0) * 5.0))
         ax_mag.set_ylim(y_lo, y_top)
-    ax_mag.set_ylabel("Magnitude (dB)", fontsize=9)
-    ax_mag.set_title(_clip_line(f"Frequency Response / S-Parameters — {data.title}", 72),
+    ax_mag.set_ylabel(_pt("mag_ylabel", lang), fontsize=9)
+    title_loc = _localize_phrase(data.title, lang)
+    ax_mag.set_title(_clip_line(_pt("bode_title", lang, title=title_loc), 72),
                      fontsize=10.2, fontweight="bold", pad=8)
     ax_mag.legend(loc="lower left", fontsize=8, framealpha=0.92, edgecolor=_PRINT["hairline"])
     _style_print_ax(ax_mag)
@@ -748,10 +1233,10 @@ def _build_bode_page(data: PDFReportData) -> Figure | None:
             )
 
     if data.base_phase_deg is not None:
-        ax_ph.plot(x, data.base_phase_deg, color=_PRINT["base"], lw=1.1, ls="--", label="Base Phase")
+        ax_ph.plot(x, data.base_phase_deg, color=_PRINT["base"], lw=1.1, ls="--", label=_pt("base_phase", lang))
     if data.phase_deg is not None:
-        ax_ph.plot(x, data.phase_deg, color=_PRINT["phase"], lw=1.4, label="Phase (deg)")
-    ax_ph.set_ylabel("Phase (deg)", fontsize=9)
+        ax_ph.plot(x, data.phase_deg, color=_PRINT["phase"], lw=1.4, label=_pt("phase_ylabel", lang))
+    ax_ph.set_ylabel(_pt("phase_ylabel", lang), fontsize=9)
     _style_print_ax(ax_ph)
 
     if data.group_delay_s is not None:
@@ -766,9 +1251,9 @@ def _build_bode_page(data: PDFReportData) -> Figure | None:
             bgd = np.asarray(data.base_gd_s, dtype=float)
             if lo is not None and hi is not None:
                 bgd = np.clip(bgd, lo, hi)
-            ax_gd.plot(x, bgd * gd_mul, color=_PRINT["base"], lw=1.1, ls="--", label="Base Delay")
-        ax_gd.plot(x, gd * gd_mul, color=_PRINT["gd"], lw=1.4, label=f"Delay ({gd_unit})")
-        ax_gd.set_ylabel(f"Delay ({gd_unit})", fontsize=9)
+            ax_gd.plot(x, bgd * gd_mul, color=_PRINT["base"], lw=1.1, ls="--", label=_pt("base_delay", lang))
+        ax_gd.plot(x, gd * gd_mul, color=_PRINT["gd"], lw=1.4, label=_pt("delay_ylabel", lang, unit=gd_unit))
+        ax_gd.set_ylabel(_pt("delay_ylabel", lang, unit=gd_unit), fontsize=9)
     _style_print_ax(ax_gd)
 
     if data.log_freq and np.all(x > 0):
@@ -780,11 +1265,11 @@ def _build_bode_page(data: PDFReportData) -> Figure | None:
             for ax in (ax_mag, ax_ph, ax_gd):
                 ax.axvline(xc, color=_PRINT["muted"], ls="--", lw=0.9, alpha=0.75)
 
-    ax_gd.set_xlabel(f"Frequency ({f_unit})", fontsize=9)
+    ax_gd.set_xlabel(_pt("freq_xlabel", lang, unit=f_unit), fontsize=9)
     return fig
 
 
-def _build_rf_and_time_page(data: PDFReportData) -> Figure:
+def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
     """Page 3: 2×2 grid — Smith Chart, Polar, Pole-Zero/FIR Taps, and Time Domain."""
     fig = _new_page()
     gs = fig.add_gridspec(2, 2, left=0.095, right=0.905, top=0.902, bottom=0.140,
@@ -812,21 +1297,21 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
     if data.base_s11_complex is not None:
         g = np.asarray(data.base_s11_complex, dtype=complex)
         ok = np.isfinite(g)
-        ax_sm.plot(g.real[ok], g.imag[ok], color=_PRINT["base"], lw=1.0, label="Base S11")
+        ax_sm.plot(g.real[ok], g.imag[ok], color=_PRINT["base"], lw=1.0, label=_pt("base_s11_short", lang))
     if data.s11_complex is not None:
         g = np.asarray(data.s11_complex, dtype=complex)
         ok = np.isfinite(g)
         ax_sm.plot(g.real[ok], g.imag[ok], color=_PRINT["s11"], lw=1.5, label="S11")
         ax_sm.legend(loc="upper right", fontsize=7, framealpha=0.9)
     else:
-        ax_sm.text(0.0, -0.35, "Smith chart applies to Passive LC ladders",
-                   ha="center", va="center", fontsize=7.5, color=_PRINT["muted"])
+        ax_sm.text(0.0, -0.35, _pt("smith_na", lang),
+                   ha="center", va="center", fontsize=7.2, color=_PRINT["muted"])
     ax_sm.set_xlim(-1.08, 1.08)
     ax_sm.set_ylim(-1.08, 1.08)
     ax_sm.set_aspect("equal")
     ax_sm.set_xlabel("Re(Γ)", fontsize=8)
     ax_sm.set_ylabel("Im(Γ)", fontsize=8)
-    ax_sm.set_title(f"Smith Chart (R0 = {data.r0:g} Ω)", fontsize=9.2, fontweight="bold")
+    ax_sm.set_title(_pt("smith_title", lang, r0=data.r0), fontsize=9.2, fontweight="bold")
     _style_print_ax(ax_sm)
     ax_sm.grid(False)
 
@@ -840,7 +1325,7 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
             i = int(np.argmin(np.abs(data.f_hz - data.cutoff_hz)))
             ax_pol.plot(theta[i], mag[i], marker="o", ms=5.5, color=_PRINT["phase"], label="fc")
             ax_pol.legend(loc="upper right", fontsize=7)
-    ax_pol.set_title("Polar Response H(jω)", fontsize=9.2, fontweight="bold", pad=12)
+    ax_pol.set_title(_pt("polar_title", lang), fontsize=9.2, fontweight="bold", pad=12)
     _style_print_ax(ax_pol, polar=True)
 
     # 3. Pole-Zero Map or FIR Taps (Bottom-Left)
@@ -850,9 +1335,9 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
         ml, sl, _ = ax_pz.stem(n, data.fir_taps, basefmt=" ")
         sl.set_color(_PRINT["s21"])
         ml.set_color(_PRINT["phase"])
-        ax_pz.set_title(f"FIR Impulse Taps ({len(data.fir_taps)}, {data.fir_window})",
+        ax_pz.set_title(_pt("fir_title", lang, n=len(data.fir_taps), win=data.fir_window),
                         fontsize=9.2, fontweight="bold")
-        ax_pz.set_xlabel("Sample n", fontsize=8)
+        ax_pz.set_xlabel(_pt("sample_xlabel", lang), fontsize=8)
         ax_pz.set_ylabel("h[n]", fontsize=8)
         _style_print_ax(ax_pz)
     else:
@@ -874,10 +1359,10 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
         p_s = poles / pz_scale
         z_s = zeros / pz_scale
         if len(p_s):
-            ax_pz.scatter(p_s.real, p_s.imag, marker="x", s=55, lw=1.5, color=_PRINT["phase"], label="Poles")
+            ax_pz.scatter(p_s.real, p_s.imag, marker="x", s=55, lw=1.5, color=_PRINT["phase"], label=_pt("poles", lang))
         if len(z_s):
             ax_pz.scatter(z_s.real, z_s.imag, marker="o", s=50, lw=1.4,
-                          facecolors="none", edgecolors=_PRINT["s21"], label="Zeros")
+                          facecolors="none", edgecolors=_PRINT["s21"], label=_pt("zeros", lang))
         ax_pz.axhline(0, color=_PRINT["spine"], lw=0.8)
         ax_pz.axvline(0, color=_PRINT["spine"], lw=0.8)
         if rad:
@@ -885,9 +1370,9 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
             r_s = rad / pz_scale
             ax_pz.plot(r_s * np.cos(t), r_s * np.sin(t), color=_PRINT["muted"], ls=":", lw=0.9)
         ax_pz.set_aspect("equal", adjustable="datalim")
-        ax_pz.set_xlabel("Re(z)" if data.pz_domain == "z" else f"Real (σ, {pz_unit})", fontsize=8)
-        ax_pz.set_ylabel("Im(z)" if data.pz_domain == "z" else f"Imag (jω, {pz_unit})", fontsize=8)
-        ax_pz.set_title(f"{data.pz_domain}-Plane Pole-Zero Map", fontsize=9.2, fontweight="bold")
+        ax_pz.set_xlabel("Re(z)" if data.pz_domain == "z" else _pt("pz_real", lang, unit=pz_unit), fontsize=8)
+        ax_pz.set_ylabel("Im(z)" if data.pz_domain == "z" else _pt("pz_imag", lang, unit=pz_unit), fontsize=8)
+        ax_pz.set_title(_pt("pz_title", lang, dom=data.pz_domain), fontsize=9.2, fontweight="bold")
         if len(poles) or len(zeros):
             ax_pz.legend(loc="upper right", fontsize=7)
         _style_print_ax(ax_pz)
@@ -900,9 +1385,9 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
             data.imp_t[-1] if (data.imp_t is not None and len(data.imp_t)) else 0.0,
         ))
         scale, unit = _time_scale_unit(t_max)
-        ln_step, = ax_tm.plot(data.step_t * scale, data.step_y, color=_PRINT["s21"], lw=1.5, label="Step")
-        ax_tm.set_ylabel("Step Response", fontsize=8, color=_PRINT["s21"])
-        ax_tm.set_xlabel(f"Time ({unit})", fontsize=8)
+        ln_step, = ax_tm.plot(data.step_t * scale, data.step_y, color=_PRINT["s21"], lw=1.5, label=_pt("step_lbl", lang))
+        ax_tm.set_ylabel(_pt("step_ylabel", lang), fontsize=8, color=_PRINT["s21"])
+        ax_tm.set_xlabel(_pt("time_xlabel", lang, unit=unit), fontsize=8)
         _style_print_ax(ax_tm)
         legend_handles = [ln_step]
         if data.imp_t is not None and data.imp_y is not None and len(data.imp_t):
@@ -911,15 +1396,15 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
             if peak_imp > 0.0 and (peak_imp >= 1e4 or peak_imp < 1e-2):
                 imp_exp = int(math.floor(math.log10(peak_imp)))
                 imp_div = 10.0 ** imp_exp
-                imp_ylabel = f"Impulse / Ringing ({_pow10_label(imp_exp)})"
+                imp_ylabel = _pt("imp_ylabel_scaled", lang, scale=_pow10_label(imp_exp))
             else:
                 imp_div = 1.0
-                imp_ylabel = "Impulse / Ringing"
+                imp_ylabel = _pt("imp_ylabel", lang)
 
             ax_imp = ax_tm.twinx()
             ln_imp, = ax_imp.plot(
                 data.imp_t * scale, imp_arr / imp_div,
-                color=_PRINT["phase"], lw=1.2, alpha=0.88, label="Impulse",
+                color=_PRINT["phase"], lw=1.2, alpha=0.88, label=_pt("imp_lbl", lang),
             )
             legend_handles.append(ln_imp)
             ax_imp.axhline(0.0, color=_PRINT["phase"], lw=0.5, ls=":", alpha=0.45)
@@ -939,9 +1424,13 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
                     )
                 # Place compact 2-line ringing summary cleanly BELOW the subplot x-axis
                 # so it never overlaps any curve, negative lobe marker, or axis ticks.
-                ring_line1 = f"Filter Ringing ({ring.severity}): 1st lobe {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% energy"
+                sev_lbl = _PDF_RU.get(f"sev_{ring.severity}", ring.severity) if lang == "ru" else ring.severity
+                ring_line1 = _pt(
+                    "ring_line1", lang,
+                    sev=sev_lbl, lobe=ring.ringing_ratio_pct, energy=ring.ringing_energy_pct,
+                )
                 if ring.pre_ringing_pct >= 0.5:
-                    ring_line1 += f" · pre {ring.pre_ringing_pct:.1f}%"
+                    ring_line1 += _pt("ring_pre", lang, pre=ring.pre_ringing_pct)
                 ring_parts2: list[str] = []
                 if ring.ringing_freq_hz is not None and ring.ringing_freq_hz > 0.0:
                     rf_div, rf_u = _freq_scale_unit(np.array([ring.ringing_freq_hz]), ring.ringing_freq_hz)
@@ -949,12 +1438,12 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
                 if ring.settling_time_s is not None and ring.settling_time_s > 0.0:
                     st_mul, st_u = _time_scale_unit(ring.settling_time_s)
                     band_pct = int(round(ring.settle_band * 100.0))
-                    ring_parts2.append(f"±{band_pct}% settle {ring.settling_time_s * st_mul:.3g} {st_u}")
+                    ring_parts2.append(_pt("ring_settle", lang, pct=band_pct, val=ring.settling_time_s * st_mul, unit=st_u))
                 ring_caption = ring_line1 + ("\n" + " · ".join(ring_parts2) if ring_parts2 else "")
                 ax_tm.text(
                     0.50, -0.22, ring_caption,
                     transform=ax_tm.transAxes, ha="center", va="top",
-                    fontsize=6.5, fontweight="bold", color=_PRINT["ink"],
+                    fontsize=6.4, fontweight="bold", color=_PRINT["ink"],
                     bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF5F5",
                               edgecolor=_PRINT["phase"], lw=0.65, alpha=0.96),
                     zorder=7,
@@ -965,30 +1454,32 @@ def _build_rf_and_time_page(data: PDFReportData) -> Figure:
             legend_handles, [h.get_label() for h in legend_handles],
             loc="upper right", fontsize=6.8, framealpha=0.92, edgecolor=_PRINT["hairline"],
         )
-        ax_tm.set_title("Time-Domain Step & Impulse Ringing", fontsize=9.2, fontweight="bold", pad=8)
+        ax_tm.set_title(_pt("time_title", lang), fontsize=9.0, fontweight="bold", pad=8)
     else:
-        ax_tm.text(0.5, 0.5, "Time-domain response unavailable", ha="center", va="center",
+        ax_tm.text(0.5, 0.5, _pt("time_na", lang), ha="center", va="center",
                    fontsize=8, color=_PRINT["muted"], transform=ax_tm.transAxes)
-        ax_tm.set_title("Time-Domain Response", fontsize=9.2, fontweight="bold")
+        ax_tm.set_title(_pt("time_title_short", lang), fontsize=9.2, fontweight="bold")
         _style_print_ax(ax_tm)
 
     return fig
 
 
-def _build_logs_pages(data: PDFReportData) -> list[Figure]:
+def _build_logs_pages(data: PDFReportData, lang: str) -> list[Figure]:
     """Page 4+: Network realization details and complete auto-paginated App Logs."""
     sections: list[tuple[str, list[str]]] = []
     if data.network_details.strip():
+        net_text = _localize_network_report(data.network_details.rstrip(), lang)
         wrapped_net: list[str] = []
-        for raw in data.network_details.rstrip().splitlines():
+        for raw in net_text.splitlines():
             wrapped_net.extend(textwrap.wrap(raw, width=96, replace_whitespace=False) or [""])
-        sections.append(("Network Realization & Element Report", wrapped_net))
+        sections.append((_pt("net_report", lang), wrapped_net))
 
-    log_body = data.logs_text.strip() or "(No application log entries recorded.)"
+    raw_logs = data.logs_text.strip()
+    log_body = _localize_logs(raw_logs, lang) if raw_logs else _pt("logs_empty", lang)
     wrapped_logs: list[str] = []
     for raw in log_body.splitlines():
         wrapped_logs.extend(textwrap.wrap(raw, width=96, replace_whitespace=False) or [""])
-    sections.append(("Application Logs & Verification History", wrapped_logs))
+    sections.append((_pt("logs_title", lang), wrapped_logs))
 
     # Flatten into tagged display lines for clean pagination
     flat: list[tuple[str, str]] = []
@@ -1011,7 +1502,7 @@ def _build_logs_pages(data: PDFReportData) -> list[Figure]:
         dy = 0.0165
         count = 0
         if page_chunk > 0 and flat[idx][0] != "HEADER":
-            ax.text(0.0, y, "Application Logs (Continued)", fontsize=9.5,
+            ax.text(0.0, y, _pt("logs_cont", lang), fontsize=9.5,
                     fontweight="bold", color=_PRINT["accent"], va="top", transform=ax.transAxes)
             y -= dy * 1.6
             count += 2
@@ -1048,6 +1539,7 @@ def export_pdf_report(data: PDFReportData, path: str | Path) -> Path:
     If ``path`` is an existing directory, a timestamped filename
     ``<project_name>_YYYYMMDD_HHMMSS.pdf`` is generated inside it automatically.
     """
+    lang = _norm_lang(data.language)
     dest = Path(path)
     if dest.exists() and dest.is_dir():
         stem = data.project_name or "filterbench_report"
@@ -1057,38 +1549,47 @@ def export_pdf_report(data: PDFReportData, path: str | Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     timestamp = data.generated_at or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    title_loc = _localize_phrase(data.title, lang)
+
+    pdf_rc = {
+        "pdf.fonttype": 42,  # Embed TrueType outlines for crisp Latin + Cyrillic + Greek glyphs
+        "font.sans-serif": ["DejaVu Sans"],
+        "font.monospace": ["DejaVu Sans Mono"],
+    }
 
     pages: list[Figure] = []
-    pages.extend(_build_cover_and_bom_pages(data))
-    bode_fig = _build_bode_page(data)
-    if bode_fig is not None:
-        pages.append(bode_fig)
-    pages.append(_build_rf_and_time_page(data))
-    pages.extend(_build_logs_pages(data))
-
-    total = len(pages)
-    for page_idx, fig in enumerate(pages, start=1):
-        _stamp_chrome(
-            fig,
-            project_name=data.project_name,
-            title=data.title,
-            timestamp=timestamp,
-            page_num=page_idx,
-            total_pages=total,
-            is_cover=(page_idx == 1),
-        )
-
     fd, tmp_name = tempfile.mkstemp(prefix=".fb_report_", suffix=".pdf", dir=str(dest.parent))
     os.close(fd)
     try:
-        with PdfPages(tmp_name) as pdf:
-            for fig in pages:
-                pdf.savefig(fig, dpi=150, facecolor=_PRINT["paper"])
-            meta = pdf.infodict()
-            meta["Title"] = f"FilterBench Report — {data.title}"
-            meta["Author"] = f"FilterBench v{__version__}"
-            meta["Subject"] = f"Filter Synthesis, Schematic, BOM, S-Parameters & Logs ({data.project_name})"
-            meta["Creator"] = f"FilterBench v{__version__}"
+        with rc_context(pdf_rc):
+            pages.extend(_build_cover_and_bom_pages(data, lang))
+            bode_fig = _build_bode_page(data, lang)
+            if bode_fig is not None:
+                pages.append(bode_fig)
+            pages.append(_build_rf_and_time_page(data, lang))
+            pages.extend(_build_logs_pages(data, lang))
+
+            total = len(pages)
+            for page_idx, fig in enumerate(pages, start=1):
+                _stamp_chrome(
+                    fig,
+                    project_name=data.project_name,
+                    title=title_loc,
+                    timestamp=timestamp,
+                    page_num=page_idx,
+                    total_pages=total,
+                    is_cover=(page_idx == 1),
+                    lang=lang,
+                )
+
+            with PdfPages(tmp_name) as pdf:
+                for fig in pages:
+                    pdf.savefig(fig, dpi=150, facecolor=_PRINT["paper"])
+                meta = pdf.infodict()
+                meta["Title"] = _pt("meta_title", lang, title=title_loc)
+                meta["Author"] = f"FilterBench v{__version__}"
+                meta["Subject"] = _pt("meta_subject", lang, project=data.project_name)
+                meta["Creator"] = f"FilterBench v{__version__}"
         os.replace(tmp_name, dest)
     except Exception:
         try:
