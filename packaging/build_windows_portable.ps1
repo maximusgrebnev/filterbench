@@ -47,6 +47,10 @@ if ($UseUv) {
 $Version = (& $PyExe -c "import filterbench; print(filterbench.__version__)").Trim()
 Write-Host "Package version: v$Version" -ForegroundColor Green
 
+$IconPath = Join-Path $RepoRoot "src\filterbench\ui\assets\filterbench_icon.ico"
+if (-not (Test-Path $IconPath)) { throw "Monochrome Windows icon not found: $IconPath" }
+Write-Host "App icon       : $IconPath" -ForegroundColor Green
+
 # 2. Optional test gate
 if (-not $SkipTests) {
     Write-Host "[2/4] Running portable runtime & core smoke tests..." -ForegroundColor Yellow

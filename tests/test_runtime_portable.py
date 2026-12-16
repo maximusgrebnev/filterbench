@@ -28,6 +28,27 @@ def test_windows_ico_asset_is_valid_multiresolution():
         dims.append(256 if w == 0 else w)
     assert dims == [16, 24, 32, 48, 64, 128, 256]
 
+    # Verify the Windows .exe .ico asset itself uses the monochrome icon (R ≈ G ≈ B)
+    from PySide6.QtGui import QImage
+    off_256 = struct.unpack_from("<BBBBHHII", raw, 6 + 16 * 6)
+    img = QImage.fromData(raw[off_256[7]: off_256[7] + off_256[6]], "PNG")
+    assert not img.isNull() and img.width() == 256 and img.height() == 256
+    for y in range(0, 256, 4):
+        for x in range(0, 256, 4):
+            c = img.pixelColor(x, y)
+            if c.alpha() >= 64:
+                assert max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) <= 10
+
+
+def test_windows_version_info_matches_package_version():
+    """packaging/version_info.txt stays synchronized with filterbench.__version__."""
+    from filterbench import __version__
+
+    root = Path(__file__).resolve().parents[1]
+    ver_txt = (root / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    assert f"StringStruct('ProductVersion', '{__version__}')" in ver_txt
+    assert f"StringStruct('FileVersion', '{__version__}.0')" in ver_txt
+
 
 def test_portable_mode_stores_settings_and_presets_next_to_exe(tmp_path, monkeypatch):
     """When frozen, settings.json, presets.json, and mplconfig live in <exe_dir>/FilterBench_Data."""

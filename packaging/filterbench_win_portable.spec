@@ -40,7 +40,9 @@ datas += collect_data_files("matplotlib", includes=["mpl-data/**/*"])
 hiddenimports = [
     "filterbench",
     "filterbench.cli",
+    "filterbench.ftr_import",
     "filterbench.runtime",
+    "filterbench.ui.i18n",
     "filterbench.ui.main_window",
     "filterbench.ui.plot_canvas",
     "filterbench.ui.schematic_widget",
@@ -120,6 +122,8 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+if sys.platform == "win32" and not ICON_ICO.is_file():
+    raise FileNotFoundError(f"Required Windows monochrome icon missing: {ICON_ICO}")
 icon_arg = str(ICON_ICO) if (sys.platform == "win32" and ICON_ICO.is_file()) else None
 version_arg = str(VERSION_FILE) if (sys.platform == "win32" and VERSION_FILE.is_file()) else None
 

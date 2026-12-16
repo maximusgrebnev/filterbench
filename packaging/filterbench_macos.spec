@@ -19,7 +19,7 @@ ICON_ICNS = ASSETS / "filterbench_icon.icns"
 # Read version directly from pyproject.toml so Info.plist always matches package metadata
 _pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 _m = re.search(r'^version\s*=\s*"([^"]+)"', _pyproject, re.M)
-APP_VERSION = os.environ.get("FILTERBENCH_VERSION", _m.group(1) if _m else "0.1.1").strip()
+APP_VERSION = os.environ.get("FILTERBENCH_VERSION", _m.group(1) if _m else "0.1.2").strip()
 APP_NAME = "FilterBench"
 
 datas = [
