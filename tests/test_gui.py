@@ -2374,6 +2374,57 @@ def test_export_remembers_last_export_folder_across_exports_and_restarts(qapp, t
         w2.deleteLater()
 
 
+def test_gui_independent_inds_and_caps_eseries_exact(qapp):
+    """Selecting Caps E-Ser = E24 while Inds E-Ser = Exact (Ideal) must keep every
+    inductor at its exact ideal value and snap only capacitors (and vice versa)."""
+    from filterbench.eseries import nearest
+
+    w = FilterBenchWindow(prompt_on_close=False)
+    try:
+        w.cb_domain.setCurrentIndex(w.cb_domain.findData("analog"))
+        w.cb_approx.setCurrentIndex(w.cb_approx.findData("chebyshev1"))
+        w.cb_type.setCurrentIndex(w.cb_type.findData("bandpass"))
+        w.sp_order.setValue(4)
+        w.sp_cutoff.setValue(24e6)
+        w.sp_cutoff2.setValue(37e6)
+        w.sp_rp.setValue(0.1)
+        w.cb_analog_mode.setCurrentIndex(w.cb_analog_mode.findData("lc_coupled_shunt_c"))
+        w.sp_r0.setValue(50.0)
+
+        # Case 1: Inds = Exact (None), Caps = E24
+        w.cb_eseries_l.setCurrentIndex(w.cb_eseries_l.findData(None))
+        w.cb_eseries_c.setCurrentIndex(w.cb_eseries_c.findData("E24"))
+        w.on_design()
+
+        assert w._last_lc_ideal is not None and w._last_lc_real is not None
+        for orig, real in zip(w._last_lc_ideal.elements, w._last_lc_real.elements):
+            if orig.kind.startswith("L_"):
+                assert real.value == pytest.approx(orig.value, rel=1e-12)
+            else:
+                exp_c, _ = nearest(orig.value, "E24")
+                assert real.value == pytest.approx(exp_c, rel=1e-12)
+        # BOM status shows Exact for inductors and (E24) for capacitors
+        bom_l_status = [r.delta_status for r in w._last_doc.bom if r.unit == "H"]
+        bom_c_status = [r.delta_status for r in w._last_doc.bom if r.unit == "F"]
+        assert bom_l_status and all(s == "Exact" for s in bom_l_status)
+        assert bom_c_status and all("(E24)" in s for s in bom_c_status)
+
+        # Case 2: Inds = E12, Caps = Exact (None)
+        w.cb_eseries_l.setCurrentIndex(w.cb_eseries_l.findData("E12"))
+        w.cb_eseries_c.setCurrentIndex(w.cb_eseries_c.findData(None))
+        w.on_design()
+        for orig, real in zip(w._last_lc_ideal.elements, w._last_lc_real.elements):
+            if orig.kind.startswith("L_"):
+                exp_l, _ = nearest(orig.value, "E12")
+                assert real.value == pytest.approx(exp_l, rel=1e-12)
+            else:
+                assert real.value == pytest.approx(orig.value, rel=1e-12)
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+
 
 
 

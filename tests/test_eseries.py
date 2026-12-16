@@ -196,3 +196,45 @@ def test_rounded_ladder_still_verifies_as_butterworth_shape():
 def test_element_rounding_describe_runs():
     e = ElementRounding("L_series", 4.63e-6, 4.7e-6, 1.51)
     assert "L_series" in e.describe()
+
+
+def test_independent_series_l_and_series_c_with_none_keeps_other_exact():
+    """Passing series_l=None, series_c='E24' must leave inductors exact (NOT snap
+    them to the default E24), and series_l='E12', series_c=None must leave caps exact."""
+    from filterbench.lc_coupled import coupled_shunt_c_bandpass
+    from filterbench.lc_elliptic import stopband_lc_ladder
+
+    # 1. Pure L_series / C_series / C_shunt (24-37 MHz Coupled Shunt-C)
+    lad = coupled_shunt_c_bandpass("chebyshev1", 4, 50.0, 24e6, 37e6, rp_db=0.1).ladder
+
+    caps_only, rep_c = round_ladder(lad, series_l=None, series_c="E24")
+    assert rep_c.series == "L:exact/C:E24"
+    assert "nan" not in rep_c.describe().lower()
+    for orig, snapped in zip(lad.elements, caps_only.elements):
+        if orig.kind.startswith("L_"):
+            assert snapped.value == orig.value
+        else:
+            exp, _ = nearest(orig.value, "E24")
+            assert snapped.value == pytest.approx(exp, rel=1e-12)
+
+    inds_only, rep_l = round_ladder(lad, series_l="E12", series_c=None)
+    assert rep_l.series == "L:E12/C:exact"
+    for orig, snapped in zip(lad.elements, inds_only.elements):
+        if orig.kind.startswith("L_"):
+            exp, _ = nearest(orig.value, "E12")
+            assert snapped.value == pytest.approx(exp, rel=1e-12)
+        else:
+            assert snapped.value == orig.value
+
+    # 2. Composite resonant tanks (LpCp_series: value=L, value2=C)
+    el7 = stopband_lc_ladder(7, "elliptic", "lowpass", 50.0, 58e6, rp_db=0.08, rs_db=50.0)
+    el_caps_only, _ = round_ladder(el7, series_l=None, series_c="E24")
+    for orig, snapped in zip(el7.elements, el_caps_only.elements):
+        if orig.value2:
+            assert snapped.value == orig.value  # tank L untouched
+            exp_c, _ = nearest(orig.value2, "E24")
+            assert snapped.value2 == pytest.approx(exp_c, rel=1e-12)
+        else:
+            exp_c, _ = nearest(orig.value, "E24")
+            assert snapped.value == pytest.approx(exp_c, rel=1e-12)
+

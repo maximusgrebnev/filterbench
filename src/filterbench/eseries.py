@@ -117,7 +117,12 @@ class RoundingReport:
 
     def describe(self) -> str:
         tol = SERIES_TOLERANCE_PCT.get(self.series, float("nan"))
-        lines = [f"E-series rounding ({self.series}, ±{tol:g}% parts):"]
+        hdr = (
+            f"E-series rounding ({self.series}):"
+            if math.isnan(tol)
+            else f"E-series rounding ({self.series}, ±{tol:g}% parts):"
+        )
+        lines = [hdr]
         lines.extend(e.describe() for e in self.elements)
         lines.append(f"  max element deviation: {self.max_abs_deviation_pct:.2f} %")
         fc = "n/a" if math.isnan(self.fc_shift_pct) else f"{self.fc_shift_pct:+.2f} %"
@@ -129,15 +134,19 @@ class RoundingReport:
         return "\n".join(lines)
 
 
-def round_ladder(ladder, series: str = "E24", *,
+def round_ladder(ladder, series: str | None = None, *,
                  series_l: str | None = None,
                  series_c: str | None = None):
     """Round elements of *ladder* to IEC E-series; return ``(ladder, report)``.
 
-    By default both inductors and capacitors round to ``series``.  Pass
-    ``series_l`` and/or ``series_c`` (e.g. ``series_l="E12", series_c="E96"``
-    or ``"exact"`` to leave one kind unrounded) for independent coil/capacitor
-    part selection.  All parasitic/Q fields on each ``LCElement`` are preserved.
+    * Positional ``series`` (e.g. ``round_ladder(lad, "E24")``) rounds both
+      inductors and capacitors to that series (or defaults both to ``"E24"``
+      when no series argument is passed).
+    * Keyword ``series_l`` / ``series_c`` select independent coil/capacitor
+      series (e.g. ``round_ladder(lad, series_l=None, series_c="E24")`` leaves
+      inductors exact while snapping capacitors to E24; ``"exact"`` and ``None``
+      both mean unrounded when ``series`` is omitted).
+    All parasitic/Q fields on each ``LCElement`` are preserved.
     """
     from dataclasses import replace as _dc_replace
     from .lc import LCLadder
@@ -145,8 +154,14 @@ def round_ladder(ladder, series: str = "E24", *,
     if not ladder.elements:
         raise ValueError("cannot round an empty ladder")
 
-    sl = series if series_l is None else series_l
-    sc = series if series_c is None else series_c
+    if series is None and series_l is None and series_c is None:
+        sl = sc = "E24"
+    elif series is not None:
+        sl = series if series_l is None else series_l
+        sc = series if series_c is None else series_c
+    else:
+        sl = "exact" if series_l is None else series_l
+        sc = "exact" if series_c is None else series_c
 
     def _snap(val: float, ser: str) -> tuple[float, float]:
         if ser == "exact":

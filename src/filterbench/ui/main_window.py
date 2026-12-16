@@ -5414,7 +5414,11 @@ class FilterBenchWindow(QMainWindow):
             ser_l = self.cb_eseries_l.currentData()
             ser_c = self.cb_eseries_c.currentData()
             if ser_l is not None or ser_c is not None:
-                real_lad, rep = round_ladder(real_lad, series_l=ser_l, series_c=ser_c)
+                real_lad, rep = round_ladder(
+                    real_lad,
+                    series_l=ser_l or "exact",
+                    series_c=ser_c or "exact",
+                )
                 extra_notes.append(
                     f"E-series snapping (L={ser_l or 'Exact'}, C={ser_c or 'Exact'}): "
                     f"max Δ = {rep.max_abs_deviation_pct:.2f}%, "
