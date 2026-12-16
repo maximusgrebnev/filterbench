@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FilterBench
+GenericName=RF & Analog Filter Workbench
+GenericName[ru]=Среда синтеза ВЧ и аналоговых фильтров
+Comment=Verification-first RF, analog LC, active op-amp & digital IIR/FIR filter synthesis workbench
+Comment[ru]=Инженерная среда синтеза и верификации ВЧ, аналоговых LC, активных и цифровых фильтров
+Exec=FilterBench %F
+Icon=org.filterbench.workbench
+Terminal=false
+Categories=Science;Engineering;Electronics;Development;
+Keywords=filter;RF;LC;SPICE;Touchstone;Butterworth;Chebyshev;Elliptic;Bode;Smith;
+StartupNotify=true
+StartupWMClass=FilterBench
+MimeType=application/x-filterbench-project;application/x-filterbench-ftr;

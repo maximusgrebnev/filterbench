@@ -22,6 +22,7 @@ from pathlib import Path
 __all__ = [
     "is_frozen",
     "is_macos_app_bundle",
+    "is_linux_appimage",
     "is_portable_mode",
     "executable_dir",
     "ui_assets_dir",
@@ -54,21 +55,28 @@ def is_macos_app_bundle() -> bool:
     )
 
 
+def is_linux_appimage() -> bool:
+    """Return ``True`` when running inside a Linux AppImage mount."""
+    if not sys.platform.startswith("linux"):
+        return False
+    return bool(os.environ.get("APPIMAGE") or os.environ.get("APPDIR"))
+
+
 def is_portable_mode() -> bool:
     """Return ``True`` if FilterBench should store user data beside the app.
 
     Enabled automatically for standalone frozen executables (such as Windows
-    portable ``FilterBench.exe``), or when ``FILTERBENCH_PORTABLE=1``.
-    Disabled by default inside a macOS ``.app`` bundle so user settings and
-    presets persist in ``~/.filterbench/`` across app updates without mutating
-    the signed ``.app`` bundle.
+    portable ``FilterBench.exe`` or extracted Linux portable tarballs), or when
+    ``FILTERBENCH_PORTABLE=1``. Disabled by default inside a macOS ``.app``
+    bundle or a Linux ``.AppImage`` (read-only mount) so user settings and
+    presets persist in the user's home/XDG config directory across upgrades.
     """
     env_flag = os.environ.get("FILTERBENCH_PORTABLE", "").strip().lower()
     if env_flag in ("0", "false", "no", "off"):
         return False
     if env_flag in ("1", "true", "yes", "on"):
         return True
-    if is_macos_app_bundle():
+    if is_macos_app_bundle() or is_linux_appimage():
         return False
     if is_frozen():
         return True
@@ -93,6 +101,10 @@ def _os_fallback_data_dir() -> Path:
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:
             return Path(base) / "FilterBench"
+    elif sys.platform.startswith("linux"):
+        xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if xdg_cfg:
+            return Path(xdg_cfg).expanduser() / "filterbench"
     return Path.home() / ".filterbench"
 
 
@@ -128,7 +140,7 @@ def ui_assets_dir() -> Path:
 
 
 def configure_portable_environment() -> Path | None:
-    """Keep Matplotlib's font cache inside the portable or macOS cache directory when frozen."""
+    """Keep Matplotlib's font cache inside the portable, macOS, or Linux XDG cache directory when frozen."""
     data_dir = portable_data_dir()
     if data_dir is not None and "MPLCONFIGDIR" not in os.environ:
         mpl_dir = data_dir / "mplconfig"
@@ -139,6 +151,15 @@ def configure_portable_environment() -> Path | None:
             pass
     elif is_macos_app_bundle() and "MPLCONFIGDIR" not in os.environ:
         mpl_dir = Path.home() / "Library" / "Caches" / "FilterBench" / "mplconfig"
+        try:
+            mpl_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["MPLCONFIGDIR"] = str(mpl_dir)
+        except OSError:
+            pass
+    elif is_linux_appimage() and "MPLCONFIGDIR" not in os.environ:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+        cache_base = Path(xdg_cache).expanduser() if xdg_cache else (Path.home() / ".cache")
+        mpl_dir = cache_base / "filterbench" / "mplconfig"
         try:
             mpl_dir.mkdir(parents=True, exist_ok=True)
             os.environ["MPLCONFIGDIR"] = str(mpl_dir)

@@ -361,7 +361,9 @@ def chebyshev_bandstop(n: int, r0: float, rp_db: float,
 def stopband_band_ladder(n: int, approx: str, r0: float, f1: float,
                          f2: float, response: str = "bandpass",
                          rp_db: float = 0.5, rs_db: float = 40.0,
-                         topology: str = "pi", tol_db: float = 1e-8
+                         topology: str = "pi", tol_db: float = 1e-8,
+                         zero_order: tuple[int, ...] | None = None,
+                         r_load: float | None = None
                          ) -> LCLadder:
     """Elliptic / Chebyshev-II band ladder — the band form of roadmap #9.
 
@@ -395,7 +397,8 @@ def stopband_band_ladder(n: int, approx: str, r0: float, f1: float,
                          f"{response!r}")
     # normalized prototype: wc = 2π·fc = 1 rad/s  ⇒  fc = 1/(2π) Hz
     proto = stopband_lc_ladder(n, approx, "lowpass", r0, 1.0 / _W2PI,
-                               rp_db, rs_db, topology=topology)
+                               rp_db, rs_db, topology=topology,
+                               zero_order=zero_order, r_load=r_load)
     band = band_transform(proto, f1, f2, response)
 
     # composition verification: G_T,band(f) == G_T,proto(Omega(f))
@@ -498,12 +501,15 @@ def verify_band(ladder: LCLadder, f_hz, approx: str = "butterworth",
     f_arr = np.atleast_1d(np.asarray(f_hz, dtype=float))
     omega = band_map_omega(f_arr, f1, f2, ladder.response)
     if approx == "butterworth":
-        spec = _butterworth_spec_db(n_proto, omega)
+        g0 = 4.0 * ladder.r_source * ladder.r_load / ((ladder.r_source + ladder.r_load) ** 2)
+        spec = _butterworth_spec_db(n_proto, omega) + 10.0 * math.log10(g0)
     elif approx == "chebyshev1":
         if not (math.isfinite(rp_db) and rp_db > 0.0):
             raise ValueError("chebyshev1 verification needs positive finite rp_db")
         eps = math.sqrt(math.expm1(rp_db * _LN10 / 10.0))
-        spec = _chebyshev_spec_db(n_proto, eps, omega)
+        g0 = 4.0 * ladder.r_source * ladder.r_load / ((ladder.r_source + ladder.r_load) ** 2)
+        t_dc = (1.0 / (1.0 + eps * eps)) if (n_proto % 2 == 0) else 1.0
+        spec = _chebyshev_spec_db(n_proto, eps, omega) + 10.0 * math.log10(g0 / t_dc)
     else:
         raise ValueError(f"unsupported approximation {approx!r}")
 
@@ -567,12 +573,15 @@ def verify_stopband_band(ladder: LCLadder, f_hz, approx: str = "elliptic",
     f_arr = np.atleast_1d(np.asarray(f_hz, dtype=float))
     omega = band_map_omega(f_arr, f1, f2, ladder.response)
     s = 1j * omega
+    g0 = 4.0 * ladder.r_source * ladder.r_load / ((ladder.r_source + ladder.r_load) ** 2)
+    g0_db = 10.0 * math.log10(g0)
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         num = np.polyval(tgt.n_r, s)
         den = np.polyval(tgt.den, s)
         spec = (20.0 * math.log10(tgt.gain)
                 + 20.0 * np.log10(np.abs(num))
-                - 20.0 * np.log10(np.abs(den)))
+                - 20.0 * np.log10(np.abs(den))
+                + g0_db)
     got = np.atleast_1d(ladder_gt_db(ladder, f_arr))
     # Mask ONLY genuine spec singularities (never ~np.isfinite(got), which would
     # silently mask broken/NaN ladders to 0 dB!).

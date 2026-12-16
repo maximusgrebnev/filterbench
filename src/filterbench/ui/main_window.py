@@ -362,8 +362,15 @@ HELP: dict[str, str] = {
         "(e.g., <code>60 Hz, 180 Hz</code>) using the specified <b>Notch Q</b>."
     ),
     "r0": (
-        "<b>Reference Impedance R0</b>: source and load termination impedance for passive LC ladders "
-        "(selectable <b>mΩ, Ω, kΩ, MΩ</b> — typically 50 Ω RF, 75 Ω video, 600 Ω audio, or kΩ high-Z)."
+        "<b>Source Impedance R_S</b>: generator / input termination impedance for passive LC ladders "
+        "(selectable <b>mΩ, Ω, kΩ, MΩ</b> — typically 50 Ω RF, 75 Ω video, 600 Ω audio, or kΩ high-Z). "
+        "When <b>Load R_L (= R_S)</b> is switched ON, changing R_S automatically keeps R_L equal to R_S."
+    ),
+    "r_load": (
+        "<b>Load Impedance R_L</b>: output termination impedance for doubly-terminated passive LC ladders. "
+        "Toggle <b>= R_S</b> ON (default) to follow Source R_S automatically, or switch it OFF to synthesize "
+        "exact unequal-termination ladders (<b>R_S ≠ R_L</b>) across all-pole Darlington, Elliptic / Chebyshev-II "
+        "zero-shifting, and zero-loss Coupled-Resonator Bandpass topologies."
     ),
     "ql": (
         "<b>Inductor Quality Factor Q_L</b>: models finite coil winding/core loss. "
@@ -486,7 +493,8 @@ HELP_TITLES: dict[str, str] = {
     "tf": "Transfer Function H(s)/H(z)",
     "active_topo": "Active Biquad Architecture",
     "notches": "User Transmission Zeros",
-    "r0": "Impedance (R0)",
+    "r0": "Source Impedance (R_S)",
+    "r_load": "Load Impedance (R_L)",
     "ql": "Inductor Q_L",
     "qc": "Capacitor Q_C",
     "q_const": "Loss Model (Constant-Q vs ESR)",
@@ -539,6 +547,7 @@ HELP_DOCS_TAB: dict[str, str] = {
     "active_topo": "math",
     "notches": "math",
     "r0": "realworld",
+    "r_load": "realworld",
     "ql": "realworld",
     "qc": "realworld",
     "q_const": "realworld",
@@ -1190,6 +1199,9 @@ class FilterBenchWindow(QMainWindow):
         self._loading_state = True
         try:
             self.sp_r0.setValue(s.default_r0)
+            self.ck_rl_follow.setChecked(True)
+            self.sp_rl.setEnabled(False)
+            self.sp_rl.setValue(s.default_r0)
             self.ck_q_const.setChecked(s.constant_q_default)
             self.ck_markers.setChecked(s.show_derived_points)
             self.ck_base.setChecked(s.show_base_overlay)
@@ -1848,8 +1860,32 @@ class FilterBenchWindow(QMainWindow):
             OHM_UNITS, min_base=0.01, max_base=1e7, default_base=50.0, decimals=6
         )
         self._r0_row = self.sp_r0
-        form_an.addRow("Impedance", self.sp_r0)
+        form_an.addRow("Source R_S", self.sp_r0)
         self._register_help(self.sp_r0, "r0")
+
+        rl_box = QWidget()
+        rl_box.setObjectName("RowWrap")
+        rl_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        rll = QHBoxLayout(rl_box)
+        rll.setContentsMargins(0, 0, 0, 0)
+        rll.setSpacing(6)
+        self.ck_rl_follow = ToggleSwitch("= R_S", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_rl_follow)
+        self.ck_rl_follow.setChecked(True)
+        self.sp_rl = _UnitSpinBox(
+            OHM_UNITS, min_base=0.01, max_base=1e7, default_base=50.0, decimals=6
+        )
+        self.sp_rl.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_rl.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_rl.spin.setMinimumWidth(52)
+        self.sp_rl.unit_combo.setFixedWidth(64)
+        self.sp_rl.setEnabled(False)
+        rll.addWidget(self.ck_rl_follow)
+        rll.addWidget(self.sp_rl, 1)
+        self._rl_row = rl_box
+        form_an.addRow("Load R_L", rl_box)
+        self._register_help(self.ck_rl_follow, "r_load")
+        self._register_help(self.sp_rl, "r_load")
 
         # Inductor Q_L (transparent RowWrap + fixed checkbox prevents overlap on macOS)
         ql_box = QWidget()
@@ -2811,6 +2847,8 @@ class FilterBenchWindow(QMainWindow):
         self.ck_asym.toggled.connect(self._sync_visibility)
         self.ck_ql.toggled.connect(lambda on: self.sp_ql.setEnabled(on))
         self.ck_qc.toggled.connect(lambda on: self.sp_qc.setEnabled(on))
+        self.ck_rl_follow.toggled.connect(self._on_rl_follow_toggled)
+        self.sp_r0.valueChanged.connect(self._on_r0_value_changed)
         self.ck_end_coupled.toggled.connect(self._sync_visibility)
         self.ck_coupled_auto_l.toggled.connect(self._sync_visibility)
         self.ck_parasitics.toggled.connect(self._sync_visibility)
@@ -2827,14 +2865,14 @@ class FilterBenchWindow(QMainWindow):
             cb.currentIndexChanged.connect(self._on_param_edited)
         for sp in (
             self.sp_order, self.sp_order_hi, self.sp_cutoff, self.sp_cutoff2,
-            self.sp_rp, self.sp_rs, self.sp_fstop, self.sp_r0, self.sp_ql,
+            self.sp_rp, self.sp_rs, self.sp_fstop, self.sp_r0, self.sp_rl, self.sp_ql,
             self.sp_qc, self.sp_coupled_l, self.sp_dcr, self.sp_srf, self.sp_esl,
             self.sp_cap_nf, self.sp_notch_q, self.sp_fs, self.sp_taps, self.sp_beta,
         ):
             sp.valueChanged.connect(self._on_param_edited)
         self.ed_notches.textChanged.connect(self._on_param_edited)
         for ck in (
-            self.ck_auto_order, self.ck_asym, self.ck_ql, self.ck_qc, self.ck_q_const,
+            self.ck_auto_order, self.ck_asym, self.ck_rl_follow, self.ck_ql, self.ck_qc, self.ck_q_const,
             self.ck_balanced, self.ck_end_coupled, self.ck_coupled_auto_l, self.ck_swap_end_lc,
             self.ck_parasitics, self.ck_srf, self.ck_esl,
         ):
@@ -2842,6 +2880,29 @@ class FilterBenchWindow(QMainWindow):
 
         # Block mouse-wheel / trackpad scroll from changing field values so panels scroll cleanly
         disable_wheel_scroll(self)
+
+    def _on_r0_value_changed(self, val: float) -> None:
+        if self.ck_rl_follow.isChecked():
+            self.sp_rl.blockSignals(True)
+            try:
+                self.sp_rl.setValue(float(val))
+            finally:
+                self.sp_rl.blockSignals(False)
+
+    def _on_rl_follow_toggled(self, linked: bool) -> None:
+        self.sp_rl.setEnabled(not linked)
+        if linked:
+            self.sp_rl.blockSignals(True)
+            try:
+                self.sp_rl.setValue(float(self.sp_r0.value()))
+            finally:
+                self.sp_rl.blockSignals(False)
+
+    def _effective_r_load(self) -> float | None:
+        """Return explicit load impedance ``R_L`` when unlinked, or ``None`` when following ``R_S``."""
+        if self.ck_rl_follow.isChecked():
+            return None
+        return float(self.sp_rl.value())
 
     def _freq_spin(self, default: float) -> _UnitSpinBox:
         return _UnitSpinBox(
@@ -3092,6 +3153,8 @@ class FilterBenchWindow(QMainWindow):
             form, row_widget = self._form_an, self._coupled_l_row
         elif field_key == "r0":
             form, row_widget = self._form_an, self._r0_row
+        elif field_key == "r_load":
+            form, row_widget = self._form_an, self._rl_row
 
         if form is not None and row_widget is not None:
             lbl = form.labelForField(row_widget)
@@ -3103,6 +3166,8 @@ class FilterBenchWindow(QMainWindow):
                 targets.append(self.sp_order)
         elif field_key == "coupled_l":
             targets.extend([self.sp_coupled_l.spin, self.sp_coupled_l.unit_combo])
+        elif field_key == "r_load":
+            targets.extend([self.sp_rl.spin, self.sp_rl.unit_combo])
         elif isinstance(row_widget, _UnitSpinBox):
             targets.extend([row_widget.spin, row_widget.unit_combo])
         elif row_widget is not None:
@@ -3424,6 +3489,40 @@ class FilterBenchWindow(QMainWindow):
                         fix_label="Clear Tx Zeros",
                         apply_fix=lambda: self.ed_notches.setText(""),
                     )
+
+        # 6. Even-order Chebyshev-I classical LC unequal termination realizability bound
+        mode = self.cb_analog_mode.currentData()
+        if (
+            domain == "analog"
+            and mode in ("lc_pi", "lc_t")
+            and approx is Approximation.CHEBYSHEV1
+            and not self.ck_auto_order.isChecked()
+            and not ((ftype is FilterType.BANDPASS) and self.ck_asym.isChecked())
+            and int(self.sp_order.value()) % 2 == 0
+            and not self.ck_rl_follow.isChecked()
+        ):
+            from ..lc_coupled import chebyshev_even_min_r_ratio
+            r_s = float(self.sp_r0.value())
+            r_l = float(self.sp_rl.value())
+            rp = float(self.sp_rp.value())
+            r_crit = chebyshev_even_min_r_ratio(rp)
+            r_big = max(r_l / r_s, r_s / r_l)
+            if r_big < r_crit * (1.0 - 1e-6):
+                hi_rl = r_s * r_crit * 1.005
+                lo_rl = r_s / r_crit * 0.995
+                rec_rl = lo_rl if r_l < r_s else hi_rl
+                rec_s = format_si(rec_rl, "Ω", 4)
+                return _ParamIssue(
+                    field_key="r_load",
+                    field_label=tr("Load R_L", self._language),
+                    message=(
+                        f"even Chebyshev-I N={int(self.sp_order.value())} (Rp={rp:g} dB) "
+                        f"requires R_L ≤ {format_si(r_s / r_crit, 'Ω', 3)} or ≥ {format_si(r_s * r_crit, 'Ω', 3)}"
+                    ),
+                    recommendation=rec_s,
+                    fix_label=f"Use {rec_s}",
+                    apply_fix=lambda v=rec_rl: self.sp_rl.setValue(v),
+                )
 
         return None
 
@@ -4038,14 +4137,28 @@ class FilterBenchWindow(QMainWindow):
             try:
                 if row.sub_part == "r_source":
                     r_s = 2.0 * edit.value if is_bal_lad else edit.value
+                    self.sp_r0.setValue(r_s)
                     if edit.sync_r0:
                         r_l = r_s
-                        self.sp_r0.setValue(r_s)
+                        self.ck_rl_follow.setChecked(True)
+                        self.sp_rl.setEnabled(False)
+                        self.sp_rl.setValue(r_s)
+                    elif abs(r_s - r_l) > 1e-9 * max(r_s, r_l):
+                        self.ck_rl_follow.setChecked(False)
+                        self.sp_rl.setEnabled(True)
+                        self.sp_rl.setValue(r_l)
                 elif row.sub_part == "r_load":
                     r_l = edit.value
                     if edit.sync_r0:
                         r_s = edit.value
                         self.sp_r0.setValue(edit.value)
+                        self.ck_rl_follow.setChecked(True)
+                        self.sp_rl.setEnabled(False)
+                        self.sp_rl.setValue(edit.value)
+                    else:
+                        self.ck_rl_follow.setChecked(False)
+                        self.sp_rl.setEnabled(True)
+                        self.sp_rl.setValue(r_l)
                 elif row.element_index is not None and 0 <= row.element_index < len(new_els):
                     el = new_els[row.element_index]
                     if row.sub_part == "tank_c":
@@ -4308,6 +4421,9 @@ class FilterBenchWindow(QMainWindow):
             parts += ["--lc", "--st", mode.split("_", 1)[1], "--r0", f"{self.sp_r0.value():g}"]
         else:
             parts += ["--lc", "--r0", f"{self.sp_r0.value():g}"]
+            r_l_cli = self._effective_r_load()
+            if r_l_cli is not None and abs(r_l_cli - self.sp_r0.value()) > 1e-9 * max(self.sp_r0.value(), r_l_cli):
+                parts += ["--r-load", f"{r_l_cli:g}"]
             if mode == "lc_coupled_shunt_c":
                 parts += ["--lc-coupled", "shunt-c"]
                 if self.ck_end_coupled.isChecked():
@@ -4565,6 +4681,8 @@ class FilterBenchWindow(QMainWindow):
                 "fstop_hz": float(self.sp_fstop.value()),
                 "analog_mode": str(self.cb_analog_mode.currentData()),
                 "r0": float(self.sp_r0.value()),
+                "r_load": float(self.sp_r0.value() if self.ck_rl_follow.isChecked() else self.sp_rl.value()),
+                "r_load_linked": bool(self.ck_rl_follow.isChecked()),
                 "use_ql": bool(self.ck_ql.isChecked()),
                 "ql": float(self.sp_ql.value()),
                 "use_qc": bool(self.ck_qc.isChecked()),
@@ -4654,6 +4772,17 @@ class FilterBenchWindow(QMainWindow):
                 self.cb_analog_mode.setCurrentIndex(idx)
         if "r0" in p:
             self.sp_r0.setValue(float(p["r0"]))
+        r0_cur = float(self.sp_r0.value())
+        if "r_load_linked" in p:
+            rl_linked = bool(p["r_load_linked"])
+        elif "r_load" in p and p["r_load"] is not None:
+            rl_val_in = float(p["r_load"])
+            rl_linked = abs(rl_val_in - r0_cur) <= 1e-9 * max(r0_cur, rl_val_in)
+        else:
+            rl_linked = True
+        self.ck_rl_follow.setChecked(rl_linked)
+        self.sp_rl.setEnabled(not rl_linked)
+        self.sp_rl.setValue(r0_cur if rl_linked else float(p.get("r_load", r0_cur)))
         if "use_ql" in p:
             self.ck_ql.setChecked(bool(p["use_ql"]))
         if "ql" in p:
@@ -4779,6 +4908,8 @@ class FilterBenchWindow(QMainWindow):
         """Reset workspace to a clean default project."""
         proj = default_project()
         proj.params["r0"] = self._settings.default_r0
+        proj.params["r_load"] = self._settings.default_r0
+        proj.params["r_load_linked"] = True
         proj.params["q_const"] = self._settings.constant_q_default
         proj.ui_state["theme"] = self._pal["name"]
         proj.ui_state["layout"] = self._layout_mode
@@ -5485,6 +5616,7 @@ class FilterBenchWindow(QMainWindow):
             is_coupled = mode in ("lc_coupled_shunt_c", "lc_coupled_series_c")
             is_dt_lc = (not is_active) and (not is_st)
             self._form_an.setRowVisible(self._r0_row, not is_active)
+            self._form_an.setRowVisible(self._rl_row, is_dt_lc)
             self._form_an.setRowVisible(self._ql_row, is_dt_lc)
             self._form_an.setRowVisible(self._qc_row, is_dt_lc)
             self._form_an.setRowVisible(self.ck_q_const, is_dt_lc)
@@ -5602,6 +5734,13 @@ class FilterBenchWindow(QMainWindow):
         ]
         if self._last_lc_real is not None:
             q_tags = []
+            if abs(self._last_lc_real.r_source - self._last_lc_real.r_load) > 1e-6 * max(
+                self._last_lc_real.r_source, self._last_lc_real.r_load
+            ):
+                q_tags.append(
+                    f"R_S={format_si(self._last_lc_real.r_source, 'Ω', 3)} → "
+                    f"R_L={format_si(self._last_lc_real.r_load, 'Ω', 3)}"
+                )
             if getattr(self._last_lc_real, "balanced", False):
                 q_tags.append("Balanced")
             if self.ck_ql.isChecked():
@@ -5671,6 +5810,11 @@ class FilterBenchWindow(QMainWindow):
 
         mode = self.cb_analog_mode.currentData()
         r0 = self.sp_r0.value()
+        r_load_req = self._effective_r_load()
+        unequal_req = (
+            r_load_req is not None
+            and abs(r_load_req - r0) > 1e-12 * max(r0, r_load_req)
+        )
         sig = self._settings.display_digits
 
         if mode == "active":
@@ -5790,7 +5934,7 @@ class FilterBenchWindow(QMainWindow):
                 if mode == "lc_equal_l":
                     res = equal_inductors_bandpass(
                         spec.approx, spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz,
-                        rp_db=spec.rp_db, balanced=is_balanced,
+                        r_load=r_load_req, rp_db=spec.rp_db, balanced=is_balanced,
                     )
                     lad = res.ladder
                     ver_str = f"✓ Norton Verified ({res.max_error_db:.1e} dB)"
@@ -5806,7 +5950,7 @@ class FilterBenchWindow(QMainWindow):
                     ctor = coupled_shunt_c_bandpass if mode == "lc_coupled_shunt_c" else coupled_series_c_bandpass
                     res = ctor(
                         spec.approx, spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz,
-                        rp_db=spec.rp_db, target_l_h=target_l,
+                        r_load=r_load_req, rp_db=spec.rp_db, target_l_h=target_l,
                         end_coupled=end_c, swap_end_lc=swap_lc, balanced=is_balanced,
                     )
                     lad = res.ladder
@@ -5831,7 +5975,18 @@ class FilterBenchWindow(QMainWindow):
                     approx_label = f"{approx_label} {tag}"
                 self._last_approx_label = approx_label
             elif spec.approx is Approximation.BUTTERWORTH:
-                if spec.ftype is FilterType.LOWPASS:
+                if unequal_req:
+                    lad = allpole_lc_ladder(
+                        spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
+                        r_load=r_load_req, cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
+                        topology=topo, balanced=is_balanced,
+                    )
+                    if spec.is_band:
+                        f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
+                        ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth', tol_db=1e-4):.1e} dB)"
+                    else:
+                        ver_str = f"✓ Darlington Verified ({format_si(r0, 'Ω', 3)}→{format_si(r_load_req, 'Ω', 3)})"
+                elif spec.ftype is FilterType.LOWPASS:
                     lad = lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
                     ver_str = f"✓ ABCD Verified ({verify_butterworth(lad, f_v):.1e} dB)"
@@ -5848,7 +6003,18 @@ class FilterBenchWindow(QMainWindow):
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
                     ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth'):.1e} dB)"
             elif spec.approx is Approximation.CHEBYSHEV1:
-                if spec.ftype is FilterType.LOWPASS:
+                if r_load_req is not None:
+                    lad = allpole_lc_ladder(
+                        spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
+                        r_load=r_load_req, cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
+                        rp_db=spec.rp_db, topology=topo, balanced=is_balanced,
+                    )
+                    if spec.is_band:
+                        f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
+                        ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db, tol_db=1e-4):.1e} dB)"
+                    else:
+                        ver_str = f"✓ Darlington Verified ({format_si(r0, 'Ω', 3)}→{format_si(r_load_req, 'Ω', 3)})"
+                elif spec.ftype is FilterType.LOWPASS:
                     lad = chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
                     ver_str = f"✓ ABCD Verified ({verify_chebyshev(lad, f_v, spec.rp_db):.1e} dB)"
@@ -5882,12 +6048,14 @@ class FilterBenchWindow(QMainWindow):
                         p_lad = stopband_lc_ladder(
                             spec.order, approx_label, "lowpass", r0, 1.0 / (2.0 * math.pi),
                             spec.rp_db, spec.rs_db, topology=topo, zero_order=z_ord,
+                            r_load=r_load_req,
                         )
                         lad = band_transform(p_lad, spec.cutoff_hz, spec.cutoff2_hz, spec.ftype.value)
                     else:
                         lad = stopband_band_ladder(
                             spec.order, lib, r0, spec.cutoff_hz, spec.cutoff2_hz,
                             spec.ftype.value, spec.rp_db, spec.rs_db, topology=topo,
+                            r_load=r_load_req,
                         )
                     f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 500)
                     ver_str = f"✓ ABCD Verified ({verify_stopband_band(lad, f_v, lib, spec.rp_db, spec.rs_db):.1e} dB)"
@@ -5895,7 +6063,7 @@ class FilterBenchWindow(QMainWindow):
                     lad = stopband_lc_ladder(
                         spec.order, approx_label, spec.ftype.value, r0,
                         spec.cutoff_hz, spec.rp_db, spec.rs_db, topology=topo,
-                        zero_order=z_ord,
+                        zero_order=z_ord, r_load=r_load_req,
                     )
                     ver_str = (
                         f"✓ ABCD Verified · seq{z_ord}"
@@ -5905,7 +6073,7 @@ class FilterBenchWindow(QMainWindow):
             elif spec.approx in (Approximation.BESSEL, Approximation.GAUSSIAN, Approximation.LEGENDRE):
                 lad = allpole_lc_ladder(
                     spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
-                    cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
+                    r_load=r_load_req, cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
                     topology=topo, balanced=is_balanced,
                 )
                 ver_str = f"✓ Darlington Verified ({approx_label})"
@@ -6489,11 +6657,23 @@ class FilterBenchWindow(QMainWindow):
                 overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
             )
+            smith_r0 = self._last_lc_real.r_source if self._last_lc_real is not None else self.sp_r0.value()
+            if (
+                self._last_lc_real is not None
+                and abs(self._last_lc_real.r_source - self._last_lc_real.r_load)
+                > 1e-6 * max(self._last_lc_real.r_source, self._last_lc_real.r_load)
+            ):
+                smith_title = (
+                    f"Smith Chart (R_S = {format_si(self._last_lc_real.r_source, 'Ω', 3)}, "
+                    f"R_L = {format_si(self._last_lc_real.r_load, 'Ω', 3)})"
+                )
+            else:
+                smith_title = f"Smith Chart (R0 = {format_si(smith_r0, 'Ω', 3)})"
             self.canvases["smith"].plot_smith(
                 s11_c, base_s11=base_s11_c, f_hz=f_hz,
-                cutoff_hz=spec.cutoff_hz, r0=self.sp_r0.value(),
+                cutoff_hz=spec.cutoff_hz, r0=smith_r0,
                 show_base=show_base, show_markers=show_markers,
-                title=f"Smith Chart (R0 = {format_si(self.sp_r0.value(), 'Ω', 3)})",
+                title=smith_title,
                 overlay_s11=ov_s11_c,
                 overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
@@ -6697,7 +6877,11 @@ class FilterBenchWindow(QMainWindow):
 
     def _on_open_impedance_match(self) -> None:
         rs = float(self.sp_r0.value())
-        rl = 200.0 if abs(rs - 50.0) < 1e-6 else rs * 2.0
+        r_l_cur = self._effective_r_load()
+        if r_l_cur is not None and abs(r_l_cur - rs) > 1e-6 * max(rs, r_l_cur):
+            rl = r_l_cur
+        else:
+            rl = 200.0 if abs(rs - 50.0) < 1e-6 else rs * 2.0
         f0 = float(self.sp_cutoff.value())
         if self._current_ftype() in (FilterType.BANDPASS, FilterType.BANDSTOP):
             f2 = float(self.sp_cutoff2.value())
@@ -7074,6 +7258,7 @@ class FilterBenchWindow(QMainWindow):
             approx=spec.approx.value,
             ftype=spec.ftype.value,
             r0=self.sp_r0.value(),
+            r_load=self._effective_r_load(),
             fc_hz=spec.cutoff_hz,
             cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
             rp_db=spec.rp_db,
@@ -7625,10 +7810,26 @@ class FilterBenchWindow(QMainWindow):
                     f"{self.cb_active_eseries_r.currentData() or exact_lbl} / {self.cb_active_eseries_c.currentData() or exact_lbl}",
                 ))
             else:
-                spec_rows.append((
-                    _k("Impedance R0", "Импеданс R0"),
-                    format_si(self.sp_r0.value(), "Ω", 4),
-                ))
+                rs_pdf = float(self._last_lc_real.r_source) if self._last_lc_real is not None else float(self.sp_r0.value())
+                rl_pdf = (
+                    float(self._last_lc_real.r_load)
+                    if self._last_lc_real is not None
+                    else float(self.sp_r0.value() if self.ck_rl_follow.isChecked() else self.sp_rl.value())
+                )
+                if abs(rl_pdf - rs_pdf) > 1e-6 * max(rs_pdf, rl_pdf) and not amode.startswith("st_"):
+                    spec_rows.append((
+                        _k("Source R_S", "Источник R_S"),
+                        format_si(rs_pdf, "Ω", 4),
+                    ))
+                    spec_rows.append((
+                        _k("Load R_L", "Нагрузка R_L"),
+                        format_si(rl_pdf, "Ω", 4),
+                    ))
+                else:
+                    spec_rows.append((
+                        _k("Impedance R0", "Импеданс R0"),
+                        format_si(rs_pdf, "Ω", 4),
+                    ))
                 ideal_lbl = _k("Ideal (∞)", "Идеал (∞)")
                 ql_txt = f"{self.sp_ql.value():g}" if self.ck_ql.isChecked() else ideal_lbl
                 qc_txt = f"{self.sp_qc.value():g}" if self.ck_qc.isChecked() else ideal_lbl
@@ -7842,6 +8043,8 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationName("FilterBench")
     app.setApplicationDisplayName("FilterBench")
     app.setOrganizationName("FilterBench")
+    if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("org.filterbench.workbench")
     app.setWindowIcon(create_app_icon())
     win = FilterBenchWindow(settings_path=default_settings_path())
     win.show()

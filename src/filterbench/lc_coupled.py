@@ -79,6 +79,7 @@ from .lc_transforms import norton_transform
 __all__ = [
     "CoupledResonatorResult",
     "ALLPOLE_APPROXIMATIONS",
+    "chebyshev_even_min_r_ratio",
     "allpole_doubly_terminated_g",
     "allpole_lc_ladder",
     "coupled_shunt_c_bandpass",
@@ -287,6 +288,155 @@ def to_balanced_ladder(ladder: LCLadder, balanced: bool = True) -> LCLadder:
     return _dc_replace(ladder, balanced=bool(balanced))
 
 
+def chebyshev_even_min_r_ratio(rp_db: float) -> float:
+    """Minimum realizable termination ratio ``max(R_L/R_S, R_S/R_L)`` for even-order Chebyshev I.
+
+    At DC, an even-order Chebyshev Type-I prototype has ``|H(0)|² = 10^(-Rp/10) = 1/(1+ε²)``
+    while its passband peaks hit ``1.0``.  A passive lossless doubly-terminated ladder has
+    DC transducer gain ``G_0 = 4r/(1+r)²`` and peak gain ``G_0 / |H(0)|² <= 1``, which forces
+    ``r >= (sqrt(1 + ε²) + ε)²`` (or ``r <= 1 / r_crit``).
+    """
+    if not (math.isfinite(rp_db) and rp_db > 0.0):
+        raise ValueError(f"rp_db must be positive and finite (got {rp_db!r})")
+    eps = math.sqrt(10.0 ** (float(rp_db) / 10.0) - 1.0)
+    return float((math.sqrt(1.0 + eps * eps) + eps) ** 2)
+
+
+def _allpole_unequal_g(
+    ap: Approximation,
+    n: int,
+    rp_db: float,
+    r_big: float,
+    *,
+    verify_tol_db: float = 1e-4,
+) -> np.ndarray:
+    """Exact Darlington doubly-terminated normalized ``g``-values for ``R_L / R_S = r_big >= 1``.
+
+    Returns series-first ``g[0..n-1]`` for normalized ``R_S = 1, R_L = r_big, wc = 1 rad/s``
+    (i.e. ``L_series`` first, ending in ``R_L = r_big``; impedance dual ``C_shunt`` first
+    ends in ``R_L = 1 / r_big``).  Verified against ``analyze(proto)`` through ABCD.
+    """
+    if not (math.isfinite(r_big) and r_big >= 1.0):
+        raise ValueError(f"r_big must be finite and >= 1.0 (got {r_big!r})")
+    if n == 1:
+        if ap is Approximation.CHEBYSHEV1:
+            eps = math.sqrt(10.0 ** (float(rp_db) / 10.0) - 1.0)
+            return np.array([eps * (1.0 + r_big)], dtype=float)
+        return np.array([1.0 + r_big], dtype=float)
+
+    t_dc = 1.0
+    if ap is Approximation.CHEBYSHEV1 and n % 2 == 0:
+        r_crit = chebyshev_even_min_r_ratio(rp_db)
+        t_dc = 10.0 ** (-float(rp_db) / 10.0)
+        if r_big < r_crit * (1.0 - 1e-9):
+            raise LCSynthesisError(
+                f"Even-order Chebyshev-I N={n} (Rp={rp_db:g} dB) cannot realize termination ratio "
+                f"{r_big:.4g}: passive realizability requires R_L/R_S ≥ {r_crit:.4g} or "
+                f"≤ {1.0 / r_crit:.4g}."
+            )
+        if abs(r_big - r_crit) <= 1e-8 * r_crit:
+            g_nat, _ = chebyshev_g(n, rp_db)
+            return np.asarray(g_nat, dtype=float)
+
+    spec_kw: dict = {
+        "approx": ap,
+        "ftype": FilterType.LOWPASS,
+        "order": n,
+        "cutoff_hz": 1.0 / _W2PI,
+    }
+    if ap is Approximation.CHEBYSHEV1:
+        spec_kw["rp_db"] = float(rp_db)
+    proto = design_prototype(FilterSpec(**spec_kw))
+    if len(proto.zeros) != 0:
+        raise LCSynthesisError(f"Expected all-pole prototype for {ap.value}, found {len(proto.zeros)} zeros")
+
+    g0 = 4.0 * r_big / ((1.0 + r_big) ** 2)
+
+    # D(s) normalized so D(0) = 1 => |H(jw)|^2 = t_dc / |D(jw)|^2,
+    # |S21(jw)|^2 = G0 / |D(jw)|^2 = (G0 / t_dc) * |H(jw)|^2.
+    D = np.poly(proto.poles).real
+    D = D / D[-1]
+    signs = (-1.0) ** np.arange(len(D) - 1, -1, -1)
+    P = np.polymul(D, D * signs).real
+    Q = P.copy()
+    Q[-1] -= g0
+
+    roots = np.roots(Q)
+    tol_r = 1e-7 * max(1.0, float(np.max(np.abs(roots))))
+    lhp: list[complex] = []
+    origin_cnt = 0
+    jw_roots: list[complex] = []
+    for rt in roots:
+        if abs(rt) <= tol_r:
+            origin_cnt += 1
+        elif rt.real < -tol_r:
+            lhp.append(complex(rt))
+        elif abs(rt.real) <= tol_r:
+            jw_roots.append(complex(rt))
+    lhp.extend([0.0 + 0.0j] * (origin_cnt // 2))
+    if jw_roots:
+        jw_sorted = sorted(jw_roots, key=lambda z: (round(z.imag, 5), z.real))
+        lhp.extend(jw_sorted[::2])
+
+    if len(lhp) != n:
+        raise LCSynthesisError(
+            f"Darlington spectral factorization for unequal-R {ap.value} N={n} (ratio={r_big:.4g}) "
+            f"yielded {len(lhp)} reflection zeros instead of {n}."
+        )
+
+    N_poly = np.poly(lhp).real
+    if abs(N_poly[0]) < 1e-30:
+        raise LCSynthesisError(f"Degenerate reflection numerator for {ap.value} N={n}")
+    N_poly = N_poly * (abs(D[0]) / abs(N_poly[0]))
+
+    # Choose sign of N(0) so Z_in(0) = (D(0) + N(0)) / (D(0) - N(0)) = r_big >= 1.
+    if N_poly[-1] < 0.0:
+        N_poly = -N_poly
+
+    num = D + N_poly
+    den = D - N_poly
+    scale_ref = max(abs(D[0]), 1.0)
+    while len(den) > 1 and abs(den[0]) <= 1e-11 * scale_ref:
+        den = den[1:]
+
+    gs: list[float] = []
+    a, b = num.copy(), den.copy()
+    for step in range(n):
+        if len(b) == 0 or abs(b[0]) <= 1e-30:
+            raise LCSynthesisError(
+                f"Cauer-I division terminated early at step {step} for unequal-R {ap.value} N={n}"
+            )
+        q, rem = np.polydiv(a, b)
+        g_k = float(q[0])
+        if not (math.isfinite(g_k) and g_k > 0.0):
+            raise LCSynthesisError(
+                f"Non-positive element g_{step + 1}={g_k:.4g} in unequal-R Darlington extraction "
+                f"for {ap.value} N={n} (ratio={r_big:.4g})"
+            )
+        gs.append(g_k)
+        b_ref = max(abs(b[0]), 1e-30)
+        while len(rem) > 1 and abs(rem[0]) <= 1e-10 * b_ref:
+            rem = rem[1:]
+        a, b = b, rem
+
+    g_arr = np.asarray(gs, dtype=float)
+
+    # Engine verification gate: re-analyze extracted ladder against exact scaled prototype
+    els = [LCElement("L_series" if k % 2 == 1 else "C_shunt", float(gk)) for k, gk in enumerate(g_arr, start=1)]
+    lad = LCLadder(els, 1.0, float(r_big), 1.0 / _W2PI, n, "lowpass")
+    f_chk = np.geomspace(0.02, 4.0, 160) / _W2PI
+    shift_db = 10.0 * math.log10(g0 / t_dc)
+    ref_db = analyze(proto, w=_W2PI * f_chk).mag_db + shift_db
+    got_db = ladder_gt_db(lad, f_chk)
+    err = float(np.max(np.abs(got_db - ref_db)))
+    if not math.isfinite(err) or err > verify_tol_db:
+        raise LCSynthesisError(
+            f"Unequal-R Darlington ladder for {ap.value} N={n} (ratio={r_big:.4g}) failed "
+            f"verification (max |ΔG_T| = {err:.3e} dB > {verify_tol_db:g} dB)"
+        )
+    return g_arr
+
+
 def allpole_lc_ladder(
     approx: Approximation | str,
     ftype: FilterType | str,
@@ -294,6 +444,7 @@ def allpole_lc_ladder(
     r0: float,
     fc_hz: float,
     *,
+    r_load: float | None = None,
     cutoff2_hz: float | None = None,
     rp_db: float = 0.5,
     topology: str = "pi",
@@ -304,77 +455,175 @@ def allpole_lc_ladder(
     Covers Butterworth, Chebyshev-I, Bessel, Gaussian, and Legendre across
     Lowpass, Highpass, Bandpass, and Bandstop in both ``"pi"`` (shunt-1st)
     and ``"t"`` (series-1st) exact dual forms.
+
+    When *r_load* is ``None``, equal terminations ``R_L = R_S = r0`` are used
+    (or the natural unequal termination ``R_L = r_crit * r0`` / ``r0 / r_crit``
+    for even-order Chebyshev-I).  When *r_load* is explicitly provided and
+    differs from *r0* (or equals *r0* on even-order Chebyshev-I, where passive
+    realizability is enforced), exact unequal-termination Darlington synthesis
+    is performed.
     """
     ap = _coerce_approx(approx)
     ft = ftype if isinstance(ftype, FilterType) else FilterType(str(ftype).lower())
     if topology not in ("pi", "t"):
         raise ValueError(f"topology must be 'pi' or 't' (got {topology!r})")
-
-    if ap is Approximation.BUTTERWORTH:
-        if ft is FilterType.LOWPASS:
-            lad = lc_lowpass(n, r0, fc_hz, topology=topology)
-        elif ft is FilterType.HIGHPASS:
-            lad = lc_highpass(n, r0, fc_hz, topology=topology)
-        elif ft is FilterType.BANDPASS:
-            if cutoff2_hz is None:
-                raise ValueError("bandpass requires cutoff2_hz")
-            lad = butterworth_bandpass(n, r0, fc_hz, cutoff2_hz, topology=topology)
-        else:
-            if cutoff2_hz is None:
-                raise ValueError("bandstop requires cutoff2_hz")
-            lad = butterworth_bandstop(n, r0, fc_hz, cutoff2_hz, topology=topology)
-        return to_balanced_ladder(lad, balanced)
-
-    if ap is Approximation.CHEBYSHEV1:
-        if ft is FilterType.LOWPASS:
-            lad = chebyshev_lowpass(n, r0, rp_db, fc_hz, topology=topology)
-        elif ft is FilterType.HIGHPASS:
-            lad = chebyshev_highpass(n, r0, rp_db, fc_hz, topology=topology)
-        elif ft is FilterType.BANDPASS:
-            if cutoff2_hz is None:
-                raise ValueError("bandpass requires cutoff2_hz")
-            lad = chebyshev_bandpass(n, r0, rp_db, fc_hz, cutoff2_hz, topology=topology)
-        else:
-            if cutoff2_hz is None:
-                raise ValueError("bandstop requires cutoff2_hz")
-            lad = chebyshev_bandstop(n, r0, rp_db, fc_hz, cutoff2_hz, topology=topology)
-        return to_balanced_ladder(lad, balanced)
-
-    # Bessel, Gaussian, Legendre via verified Darlington g-values
     if not (math.isfinite(r0) and r0 > 0.0 and math.isfinite(fc_hz) and fc_hz > 0.0):
         raise ValueError("r0 and fc_hz must be positive and finite")
-    g, rl = allpole_doubly_terminated_g(ap, n, rp_db=rp_db)
-    shunt_first = (topology == "pi")
+    if r_load is not None:
+        if not (math.isfinite(r_load) and r_load > 0.0):
+            raise ValueError(f"r_load must be positive and finite (got {r_load!r})")
+        r_load = float(r_load)
 
-    if ft in (FilterType.LOWPASS, FilterType.HIGHPASS):
-        wc = _W2PI * fc_hz
-        els: list[LCElement] = []
+    is_even_cheb = (ap is Approximation.CHEBYSHEV1 and int(n) % 2 == 0)
+    use_equal_path = (
+        r_load is None
+        or (not is_even_cheb and abs(r_load - float(r0)) <= 1e-12 * max(float(r0), r_load))
+    )
+
+    if use_equal_path:
+        if ap is Approximation.BUTTERWORTH:
+            if ft is FilterType.LOWPASS:
+                lad = lc_lowpass(n, r0, fc_hz, topology=topology)
+            elif ft is FilterType.HIGHPASS:
+                lad = lc_highpass(n, r0, fc_hz, topology=topology)
+            elif ft is FilterType.BANDPASS:
+                if cutoff2_hz is None:
+                    raise ValueError("bandpass requires cutoff2_hz")
+                lad = butterworth_bandpass(n, r0, fc_hz, cutoff2_hz, topology=topology)
+            else:
+                if cutoff2_hz is None:
+                    raise ValueError("bandstop requires cutoff2_hz")
+                lad = butterworth_bandstop(n, r0, fc_hz, cutoff2_hz, topology=topology)
+            return to_balanced_ladder(lad, balanced)
+
+        if ap is Approximation.CHEBYSHEV1:
+            if ft is FilterType.LOWPASS:
+                lad = chebyshev_lowpass(n, r0, rp_db, fc_hz, topology=topology)
+            elif ft is FilterType.HIGHPASS:
+                lad = chebyshev_highpass(n, r0, rp_db, fc_hz, topology=topology)
+            elif ft is FilterType.BANDPASS:
+                if cutoff2_hz is None:
+                    raise ValueError("bandpass requires cutoff2_hz")
+                lad = chebyshev_bandpass(n, r0, rp_db, fc_hz, cutoff2_hz, topology=topology)
+            else:
+                if cutoff2_hz is None:
+                    raise ValueError("bandstop requires cutoff2_hz")
+                lad = chebyshev_bandstop(n, r0, rp_db, fc_hz, cutoff2_hz, topology=topology)
+            return to_balanced_ladder(lad, balanced)
+
+        # Bessel, Gaussian, Legendre (equal terminations) via verified Darlington g-values
+        g, rl = allpole_doubly_terminated_g(ap, n, rp_db=rp_db)
+        shunt_first = (topology == "pi")
+
+        if ft in (FilterType.LOWPASS, FilterType.HIGHPASS):
+            wc = _W2PI * fc_hz
+            els: list[LCElement] = []
+            for k, gk in enumerate(g, start=1):
+                is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
+                if ft is FilterType.LOWPASS:
+                    els.append(
+                        LCElement("C_shunt", float(gk) / (r0 * wc))
+                        if is_shunt
+                        else LCElement("L_series", float(gk) * r0 / wc)
+                    )
+                else:
+                    els.append(
+                        LCElement("L_shunt", r0 / (float(gk) * wc))
+                        if is_shunt
+                        else LCElement("C_series", 1.0 / (float(gk) * r0 * wc))
+                    )
+            r_l_out = r0 / rl if shunt_first else r0 * rl
+            return LCLadder(els, float(r0), float(r_l_out), float(fc_hz), int(n), ft.value, balanced=bool(balanced))
+
+        if cutoff2_hz is None:
+            raise ValueError(f"{ft.value} requires cutoff2_hz")
+        proto_els = [
+            LCElement("C_shunt", float(gk) / r0) if ((k % 2 == 1) if shunt_first else (k % 2 == 0))
+            else LCElement("L_series", float(gk) * r0)
+            for k, gk in enumerate(g, start=1)
+        ]
+        r_l_out = (r0 / rl) if shunt_first else (r0 * rl)
+        proto_lad = LCLadder(proto_els, float(r0), float(r_l_out), 1.0 / _W2PI, int(n), "lowpass")
+        lad = band_transform(proto_lad, float(fc_hz), float(cutoff2_hz), ft.value)
+        return to_balanced_ladder(lad, balanced)
+
+    # Unequal-termination exact Darlington synthesis (r_load explicitly specified)
+    if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or int(n) < 1:
+        raise ValueError(f"Order N must be a positive integer (got {n!r})")
+    n = int(n)
+    r_s = float(r0)
+    r_l = float(r_load)
+    ratio = r_l / r_s
+    r_big = max(ratio, 1.0 / ratio)
+
+    if is_even_cheb:
+        r_crit = chebyshev_even_min_r_ratio(rp_db)
+        if r_big < r_crit * (1.0 - 1e-9):
+            raise LCSynthesisError(
+                f"Even-order Chebyshev-I N={n} (Rp={rp_db:g} dB) cannot realize R_S={r_s:g} Ω, "
+                f"R_L={r_l:g} Ω: passive realizability requires R_L ≥ {r_s * r_crit:.4g} Ω or "
+                f"R_L ≤ {r_s / r_crit:.4g} Ω."
+            )
+
+    g = _allpole_unequal_g(ap, n, rp_db, r_big)
+
+    # Exact port-orientation theorem:
+    # * Odd n: both 'pi' and 't' exist for any r > 0.
+    #   - 't' with r >= 1: series-first at R_S.
+    #   - 'pi' with r <= 1: shunt-first dual at R_S.
+    #   - 't' with r < 1: series-first at R_L, then reversed!
+    #   - 'pi' with r > 1: shunt-first dual at R_L, then reversed!
+    # * Even n: shunt C MUST sit on max(R_S, R_L), series L on min(R_S, R_L).
+    #   - r >= 1: series-first at R_S (L on R_S, C on R_L).
+    #   - r < 1: shunt-first dual at R_S (C on R_S, L on R_L).
+    if n % 2 == 1:
+        shunt_first = (topology == "pi")
+        if topology == "t":
+            r_ref = r_s if ratio >= 1.0 else r_l
+            reverse = (ratio < 1.0)
+        else:
+            r_ref = r_s if ratio <= 1.0 else r_l
+            reverse = (ratio > 1.0)
+    else:
+        shunt_first = (ratio < 1.0)
+        r_ref = r_s
+        reverse = False
+
+    def _build_lp_elements(wc_val: float) -> list[LCElement]:
+        out: list[LCElement] = []
         for k, gk in enumerate(g, start=1):
             is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
-            if ft is FilterType.LOWPASS:
-                els.append(
-                    LCElement("C_shunt", float(gk) / (r0 * wc))
-                    if is_shunt
-                    else LCElement("L_series", float(gk) * r0 / wc)
-                )
-            else:
-                els.append(
-                    LCElement("L_shunt", r0 / (float(gk) * wc))
-                    if is_shunt
-                    else LCElement("C_series", 1.0 / (float(gk) * r0 * wc))
-                )
-        r_load = r0 / rl if shunt_first else r0 * rl
-        return LCLadder(els, float(r0), float(r_load), float(fc_hz), int(n), ft.value, balanced=bool(balanced))
+            out.append(
+                LCElement("C_shunt", float(gk) / (r_ref * wc_val))
+                if is_shunt
+                else LCElement("L_series", float(gk) * r_ref / wc_val)
+            )
+        if reverse:
+            out.reverse()
+        return out
+
+    if ft is FilterType.LOWPASS:
+        els = _build_lp_elements(_W2PI * fc_hz)
+        return LCLadder(els, r_s, r_l, float(fc_hz), n, "lowpass", balanced=bool(balanced))
+
+    if ft is FilterType.HIGHPASS:
+        wc = _W2PI * fc_hz
+        els = []
+        for k, gk in enumerate(g, start=1):
+            is_shunt = (k % 2 == 1) if shunt_first else (k % 2 == 0)
+            els.append(
+                LCElement("L_shunt", r_ref / (float(gk) * wc))
+                if is_shunt
+                else LCElement("C_series", 1.0 / (float(gk) * r_ref * wc))
+            )
+        if reverse:
+            els.reverse()
+        return LCLadder(els, r_s, r_l, float(fc_hz), n, "highpass", balanced=bool(balanced))
 
     if cutoff2_hz is None:
         raise ValueError(f"{ft.value} requires cutoff2_hz")
-    proto_els = [
-        LCElement("C_shunt", float(gk) / r0) if ((k % 2 == 1) if shunt_first else (k % 2 == 0))
-        else LCElement("L_series", float(gk) * r0)
-        for k, gk in enumerate(g, start=1)
-    ]
-    r_load = (r0 / rl) if shunt_first else (r0 * rl)
-    proto_lad = LCLadder(proto_els, float(r0), float(r_load), 1.0 / _W2PI, int(n), "lowpass")
+    proto_els = _build_lp_elements(1.0)
+    proto_lad = LCLadder(proto_els, r_s, r_l, 1.0 / _W2PI, n, "lowpass")
     lad = band_transform(proto_lad, float(fc_hz), float(cutoff2_hz), ft.value)
     return to_balanced_ladder(lad, balanced)
 
@@ -792,6 +1041,7 @@ def coupled_shunt_c_bandpass(
     f1: float,
     f2: float,
     *,
+    r_load: float | None = None,
     rp_db: float = 0.5,
     target_l_h: float | None = None,
     end_coupled: bool = False,
@@ -805,11 +1055,17 @@ def coupled_shunt_c_bandpass(
     (Orchard–Temes / maximally-flat Darlington + Capacitive T-Norton for
     Chebyshev I and Butterworth; wideband passband-aligned synthesis for
     Bessel / Gaussian / Legendre) so passband edges land accurately on
-    ``[f1, f2]`` at any fractional bandwidth with ``R_S = R_L = r0``.
+    ``[f1, f2]``.
 
-    * ``end_coupled=False`` (default): resonators 1 and *n* connect directly to
-      ``R_S`` and ``R_L``; the common inductor is the exact natural value
-      ``L_nat``.
+    Supports arbitrary unequal terminations ``r_load != r0`` with **zero excess
+    mismatch loss** by adding a shunt capacitive impedance-matching end section
+    on whichever port(s) exceed the internal resonator impedance ``r_eff``,
+    then polishing all capacitors with ``L_r`` strictly fixed.
+
+    * ``end_coupled=False`` (default): when ``R_S = R_L``, resonators 1 and *n*
+      connect directly to ``R_S`` and ``R_L`` with ``L_r = L_nat``; when
+      ``R_S != R_L``, the lower-impedance port connects directly and the
+      higher-impedance port adds one shunt matching capacitor.
     * ``end_coupled=True``: shunt input/output coupling capacitors transform
       ``R_S`` and ``R_L`` down, allowing any realizable user inductor
       ``target_l_h < L_nat`` (defaults to ``0.5 * L_nat`` when omitted),
@@ -817,6 +1073,11 @@ def coupled_shunt_c_bandpass(
     """
     n, r0, f1, f2 = _validate_band_args(n, r0, f1, f2, min_n=2)
     ap = _coerce_approx(approx)
+    r_s = float(r0)
+    r_l = r_s if r_load is None else float(r_load)
+    if not (math.isfinite(r_l) and r_l > 0.0):
+        raise ValueError(f"Load impedance r_load must be positive and finite (got {r_load!r})")
+    unequal = abs(r_l - r_s) > 1e-12 * max(r_s, r_l)
 
     f0 = math.sqrt(f1 * f2)
     bw = f2 - f1
@@ -826,45 +1087,146 @@ def coupled_shunt_c_bandpass(
     l_norm, c_ser_norm, c_sh_norm, exact_err_db, wn_grid, t_gt_grid = _exact_coupled_shunt_c_norm(
         ap, n, f1, f2, rp_db
     )
-    l_nat = l_norm * r0 / w0
-    r_load = r0
+    r_min = min(r_s, r_l)
+    l_nat = l_norm * r_min / w0
     n_cr = (n + 1) // 2
     n_cc = n // 2
 
-    if not end_coupled:
+    def _shunt_c_asym_init(l_cand: float) -> tuple[float | None, float | None, list[float], list[float]] | None:
+        if not (0.0 < l_cand <= l_nat * (1.0 + 1e-12) and math.isfinite(l_cand)):
+            return None
+        r_eff = (l_cand / l_nat) * r_min
+        if not (math.isfinite(r_eff) and r_eff > 0.0):
+            return None
+        c_res_sc = [c / (r_eff * w0) for c in c_ser_norm]
+        c_cpl_sc = [c / (r_eff * w0) for c in c_sh_norm]
+        ce_s: float | None = None
+        ce_l: float | None = None
+        if r_s > r_eff * (1.0 + 1e-12):
+            qs = math.sqrt(r_s / r_eff - 1.0)
+            ce_s = qs / (w0 * r_s)
+            inv_c0 = (1.0 / c_res_sc[0]) - w0 * r_eff * qs
+            if not (math.isfinite(inv_c0) and inv_c0 > 0.0):
+                return None
+            c_res_sc[0] = 1.0 / inv_c0
+        if r_l > r_eff * (1.0 + 1e-12):
+            ql = math.sqrt(r_l / r_eff - 1.0)
+            ce_l = ql / (w0 * r_l)
+            inv_cn = (1.0 / c_res_sc[-1]) - w0 * r_eff * ql
+            if not (math.isfinite(inv_cn) and inv_cn > 0.0):
+                return None
+            c_res_sc[-1] = 1.0 / inv_cn
+        return ce_s, ce_l, c_res_sc, c_cpl_sc
+
+    c_end_s: float | None = None
+    c_end_l: float | None = None
+
+    if not end_coupled and not unequal:
         if target_l_h is not None and abs(float(target_l_h) - l_nat) > 1e-6 * l_nat:
             raise ValueError(
                 f"Custom target_l_h={target_l_h:.4g} H requires end_coupled=True to preserve "
-                f"R0={r0:g} Ω (direct-coupled natural inductance is {l_nat:.4g} H)."
+                f"R0={r_s:g} Ω (direct-coupled natural inductance is {l_nat:.4g} H)."
             )
         l_r = l_nat
         l_bounds = (l_nat, l_nat)
-        c_ser_phys = [c / (r0 * w0) for c in c_ser_norm]
-        c_sh_phys = [c / (r0 * w0) for c in c_sh_norm]
-        c_end_phys: float | None = None
+        c_ser_phys = [c / (r_s * w0) for c in c_ser_norm]
+        c_sh_phys = [c / (r_s * w0) for c in c_sh_norm]
         max_err_out = exact_err_db
+    elif not end_coupled and unequal:
+        if target_l_h is not None and abs(float(target_l_h) - l_nat) > 1e-6 * l_nat:
+            raise ValueError(
+                f"Custom target_l_h={target_l_h:.4g} H requires end_coupled=True to preserve "
+                f"R_S={r_s:g} Ω, R_L={r_l:g} Ω (natural inductance is {l_nat:.4g} H)."
+            )
+        l_r = l_nat
+        l_bounds = (l_nat, l_nat)
+        init_asym = _shunt_c_asym_init(l_r)
+        if init_asym is None:
+            raise ValueError(
+                f"Coupled-Resonator Shunt-C cannot match R_S={r_s:g} Ω to R_L={r_l:g} Ω at "
+                f"fractional bandwidth {w_fb * 100:.1f}% (negative end resonator capacitor). "
+                "Enable End-Coupled with smaller L, reduce bandwidth/ratio, or use Classical π/T."
+            )
+        c_end_s0, c_end_l0, c_res0, c_cpl0 = init_asym
+        f_pb = wn_grid * f0
+        wts = np.ones_like(f_pb)
+        wts[0] = wts[-1] = 15.0
+        has_s = c_end_s0 is not None
+        has_l = c_end_l0 is not None
+
+        def _make_asym_sh_lad(x: np.ndarray) -> LCLadder:
+            vals = np.exp(x)
+            pos = 0
+            el_list: list[LCElement] = []
+            if has_s:
+                el_list.append(LCElement("C_shunt", float(vals[pos])))
+                pos += 1
+            cr = [float(v) for v in vals[pos : pos + n]]
+            pos += n
+            cc = [float(v) for v in vals[pos : pos + (n - 1)]]
+            pos += (n - 1)
+            for idx_i in range(n):
+                el_list.append(LCElement("C_series", cr[idx_i]))
+                el_list.append(LCElement("L_series", l_r))
+                if idx_i < n - 1:
+                    el_list.append(LCElement("C_shunt", cc[idx_i]))
+            if has_l:
+                el_list.append(LCElement("C_shunt", float(vals[pos])))
+            return LCLadder(el_list, r_s, r_l, f0, 2 * n, "bandpass", (f1, f2))
+
+        seed_vec: list[float] = []
+        if has_s:
+            seed_vec.append(float(c_end_s0))
+        seed_vec.extend(c_res0)
+        seed_vec.extend(c_cpl0)
+        if has_l:
+            seed_vec.append(float(c_end_l0))
+        x0 = np.log(np.array(seed_vec, dtype=np.float64))
+
+        def _res_asym_sh(x: np.ndarray) -> np.ndarray:
+            _, s21 = ladder_s_params(_make_asym_sh_lad(x), f_pb)
+            return (np.abs(s21) ** 2 - t_gt_grid) * wts * 1e3
+
+        base_cost = float(np.sum(_res_asym_sh(x0) ** 2))
+        c_end_s, c_end_l = c_end_s0, c_end_l0
+        c_ser_phys, c_sh_phys = c_res0, c_cpl0
+        try:
+            sol = least_squares(
+                _res_asym_sh,
+                x0,
+                bounds=(x0 - 1.5, x0 + 1.5),
+                method="trf",
+                ftol=1e-11,
+                xtol=1e-11,
+                gtol=1e-11,
+                max_nfev=220,
+            )
+            if float(np.sum(_res_asym_sh(sol.x) ** 2)) < base_cost:
+                vals = np.exp(sol.x)
+                pos = 0
+                if has_s:
+                    c_end_s = float(vals[pos])
+                    pos += 1
+                c_ser_phys = [float(v) for v in vals[pos : pos + n]]
+                pos += n
+                c_sh_phys = [float(v) for v in vals[pos : pos + (n - 1)]]
+                pos += (n - 1)
+                if has_l:
+                    c_end_l = float(vals[pos])
+        except Exception:
+            pass
+        max_err_out = None
     else:
         l_end_max = l_nat
         l_hi = l_end_max * 0.999
 
-        def _shunt_c_end_init(l_cand: float) -> tuple[float, list[float], list[float]] | None:
+        def _shunt_c_end_init(l_cand: float) -> tuple[float, float, list[float], list[float]] | None:
             if not (0.0 < l_cand < l_end_max):
                 return None
-            k_sc = l_cand / l_nat
-            r_eff = k_sc * r0
-            if r_eff >= r0 or r_eff <= 0.0:
+            pack = _shunt_c_asym_init(l_cand)
+            if pack is None or pack[0] is None or pack[1] is None:
                 return None
-            q_end = math.sqrt(r0 / r_eff - 1.0)
-            c_end = q_end / (w0 * r0)
-            inv_ce = w0 * r_eff * q_end
-            c_res_sc = [c / (r_eff * w0) for c in c_ser_norm]
-            c_cpl_sc = [c / (r_eff * w0) for c in c_sh_norm]
-            inv_c1 = (1.0 / c_res_sc[0]) - inv_ce
-            if not (math.isfinite(inv_c1) and inv_c1 > 0.0):
-                return None
-            c_res_sc[0] = 1.0 / inv_c1
-            c_res_sc[-1] = c_res_sc[0]
-            return c_end, c_res_sc, c_cpl_sc
+            return pack[0], pack[1], pack[2], pack[3]
 
         lo_bad = 0.0
         hi_ok = l_hi
@@ -911,64 +1273,109 @@ def coupled_shunt_c_bandpass(
 
         init_pack = _shunt_c_end_init(l_r)
         assert init_pack is not None
-        c_end0, c_res0, c_cpl0 = init_pack
+        c_end_s0, c_end_l0, c_res0, c_cpl0 = init_pack
 
         # Polish capacitors with L_r strictly fixed to eliminate wideband end-coupling shift
         f_pb = wn_grid * f0
         wts = np.ones_like(f_pb)
         wts[0] = wts[-1] = 15.0
 
-        def _make_sh_end_lad(x: np.ndarray) -> LCLadder:
-            vals = np.exp(x)
-            ce = float(vals[0])
-            cr_h = [float(v) for v in vals[1 : 1 + n_cr]]
-            cc_h = [float(v) for v in vals[1 + n_cr :]]
-            cr = cr_h + cr_h[: n - n_cr][::-1]
-            cc = cc_h + cc_h[: (n - 1) - n_cc][::-1]
-            el_list: list[LCElement] = [LCElement("C_shunt", ce)]
-            for idx_i in range(n):
-                el_list.append(LCElement("C_series", cr[idx_i]))
-                el_list.append(LCElement("L_series", l_r))
-                if idx_i < n - 1:
-                    el_list.append(LCElement("C_shunt", cc[idx_i]))
-            el_list.append(LCElement("C_shunt", ce))
-            return LCLadder(el_list, r0, r_load, f0, 2 * n, "bandpass", (f1, f2))
-
-        x0 = np.log(np.array([c_end0] + c_res0[:n_cr] + c_cpl0[:n_cc], dtype=np.float64))
-
-        def _res_end(x: np.ndarray) -> np.ndarray:
-            _, s21 = ladder_s_params(_make_sh_end_lad(x), f_pb)
-            return (np.abs(s21) ** 2 - t_gt_grid) * wts * 1e3
-
-        base_cost = float(np.sum(_res_end(x0) ** 2))
-        c_end_phys = c_end0
-        c_ser_phys = c_res0
-        c_sh_phys = c_cpl0
-        try:
-            sol = least_squares(
-                _res_end,
-                x0,
-                bounds=(x0 - 1.5, x0 + 1.5),
-                method="trf",
-                ftol=1e-11,
-                xtol=1e-11,
-                gtol=1e-11,
-                max_nfev=150,
-            )
-            if float(np.sum(_res_end(sol.x) ** 2)) < base_cost:
-                vals = np.exp(sol.x)
-                c_end_phys = float(vals[0])
+        if not unequal:
+            def _make_sh_end_lad(x: np.ndarray) -> LCLadder:
+                vals = np.exp(x)
+                ce = float(vals[0])
                 cr_h = [float(v) for v in vals[1 : 1 + n_cr]]
                 cc_h = [float(v) for v in vals[1 + n_cr :]]
-                c_ser_phys = cr_h + cr_h[: n - n_cr][::-1]
-                c_sh_phys = cc_h + cc_h[: (n - 1) - n_cc][::-1]
-        except Exception:
-            pass
+                cr = cr_h + cr_h[: n - n_cr][::-1]
+                cc = cc_h + cc_h[: (n - 1) - n_cc][::-1]
+                el_list: list[LCElement] = [LCElement("C_shunt", ce)]
+                for idx_i in range(n):
+                    el_list.append(LCElement("C_series", cr[idx_i]))
+                    el_list.append(LCElement("L_series", l_r))
+                    if idx_i < n - 1:
+                        el_list.append(LCElement("C_shunt", cc[idx_i]))
+                el_list.append(LCElement("C_shunt", ce))
+                return LCLadder(el_list, r_s, r_l, f0, 2 * n, "bandpass", (f1, f2))
+
+            x0 = np.log(np.array([c_end_s0] + c_res0[:n_cr] + c_cpl0[:n_cc], dtype=np.float64))
+
+            def _res_end(x: np.ndarray) -> np.ndarray:
+                _, s21 = ladder_s_params(_make_sh_end_lad(x), f_pb)
+                return (np.abs(s21) ** 2 - t_gt_grid) * wts * 1e3
+
+            base_cost = float(np.sum(_res_end(x0) ** 2))
+            c_end_s = c_end_l = c_end_s0
+            c_ser_phys = c_res0
+            c_sh_phys = c_cpl0
+            try:
+                sol = least_squares(
+                    _res_end,
+                    x0,
+                    bounds=(x0 - 1.5, x0 + 1.5),
+                    method="trf",
+                    ftol=1e-11,
+                    xtol=1e-11,
+                    gtol=1e-11,
+                    max_nfev=150,
+                )
+                if float(np.sum(_res_end(sol.x) ** 2)) < base_cost:
+                    vals = np.exp(sol.x)
+                    c_end_s = c_end_l = float(vals[0])
+                    cr_h = [float(v) for v in vals[1 : 1 + n_cr]]
+                    cc_h = [float(v) for v in vals[1 + n_cr :]]
+                    c_ser_phys = cr_h + cr_h[: n - n_cr][::-1]
+                    c_sh_phys = cc_h + cc_h[: (n - 1) - n_cc][::-1]
+            except Exception:
+                pass
+        else:
+            def _make_sh_end_asym(x: np.ndarray) -> LCLadder:
+                vals = np.exp(x)
+                ce_s_v = float(vals[0])
+                cr = [float(v) for v in vals[1 : 1 + n]]
+                cc = [float(v) for v in vals[1 + n : 2 * n]]
+                ce_l_v = float(vals[2 * n])
+                el_list: list[LCElement] = [LCElement("C_shunt", ce_s_v)]
+                for idx_i in range(n):
+                    el_list.append(LCElement("C_series", cr[idx_i]))
+                    el_list.append(LCElement("L_series", l_r))
+                    if idx_i < n - 1:
+                        el_list.append(LCElement("C_shunt", cc[idx_i]))
+                el_list.append(LCElement("C_shunt", ce_l_v))
+                return LCLadder(el_list, r_s, r_l, f0, 2 * n, "bandpass", (f1, f2))
+
+            x0 = np.log(np.array([c_end_s0] + c_res0 + c_cpl0 + [c_end_l0], dtype=np.float64))
+
+            def _res_end_asym(x: np.ndarray) -> np.ndarray:
+                _, s21 = ladder_s_params(_make_sh_end_asym(x), f_pb)
+                return (np.abs(s21) ** 2 - t_gt_grid) * wts * 1e3
+
+            base_cost = float(np.sum(_res_end_asym(x0) ** 2))
+            c_end_s, c_end_l = c_end_s0, c_end_l0
+            c_ser_phys, c_sh_phys = c_res0, c_cpl0
+            try:
+                sol = least_squares(
+                    _res_end_asym,
+                    x0,
+                    bounds=(x0 - 1.5, x0 + 1.5),
+                    method="trf",
+                    ftol=1e-11,
+                    xtol=1e-11,
+                    gtol=1e-11,
+                    max_nfev=220,
+                )
+                if float(np.sum(_res_end_asym(sol.x) ** 2)) < base_cost:
+                    vals = np.exp(sol.x)
+                    c_end_s = float(vals[0])
+                    c_ser_phys = [float(v) for v in vals[1 : 1 + n]]
+                    c_sh_phys = [float(v) for v in vals[1 + n : 2 * n]]
+                    c_end_l = float(vals[2 * n])
+            except Exception:
+                pass
         max_err_out = None
 
     els: list[LCElement] = []
-    if c_end_phys is not None:
-        els.append(LCElement("C_shunt", c_end_phys))
+    if c_end_s is not None:
+        els.append(LCElement("C_shunt", c_end_s))
     res_freqs: list[float] = []
     for i in range(n):
         c_i = c_ser_phys[i]
@@ -982,13 +1389,13 @@ def coupled_shunt_c_bandpass(
             els.append(LCElement("L_series", l_r))
         if i < n - 1:
             els.append(LCElement("C_shunt", c_sh_phys[i]))
-    if c_end_phys is not None:
-        els.append(LCElement("C_shunt", c_end_phys))
+    if c_end_l is not None:
+        els.append(LCElement("C_shunt", c_end_l))
 
     lad = LCLadder(
         els,
-        r_source=r0,
-        r_load=r_load,
+        r_source=r_s,
+        r_load=r_l,
         cutoff_hz=f0,
         order=2 * n,
         response="bandpass",
@@ -1002,7 +1409,7 @@ def coupled_shunt_c_bandpass(
         natural_l_h=l_nat,
         l_bounds_h=l_bounds,
         resonator_freqs_hz=tuple(res_freqs),
-        end_coupled=bool(end_coupled),
+        end_coupled=bool(end_coupled or unequal),
         swap_end_lc=bool(swap_end_lc),
         max_error_db=max_err_out,
     )
@@ -1019,6 +1426,7 @@ def coupled_series_c_bandpass(
     f1: float,
     f2: float,
     *,
+    r_load: float | None = None,
     rp_db: float = 0.5,
     target_l_h: float | None = None,
     end_coupled: bool = False,
@@ -1033,8 +1441,13 @@ def coupled_series_c_bandpass(
     (``n_dc = 2n - 1, n_inf = 1``), eliminating the narrowband J-inverter
     upward frequency shift at arbitrary fractional bandwidths.
 
-    * ``end_coupled=False``: direct termination fixes ``L_r = L_nat`` with
-      ``R_S = R_L = r0``.
+    Supports arbitrary unequal terminations ``r_load != r0`` with **zero excess
+    mismatch loss** via series capacitive end-coupling on whichever port(s) are
+    below the internal resonator impedance ``r_eff``.
+
+    * ``end_coupled=False``: when ``R_S = R_L``, direct termination fixes
+      ``L_r = L_nat``; when ``R_S != R_L``, the higher-impedance port connects
+      directly and the lower-impedance port adds one series matching capacitor.
     * ``end_coupled=True``: series input/output coupling capacitors step up
       impedance, allowing any realizable larger RF inductor ``target_l_h > L_nat``
       (defaults to ``3.0 * L_nat`` when omitted), wideband-polished with ``L_r``
@@ -1042,6 +1455,11 @@ def coupled_series_c_bandpass(
     """
     n, r0, f1, f2 = _validate_band_args(n, r0, f1, f2, min_n=2)
     ap = _coerce_approx(approx)
+    r_s = float(r0)
+    r_l = r_s if r_load is None else float(r_load)
+    if not (math.isfinite(r_l) and r_l > 0.0):
+        raise ValueError(f"Load impedance r_load must be positive and finite (got {r_load!r})")
+    unequal = abs(r_l - r_s) > 1e-12 * max(r_s, r_l)
 
     f0 = math.sqrt(f1 * f2)
     bw = f2 - f1
@@ -1063,44 +1481,145 @@ def coupled_series_c_bandpass(
     wn_se_grid = (1.0 / wn_sh_grid)[::-1]
     t_gt_se_grid = t_gt_sh_grid[::-1]
 
-    l_nat = l_norm * r0 / w0
-    r_load = r0
+    r_max = max(r_s, r_l)
+    l_nat = l_norm * r_max / w0
     n_cr = (n + 1) // 2
     n_cc = n // 2
 
-    if not end_coupled:
+    def _series_c_asym_init(l_cand: float) -> tuple[float | None, float | None, list[float], list[float]] | None:
+        if not (l_cand >= l_nat * (1.0 - 1e-12) and math.isfinite(l_cand)):
+            return None
+        r_eff = (l_cand / l_nat) * r_max
+        if not (math.isfinite(r_eff) and r_eff > 0.0):
+            return None
+        c_res_sc = [c / (r_eff * w0) for c in c_sh_norm]
+        c_cpl_sc = [c / (r_eff * w0) for c in c_cpl_norm]
+        ce_s: float | None = None
+        ce_l: float | None = None
+        if r_s < r_eff * (1.0 - 1e-12):
+            qs = math.sqrt(r_eff / r_s - 1.0)
+            ce_s = 1.0 / (w0 * r_s * qs)
+            c0 = c_res_sc[0] - qs / (w0 * r_eff)
+            if not (math.isfinite(c0) and c0 > 0.0):
+                return None
+            c_res_sc[0] = c0
+        if r_l < r_eff * (1.0 - 1e-12):
+            ql = math.sqrt(r_eff / r_l - 1.0)
+            ce_l = 1.0 / (w0 * r_l * ql)
+            cn = c_res_sc[-1] - ql / (w0 * r_eff)
+            if not (math.isfinite(cn) and cn > 0.0):
+                return None
+            c_res_sc[-1] = cn
+        return ce_s, ce_l, c_res_sc, c_cpl_sc
+
+    c_end_s: float | None = None
+    c_end_l: float | None = None
+
+    if not end_coupled and not unequal:
         if target_l_h is not None and abs(float(target_l_h) - l_nat) > 1e-6 * l_nat:
             raise ValueError(
                 f"Custom target_l_h={target_l_h:.4g} H requires end_coupled=True to preserve "
-                f"R0={r0:g} Ω (direct-coupled natural inductance is {l_nat:.4g} H)."
+                f"R0={r_s:g} Ω (direct-coupled natural inductance is {l_nat:.4g} H)."
             )
         l_r = l_nat
         l_bounds = (l_nat, l_nat)
-        c_sh_phys = [c / (r0 * w0) for c in c_sh_norm]
-        c_cpl_phys = [c / (r0 * w0) for c in c_cpl_norm]
-        c_end_phys: float | None = None
+        c_sh_phys = [c / (r_s * w0) for c in c_sh_norm]
+        c_cpl_phys = [c / (r_s * w0) for c in c_cpl_norm]
         max_err_out = exact_err_db
+    elif not end_coupled and unequal:
+        if target_l_h is not None and abs(float(target_l_h) - l_nat) > 1e-6 * l_nat:
+            raise ValueError(
+                f"Custom target_l_h={target_l_h:.4g} H requires end_coupled=True to preserve "
+                f"R_S={r_s:g} Ω, R_L={r_l:g} Ω (natural inductance is {l_nat:.4g} H)."
+            )
+        l_r = l_nat
+        l_bounds = (l_nat, l_nat)
+        init_asym = _series_c_asym_init(l_r)
+        if init_asym is None:
+            raise ValueError(
+                f"Coupled-Resonator Series-C cannot match R_S={r_s:g} Ω to R_L={r_l:g} Ω at "
+                f"fractional bandwidth {w_fb * 100:.1f}% (negative end shunt capacitor). "
+                "Enable End-Coupled with larger L, reduce bandwidth/ratio, or use Classical π/T."
+            )
+        c_end_s0, c_end_l0, c_res0, c_cpl0 = init_asym
+        f_pb = wn_se_grid * f0
+        wts = np.ones_like(f_pb)
+        wts[0] = wts[-1] = 15.0
+        has_s = c_end_s0 is not None
+        has_l = c_end_l0 is not None
+
+        def _make_asym_se_lad(x: np.ndarray) -> LCLadder:
+            vals = np.exp(x)
+            pos = 0
+            el_list: list[LCElement] = []
+            if has_s:
+                el_list.append(LCElement("C_series", float(vals[pos])))
+                pos += 1
+            cr = [float(v) for v in vals[pos : pos + n]]
+            pos += n
+            cc = [float(v) for v in vals[pos : pos + (n - 1)]]
+            pos += (n - 1)
+            for idx_i in range(n):
+                el_list.append(LCElement("L_shunt", l_r))
+                el_list.append(LCElement("C_shunt", cr[idx_i]))
+                if idx_i < n - 1:
+                    el_list.append(LCElement("C_series", cc[idx_i]))
+            if has_l:
+                el_list.append(LCElement("C_series", float(vals[pos])))
+            return LCLadder(el_list, r_s, r_l, f0, 2 * n, "bandpass", (f1, f2))
+
+        seed_vec: list[float] = []
+        if has_s:
+            seed_vec.append(float(c_end_s0))
+        seed_vec.extend(c_res0)
+        seed_vec.extend(c_cpl0)
+        if has_l:
+            seed_vec.append(float(c_end_l0))
+        x0 = np.log(np.array(seed_vec, dtype=np.float64))
+
+        def _res_asym_se(x: np.ndarray) -> np.ndarray:
+            _, s21 = ladder_s_params(_make_asym_se_lad(x), f_pb)
+            return (np.abs(s21) ** 2 - t_gt_se_grid) * wts * 1e3
+
+        base_cost = float(np.sum(_res_asym_se(x0) ** 2))
+        c_end_s, c_end_l = c_end_s0, c_end_l0
+        c_sh_phys, c_cpl_phys = c_res0, c_cpl0
+        try:
+            sol = least_squares(
+                _res_asym_se,
+                x0,
+                bounds=(x0 - 1.5, x0 + 1.5),
+                method="trf",
+                ftol=1e-11,
+                xtol=1e-11,
+                gtol=1e-11,
+                max_nfev=220,
+            )
+            if float(np.sum(_res_asym_se(sol.x) ** 2)) < base_cost:
+                vals = np.exp(sol.x)
+                pos = 0
+                if has_s:
+                    c_end_s = float(vals[pos])
+                    pos += 1
+                c_sh_phys = [float(v) for v in vals[pos : pos + n]]
+                pos += n
+                c_cpl_phys = [float(v) for v in vals[pos : pos + (n - 1)]]
+                pos += (n - 1)
+                if has_l:
+                    c_end_l = float(vals[pos])
+        except Exception:
+            pass
+        max_err_out = None
     else:
         l_end_min = l_nat
 
-        def _series_c_end_init(l_cand: float) -> tuple[float, list[float], list[float]] | None:
+        def _series_c_end_init(l_cand: float) -> tuple[float, float, list[float], list[float]] | None:
             if not (l_cand > l_end_min and math.isfinite(l_cand)):
                 return None
-            k_sc = l_cand / l_nat
-            r_eff = k_sc * r0
-            if r_eff <= r0:
+            pack = _series_c_asym_init(l_cand)
+            if pack is None or pack[0] is None or pack[1] is None:
                 return None
-            q_end = math.sqrt(r_eff / r0 - 1.0)
-            c_end = 1.0 / (w0 * r0 * q_end)
-            c_p_sub = q_end / (w0 * r_eff)
-            c_res_sc = [c / (r_eff * w0) for c in c_sh_norm]
-            c_cpl_sc = [c / (r_eff * w0) for c in c_cpl_norm]
-            c1 = c_res_sc[0] - c_p_sub
-            if not (math.isfinite(c1) and c1 > 0.0):
-                return None
-            c_res_sc[0] = c1
-            c_res_sc[-1] = c1
-            return c_end, c_res_sc, c_cpl_sc
+            return pack[0], pack[1], pack[2], pack[3]
 
         lo_ok = l_end_min * 1.02
         if _series_c_end_init(lo_ok) is None:
@@ -1153,64 +1672,109 @@ def coupled_series_c_bandpass(
 
         init_pack = _series_c_end_init(l_r)
         assert init_pack is not None
-        c_end0, c_res0, c_cpl0 = init_pack
+        c_end_s0, c_end_l0, c_res0, c_cpl0 = init_pack
 
         # Polish capacitors with L_r strictly fixed to eliminate wideband end-coupling shift
         f_pb = wn_se_grid * f0
         wts = np.ones_like(f_pb)
         wts[0] = wts[-1] = 15.0
 
-        def _make_se_end_lad(x: np.ndarray) -> LCLadder:
-            vals = np.exp(x)
-            ce = float(vals[0])
-            cr_h = [float(v) for v in vals[1 : 1 + n_cr]]
-            cc_h = [float(v) for v in vals[1 + n_cr :]]
-            cr = cr_h + cr_h[: n - n_cr][::-1]
-            cc = cc_h + cc_h[: (n - 1) - n_cc][::-1]
-            el_list: list[LCElement] = [LCElement("C_series", ce)]
-            for idx_i in range(n):
-                el_list.append(LCElement("L_shunt", l_r))
-                el_list.append(LCElement("C_shunt", cr[idx_i]))
-                if idx_i < n - 1:
-                    el_list.append(LCElement("C_series", cc[idx_i]))
-            el_list.append(LCElement("C_series", ce))
-            return LCLadder(el_list, r0, r_load, f0, 2 * n, "bandpass", (f1, f2))
-
-        x0 = np.log(np.array([c_end0] + c_res0[:n_cr] + c_cpl0[:n_cc], dtype=np.float64))
-
-        def _res_end_se(x: np.ndarray) -> np.ndarray:
-            _, s21 = ladder_s_params(_make_se_end_lad(x), f_pb)
-            return (np.abs(s21) ** 2 - t_gt_se_grid) * wts * 1e3
-
-        base_cost = float(np.sum(_res_end_se(x0) ** 2))
-        c_end_phys = c_end0
-        c_sh_phys = c_res0
-        c_cpl_phys = c_cpl0
-        try:
-            sol = least_squares(
-                _res_end_se,
-                x0,
-                bounds=(x0 - 1.5, x0 + 1.5),
-                method="trf",
-                ftol=1e-11,
-                xtol=1e-11,
-                gtol=1e-11,
-                max_nfev=150,
-            )
-            if float(np.sum(_res_end_se(sol.x) ** 2)) < base_cost:
-                vals = np.exp(sol.x)
-                c_end_phys = float(vals[0])
+        if not unequal:
+            def _make_se_end_lad(x: np.ndarray) -> LCLadder:
+                vals = np.exp(x)
+                ce = float(vals[0])
                 cr_h = [float(v) for v in vals[1 : 1 + n_cr]]
                 cc_h = [float(v) for v in vals[1 + n_cr :]]
-                c_sh_phys = cr_h + cr_h[: n - n_cr][::-1]
-                c_cpl_phys = cc_h + cc_h[: (n - 1) - n_cc][::-1]
-        except Exception:
-            pass
+                cr = cr_h + cr_h[: n - n_cr][::-1]
+                cc = cc_h + cc_h[: (n - 1) - n_cc][::-1]
+                el_list: list[LCElement] = [LCElement("C_series", ce)]
+                for idx_i in range(n):
+                    el_list.append(LCElement("L_shunt", l_r))
+                    el_list.append(LCElement("C_shunt", cr[idx_i]))
+                    if idx_i < n - 1:
+                        el_list.append(LCElement("C_series", cc[idx_i]))
+                el_list.append(LCElement("C_series", ce))
+                return LCLadder(el_list, r_s, r_l, f0, 2 * n, "bandpass", (f1, f2))
+
+            x0 = np.log(np.array([c_end_s0] + c_res0[:n_cr] + c_cpl0[:n_cc], dtype=np.float64))
+
+            def _res_end_se(x: np.ndarray) -> np.ndarray:
+                _, s21 = ladder_s_params(_make_se_end_lad(x), f_pb)
+                return (np.abs(s21) ** 2 - t_gt_se_grid) * wts * 1e3
+
+            base_cost = float(np.sum(_res_end_se(x0) ** 2))
+            c_end_s = c_end_l = c_end_s0
+            c_sh_phys = c_res0
+            c_cpl_phys = c_cpl0
+            try:
+                sol = least_squares(
+                    _res_end_se,
+                    x0,
+                    bounds=(x0 - 1.5, x0 + 1.5),
+                    method="trf",
+                    ftol=1e-11,
+                    xtol=1e-11,
+                    gtol=1e-11,
+                    max_nfev=150,
+                )
+                if float(np.sum(_res_end_se(sol.x) ** 2)) < base_cost:
+                    vals = np.exp(sol.x)
+                    c_end_s = c_end_l = float(vals[0])
+                    cr_h = [float(v) for v in vals[1 : 1 + n_cr]]
+                    cc_h = [float(v) for v in vals[1 + n_cr :]]
+                    c_sh_phys = cr_h + cr_h[: n - n_cr][::-1]
+                    c_cpl_phys = cc_h + cc_h[: (n - 1) - n_cc][::-1]
+            except Exception:
+                pass
+        else:
+            def _make_se_end_asym(x: np.ndarray) -> LCLadder:
+                vals = np.exp(x)
+                ce_s_v = float(vals[0])
+                cr = [float(v) for v in vals[1 : 1 + n]]
+                cc = [float(v) for v in vals[1 + n : 2 * n]]
+                ce_l_v = float(vals[2 * n])
+                el_list: list[LCElement] = [LCElement("C_series", ce_s_v)]
+                for idx_i in range(n):
+                    el_list.append(LCElement("L_shunt", l_r))
+                    el_list.append(LCElement("C_shunt", cr[idx_i]))
+                    if idx_i < n - 1:
+                        el_list.append(LCElement("C_series", cc[idx_i]))
+                el_list.append(LCElement("C_series", ce_l_v))
+                return LCLadder(el_list, r_s, r_l, f0, 2 * n, "bandpass", (f1, f2))
+
+            x0 = np.log(np.array([c_end_s0] + c_res0 + c_cpl0 + [c_end_l0], dtype=np.float64))
+
+            def _res_end_se_asym(x: np.ndarray) -> np.ndarray:
+                _, s21 = ladder_s_params(_make_se_end_asym(x), f_pb)
+                return (np.abs(s21) ** 2 - t_gt_se_grid) * wts * 1e3
+
+            base_cost = float(np.sum(_res_end_se_asym(x0) ** 2))
+            c_end_s, c_end_l = c_end_s0, c_end_l0
+            c_sh_phys, c_cpl_phys = c_res0, c_cpl0
+            try:
+                sol = least_squares(
+                    _res_end_se_asym,
+                    x0,
+                    bounds=(x0 - 1.5, x0 + 1.5),
+                    method="trf",
+                    ftol=1e-11,
+                    xtol=1e-11,
+                    gtol=1e-11,
+                    max_nfev=220,
+                )
+                if float(np.sum(_res_end_se_asym(sol.x) ** 2)) < base_cost:
+                    vals = np.exp(sol.x)
+                    c_end_s = float(vals[0])
+                    c_sh_phys = [float(v) for v in vals[1 : 1 + n]]
+                    c_cpl_phys = [float(v) for v in vals[1 + n : 2 * n]]
+                    c_end_l = float(vals[2 * n])
+            except Exception:
+                pass
         max_err_out = None
 
     els: list[LCElement] = []
-    if c_end_phys is not None:
-        els.append(LCElement("C_series", c_end_phys))
+    if c_end_s is not None:
+        els.append(LCElement("C_series", c_end_s))
     res_freqs: list[float] = []
     for i in range(n):
         c_sh = c_sh_phys[i]
@@ -1224,13 +1788,13 @@ def coupled_series_c_bandpass(
             els.append(LCElement("C_shunt", c_sh))
         if i < n - 1:
             els.append(LCElement("C_series", c_cpl_phys[i]))
-    if c_end_phys is not None:
-        els.append(LCElement("C_series", c_end_phys))
+    if c_end_l is not None:
+        els.append(LCElement("C_series", c_end_l))
 
     lad = LCLadder(
         els,
-        r_source=r0,
-        r_load=r_load,
+        r_source=r_s,
+        r_load=r_l,
         cutoff_hz=f0,
         order=2 * n,
         response="bandpass",
@@ -1244,7 +1808,7 @@ def coupled_series_c_bandpass(
         natural_l_h=l_nat,
         l_bounds_h=l_bounds,
         resonator_freqs_hz=tuple(res_freqs),
-        end_coupled=bool(end_coupled),
+        end_coupled=bool(end_coupled or unequal),
         swap_end_lc=bool(swap_end_lc),
         max_error_db=max_err_out,
     )
@@ -1270,36 +1834,15 @@ def _coalesce_adjacent_caps(ladder: LCLadder) -> LCLadder:
     return _dc_replace(ladder, elements=merged)
 
 
-def equal_inductors_bandpass(
-    approx: Approximation | str,
+def _equal_l_norton_core(
+    base_lad: LCLadder,
+    ap: Approximation,
     n: int,
-    r0: float,
     f1: float,
     f2: float,
-    *,
-    rp_db: float = 0.5,
-    balanced: bool = False,
-    verify_tol_db: float = 1e-8,
-) -> CoupledResonatorResult:
-    """Exact Equal-Inductor Bandpass ladder via automated capacitive Norton transforms.
-
-    Transforms the classical shunt-first (``"pi"``) bandpass ladder by splitting
-    each internal series capacitor into two halves flanking its series inductor
-    and applying exact :func:`~filterbench.lc_transforms.norton_transform` steps
-    so **every** inductor in the network equals ``L_target = L_1_shunt`` to
-    machine precision while preserving the exact bandpass transducer gain
-    ``G_T(f)`` (verified ``< 1e-8 dB``).
-
-    For odd orders of symmetric families (Butterworth, Chebyshev-I), both port
-    terminations remain exactly ``R_S = R_L = R0``.
-    """
-    n, r0, f1, f2 = _validate_band_args(n, r0, f1, f2, min_n=2)
-    ap = _coerce_approx(approx)
-    base_lad = allpole_lc_ladder(
-        ap, FilterType.BANDPASS, n, r0, f1, cutoff2_hz=f2, rp_db=rp_db, topology="pi", balanced=False
-    )
-
-    # Split each (L_series, C_series) series resonator into (2*C, L_series, 2*C)
+    verify_tol_db: float,
+) -> tuple[LCLadder, float, float]:
+    """Run automated capacitive Norton coil equalization on a shunt-first BP ladder."""
     split_els: list[LCElement] = []
     i = 0
     raw = base_lad.elements
@@ -1346,14 +1889,12 @@ def equal_inductors_bandpass(
                         f"(negative shunt capacitor during absorption): {exc}"
                     ) from exc
                 cur = nt.ladder
-                # Advance idx past any inserted left-side shunt cap so we stay on the transformed C_series
                 if not nt.absorbed_ca:
                     idx += 1
         idx += 1
 
     cur = _coalesce_adjacent_caps(cur)
 
-    # Verification gate: identical inductors + exact G_T match!
     all_ls = [e.value for e in cur.elements if e.kind.startswith("L")]
     spread = (max(all_ls) - min(all_ls)) / l_target if all_ls else 0.0
     if spread > 1e-9:
@@ -1365,7 +1906,142 @@ def equal_inductors_bandpass(
         raise LCSynthesisError(
             f"Equal-Inductor BP failed ABCD verification (max |ΔG_T|={err:.3e} dB > {verify_tol_db:g} dB)"
         )
+    return cur, l_target, err
 
+
+def equal_inductors_bandpass(
+    approx: Approximation | str,
+    n: int,
+    r0: float,
+    f1: float,
+    f2: float,
+    *,
+    r_load: float | None = None,
+    rp_db: float = 0.5,
+    balanced: bool = False,
+    verify_tol_db: float = 1e-8,
+) -> CoupledResonatorResult:
+    """Exact Equal-Inductor Bandpass ladder via automated capacitive Norton transforms.
+
+    Transforms the classical shunt-first (``"pi"``) bandpass ladder by splitting
+    each internal series capacitor into two halves flanking its series inductor
+    and applying exact :func:`~filterbench.lc_transforms.norton_transform` steps
+    so **every** inductor in the network equals ``L_target = L_1_shunt`` to
+    machine precision while preserving the exact bandpass transducer gain
+    ``G_T(f)`` (verified ``< 1e-8 dB``).
+
+    When *r_load* is explicitly provided and differs from *r0*, solves for the
+    exact underlying prototype load impedance whose post-Norton output port
+    matches ``r_load`` (odd orders support arbitrary ``R_L / R_S`` ratios; even
+    orders support ratios beyond the fixed shunt-to-series coil step).
+    """
+    n, r0, f1, f2 = _validate_band_args(n, r0, f1, f2, min_n=2)
+    ap = _coerce_approx(approx)
+    r_s = float(r0)
+    if r_load is not None:
+        if not (math.isfinite(r_load) and r_load > 0.0):
+            raise ValueError(f"r_load must be positive and finite (got {r_load!r})")
+        r_l_req = float(r_load)
+    else:
+        r_l_req = None
+
+    def _run_for_base_rl(r_src: float, rl_base: float | None) -> tuple[LCLadder, float, float]:
+        base = allpole_lc_ladder(
+            ap, FilterType.BANDPASS, n, r_src, f1,
+            r_load=rl_base, cutoff2_hz=f2, rp_db=rp_db, topology="pi", balanced=False,
+        )
+        return _equal_l_norton_core(base, ap, n, f1, f2, verify_tol_db)
+
+    if r_l_req is None or (n % 2 == 1 and abs(r_l_req - r_s) <= 1e-12 * r_s):
+        cur, l_target, err = _run_for_base_rl(r_s, None)
+    else:
+        # For even N with r_l_req > r_s, build shunt-first from the high-R port (r_l_req -> r_s) and reverse!
+        reverse_ports = (n % 2 == 0 and r_l_req > r_s)
+        src_eff = r_l_req if reverse_ports else r_s
+        dst_eff = r_s if reverse_ports else r_l_req
+
+        def _eval_rl(rl_b: float) -> tuple[float, tuple[LCLadder, float, float]] | None:
+            try:
+                pack = _run_for_base_rl(src_eff, rl_b)
+                return pack[0].r_load, pack
+            except (ValueError, LCSynthesisError):
+                return None
+
+        # Bracket dst_eff by scanning log-spaced prototype loads around src_eff
+        if n % 2 == 1:
+            if dst_eff > src_eff:
+                lo_b, hi_b = src_eff, src_eff * 1.1
+                hi_pack = _eval_rl(hi_b)
+                while hi_pack is not None and hi_pack[0] < dst_eff and hi_b < src_eff * 1e5:
+                    lo_b = hi_b
+                    hi_b *= 2.0
+                    hi_pack = _eval_rl(hi_b)
+                lo_pack = _eval_rl(lo_b)
+            else:
+                hi_b, lo_b = src_eff, src_eff / 1.1
+                lo_pack = _eval_rl(lo_b)
+                while lo_pack is not None and lo_pack[0] > dst_eff and lo_b > src_eff * 1e-5:
+                    hi_b = lo_b
+                    lo_b /= 2.0
+                    lo_pack = _eval_rl(lo_b)
+                hi_pack = _eval_rl(hi_b)
+        else:
+            # Even N: shunt-first requires rl_b < src_eff (and <= src_eff / r_crit for Cheb-I)
+            r_max_b = src_eff
+            if ap is Approximation.CHEBYSHEV1:
+                r_max_b = src_eff / chebyshev_even_min_r_ratio(rp_db) * 0.999999
+            hi_b = r_max_b
+            hi_pack = _eval_rl(hi_b)
+            lo_b = hi_b * 0.5
+            lo_pack = _eval_rl(lo_b)
+            while lo_pack is not None and lo_pack[0] > dst_eff and lo_b > src_eff * 1e-6:
+                hi_b, hi_pack = lo_b, lo_pack
+                lo_b *= 0.25
+                lo_pack = _eval_rl(lo_b)
+
+        if lo_pack is None or hi_pack is None or not (
+            min(lo_pack[0], hi_pack[0]) <= dst_eff <= max(lo_pack[0], hi_pack[0])
+        ):
+            raise ValueError(
+                f"Equal-Inductor Norton BP for {ap.value} N={n} cannot realize "
+                f"R_S={r_s:g} Ω → R_L={r_l_req:g} Ω (fixed shunt-to-series coil ratio "
+                "constraint). Use Coupled-Resonator Shunt-C / Series-C BP or Classical π/T."
+            )
+
+        best_pack = hi_pack[1]
+        log_lo, log_hi = math.log(lo_b), math.log(hi_b)
+        val_lo = lo_pack[0]
+        for _ in range(48):
+            mid = math.exp(0.5 * (log_lo + log_hi))
+            mp = _eval_rl(mid)
+            if mp is None:
+                break
+            val_m, best_pack = mp
+            if abs(val_m - dst_eff) <= 1e-10 * dst_eff:
+                break
+            if (val_m < dst_eff) == (val_lo < dst_eff):
+                log_lo = math.log(mid)
+                val_lo = val_m
+            else:
+                log_hi = math.log(mid)
+
+        cur, l_target, err = best_pack
+        if abs(cur.r_load - dst_eff) > 1e-4 * dst_eff:
+            raise ValueError(
+                f"Equal-Inductor Norton BP could not match R_L={r_l_req:g} Ω "
+                f"(nearest realizable {cur.r_load:.4g} Ω)."
+            )
+        if reverse_ports:
+            cur = _dc_replace(
+                cur,
+                elements=list(reversed(cur.elements)),
+                r_source=r_s,
+                r_load=r_l_req,
+            )
+        else:
+            cur = _dc_replace(cur, r_source=r_s, r_load=r_l_req)
+
+    all_ls = [e.value for e in cur.elements if e.kind.startswith("L")]
     cur = to_balanced_ladder(cur, balanced)
     return CoupledResonatorResult(
         ladder=cur,

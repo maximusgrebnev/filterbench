@@ -19,8 +19,9 @@ ICON_ICNS = ASSETS / "filterbench_icon.icns"
 # Read version directly from pyproject.toml so Info.plist always matches package metadata
 _pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 _m = re.search(r'^version\s*=\s*"([^"]+)"', _pyproject, re.M)
-APP_VERSION = os.environ.get("FILTERBENCH_VERSION", _m.group(1) if _m else "0.1.2").strip()
+APP_VERSION = os.environ.get("FILTERBENCH_VERSION", _m.group(1) if _m else "0.1.3").strip()
 APP_NAME = "FilterBench"
+TARGET_ARCH = os.environ.get("FILTERBENCH_TARGET_ARCH", "").strip() or None
 
 datas = [
     (str(ASSETS), "filterbench/ui/assets"),
@@ -36,7 +37,9 @@ datas += collect_data_files("matplotlib", includes=["mpl-data/**/*"])
 hiddenimports = [
     "filterbench",
     "filterbench.cli",
+    "filterbench.ftr_import",
     "filterbench.runtime",
+    "filterbench.ui.i18n",
     "filterbench.ui.main_window",
     "filterbench.ui.plot_canvas",
     "filterbench.ui.schematic_widget",
@@ -128,7 +131,7 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
-    target_arch=None,
+    target_arch=TARGET_ARCH,
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ICON_ICNS) if ICON_ICNS.is_file() else None,
@@ -165,7 +168,13 @@ app = BUNDLE(
                 "CFBundleTypeRole": "Editor",
                 "CFBundleTypeExtensions": ["fbench.json", "json"],
                 "LSHandlerRank": "Alternate",
-            }
+            },
+            {
+                "CFBundleTypeName": "Legacy Filter Design File",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleTypeExtensions": ["ftr", "tfr"],
+                "LSHandlerRank": "Alternate",
+            },
         ],
     },
 )

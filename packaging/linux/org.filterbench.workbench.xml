@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-filterbench-project">
+    <comment>FilterBench Filter Project</comment>
+    <comment xml:lang="ru">Проект фильтра FilterBench</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.fbench.json"/>
+    <icon name="org.filterbench.workbench"/>
+  </mime-type>
+  <mime-type type="application/x-filterbench-ftr">
+    <comment>Legacy Filter Design File</comment>
+    <comment xml:lang="ru">Файл проекта фильтра (.ftr / .tfr)</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ftr"/>
+    <glob pattern="*.tfr"/>
+    <icon name="org.filterbench.workbench"/>
+  </mime-type>
+</mime-info>

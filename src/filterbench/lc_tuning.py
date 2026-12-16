@@ -146,6 +146,7 @@ def sequence_zeros_analyze(
     r0: float,
     fc_hz: float,
     *,
+    r_load: float | None = None,
     cutoff2_hz: float | None = None,
     rp_db: float = 0.5,
     rs_db: float = 40.0,
@@ -186,12 +187,14 @@ def sequence_zeros_analyze(
                 proto_lad = stopband_lc_ladder(
                     n, approx, "lowpass", r0, 1.0 / _W2PI,
                     rp_db=rp_db, rs_db=rs_db, topology=topology, zero_order=perm,
+                    r_load=r_load,
                 )
                 lad = band_transform(proto_lad, float(fc_hz), float(cutoff2_hz), ft)
             else:
                 lad = stopband_lc_ladder(
                     n, approx, ft, r0, fc_hz,
                     rp_db=rp_db, rs_db=rs_db, topology=topology, zero_order=perm,
+                    r_load=r_load,
                 )
         except (StopbandLCError, ValueError):
             continue

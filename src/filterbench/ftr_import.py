@@ -496,23 +496,21 @@ def parse_ftr_text(text: str, *, name: str = "") -> FTRImportResult:
     if rs is not None and rs > 0:
         params["rs_db"] = max(0.5, min(200.0, float(rs)))
 
-    # Impedance R0
+    # Source R_S and Load R_L impedances
     r_gen = _parse_ftr_number(kv.get("GenResis"))
     if r_gen is None or r_gen <= 0:
         r_gen = _parse_ftr_number(kv.get("Basic_requirements[3]")) or _parse_ftr_number(kv.get("cirrg"))
     r_load = _parse_ftr_number(kv.get("LoadResis")) or _parse_ftr_number(kv.get("cirrl"))
     if r_gen is not None and r_gen > 0:
         params["r0"] = max(0.01, min(1e7, float(r_gen)))
-    if (
-        r_gen is not None
-        and r_load is not None
-        and r_gen > 0
-        and r_load > 0
-        and abs(r_load - r_gen) / max(r_gen, r_load) > 0.02
-    ):
-        warnings.append(
-            f"Unequal terminations (R_S={r_gen:g} Ω, R_L={r_load:g} Ω); set R0={r_gen:g} Ω."
-        )
+    if r_load is not None and r_load > 0:
+        r_load_clamped = max(0.01, min(1e7, float(r_load)))
+        is_equal_rl = abs(r_load_clamped - params["r0"]) <= 1e-3 * max(params["r0"], r_load_clamped)
+        params["r_load"] = params["r0"] if is_equal_rl else r_load_clamped
+        params["r_load_linked"] = is_equal_rl
+    else:
+        params["r_load"] = params["r0"]
+        params["r_load_linked"] = True
 
     # Finite inductor/capacitor Q
     q_l = _parse_ftr_number(kv.get("Basic_requirements[4]") if is_basic else None)
@@ -596,9 +594,13 @@ def parse_ftr_text(text: str, *, name: str = "") -> FTRImportResult:
         f_desc = f"{params['cutoff_hz'] / 1e6:.4g}–{params['cutoff2_hz'] / 1e6:.4g} MHz" if params["cutoff_hz"] >= 1e5 else f"{params['cutoff_hz']:.4g}–{params['cutoff2_hz']:.4g} Hz"
     else:
         f_desc = f"{params['cutoff_hz'] / 1e6:.4g} MHz" if params["cutoff_hz"] >= 1e5 else f"{params['cutoff_hz']:.4g} Hz"
+    if params["r_load_linked"] or abs(params["r_load"] - params["r0"]) <= 1e-9 * max(params["r0"], params["r_load"]):
+        r_desc = f"R0={params['r0']:g} Ω"
+    else:
+        r_desc = f"R_S={params['r0']:g} Ω, R_L={params['r_load']:g} Ω"
     summary = (
         f"{approx.value.title()} {ftype.value.title()} N={params['order']} "
-        f"({f_desc}, R0={params['r0']:g} Ω, mode={params['analog_mode']})"
+        f"({f_desc}, {r_desc}, mode={params['analog_mode']})"
     )
 
     return FTRImportResult(

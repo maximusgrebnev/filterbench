@@ -59,6 +59,8 @@ def default_params() -> dict[str, Any]:
         "fstop_hz": 2500.0,
         "analog_mode": "lc_pi",
         "r0": 50.0,
+        "r_load": 50.0,
+        "r_load_linked": True,
         "use_ql": False,
         "ql": 130.0,
         "use_qc": False,
@@ -217,6 +219,18 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
     approx_choices = tuple(a.value for a in Approximation)
     ftype_choices = tuple(f.value for f in FilterType)
 
+    r0_val = _as_finite_float(merged_p["r0"], "params.r0", lo=0.01, hi=1e7)
+    if "r_load" in raw_params and raw_params["r_load"] is not None:
+        r_load_val = _as_finite_float(raw_params["r_load"], "params.r_load", lo=0.01, hi=1e7)
+    else:
+        r_load_val = r0_val
+    if "r_load_linked" in raw_params:
+        r_load_linked_val = _as_bool(raw_params["r_load_linked"], "params.r_load_linked")
+    else:
+        r_load_linked_val = abs(r_load_val - r0_val) <= 1e-9 * max(r0_val, r_load_val)
+    if r_load_linked_val:
+        r_load_val = r0_val
+
     params = {
         "domain": _as_choice(merged_p["domain"], "params.domain", VALID_DOMAINS),
         "approx": _as_choice(merged_p["approx"], "params.approx", approx_choices),
@@ -231,7 +245,9 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
         "rs_db": _as_finite_float(merged_p["rs_db"], "params.rs_db", lo=0.5, hi=200.0),
         "fstop_hz": _as_finite_float(merged_p["fstop_hz"], "params.fstop_hz", lo=1e-6, hi=1e12),
         "analog_mode": _as_choice(merged_p["analog_mode"], "params.analog_mode", VALID_ANALOG_MODES),
-        "r0": _as_finite_float(merged_p["r0"], "params.r0", lo=0.01, hi=1e7),
+        "r0": r0_val,
+        "r_load": r_load_val,
+        "r_load_linked": r_load_linked_val,
         "use_ql": _as_bool(merged_p["use_ql"], "params.use_ql"),
         "ql": _as_finite_float(merged_p["ql"], "params.ql", lo=1.0, hi=1e6),
         "use_qc": _as_bool(merged_p["use_qc"], "params.use_qc"),

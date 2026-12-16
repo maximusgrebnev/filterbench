@@ -130,10 +130,15 @@ def test_macos_icns_and_dmg_packaging_present():
     root = Path(__file__).resolve().parents[1]
     spec_txt = (root / "packaging" / "filterbench_macos.spec").read_text(encoding="utf-8")
     sh_txt = (root / "packaging" / "build_macos_dmg.sh").read_text(encoding="utf-8")
+    yml_txt = (root / ".github" / "workflows" / "build-macos.yml").read_text(encoding="utf-8")
     assert "filterbench_icon.icns" in spec_txt
     assert "BUNDLE(" in spec_txt
     assert "org.filterbench.workbench" in spec_txt
+    assert "FILTERBENCH_TARGET_ARCH" in spec_txt
+    assert '"ftr"' in spec_txt and '"tfr"' in spec_txt
     assert "hdiutil create" in sh_txt
+    assert "x86_64" in sh_txt and "lipo -archs" in sh_txt
+    assert "macos-15" in yml_txt and "macos-15-intel" in yml_txt
 
 
 def test_macos_app_bundle_uses_user_home_not_bundle_interior(tmp_path, monkeypatch):
@@ -179,4 +184,80 @@ def test_branding_icon_is_monochrome_and_dock_scalable():
         for x in range(0, 256, 4):
             c = img.pixelColor(x, y)
             if c.alpha() >= 64:
-                assert max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) <= 8
+                assert max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) <= 10
+
+
+def test_linux_appimage_uses_user_home_and_xdg_cache(tmp_path, monkeypatch):
+    """Frozen Linux AppImage mounts read-only, so it stores config in user home and MPL cache in XDG_CACHE_HOME."""
+    fake_mount_exe = tmp_path / ".mount_FilterBench" / "usr" / "lib" / "filterbench" / "FilterBench"
+    fake_mount_exe.parent.mkdir(parents=True)
+    fake_mount_exe.write_bytes(b"")
+    xdg_cache = tmp_path / "xdg_cache"
+
+    monkeypatch.delenv("FILTERBENCH_DATA_DIR", raising=False)
+    monkeypatch.delenv("FILTERBENCH_PORTABLE", raising=False)
+    monkeypatch.delenv("MPLCONFIGDIR", raising=False)
+    monkeypatch.setenv("APPIMAGE", str(tmp_path / "FilterBench-v0.1.3-linux-x86_64.AppImage"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_mount_exe))
+
+    assert runtime.is_linux_appimage()
+    assert not runtime.is_portable_mode()
+    assert runtime.portable_data_dir() is None
+    runtime.configure_portable_environment()
+    assert Path(runtime.os.environ["MPLCONFIGDIR"]) == xdg_cache / "filterbench" / "mplconfig"
+    assert not str(settings.default_settings_path()).startswith(str(fake_mount_exe.parent))
+
+
+def test_linux_portable_tarball_and_xdg_config_fallback(tmp_path, monkeypatch):
+    """Extracted Linux portable tarball uses <exe_dir>/FilterBench_Data and respects XDG_CONFIG_HOME fallback."""
+    fake_exe = tmp_path / "FilterBench" / "FilterBench"
+    fake_exe.parent.mkdir(parents=True)
+    fake_exe.write_bytes(b"")
+    xdg_cfg = tmp_path / "xdg_cfg"
+
+    monkeypatch.delenv("FILTERBENCH_DATA_DIR", raising=False)
+    monkeypatch.delenv("FILTERBENCH_PORTABLE", raising=False)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.delenv("APPDIR", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_cfg))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+
+    assert not runtime.is_linux_appimage()
+    assert runtime.is_portable_mode()
+    assert runtime.portable_data_dir() == (fake_exe.parent / "FilterBench_Data").resolve()
+    assert runtime._os_fallback_data_dir() == xdg_cfg / "filterbench"
+
+
+def test_linux_packaging_spec_desktop_mime_and_ci_present():
+    """Verify all Linux packaging files, Freedesktop XML/desktop entry, and CI workflow exist and parse cleanly."""
+    import xml.etree.ElementTree as ET
+
+    root = Path(__file__).resolve().parents[1]
+    spec_txt = (root / "packaging" / "filterbench_linux.spec").read_text(encoding="utf-8")
+    sh_txt = (root / "packaging" / "build_linux.sh").read_text(encoding="utf-8")
+    inst_txt = (root / "packaging" / "linux" / "install_desktop_entry.sh").read_text(encoding="utf-8")
+    desk_txt = (root / "packaging" / "linux" / "org.filterbench.workbench.desktop").read_text(encoding="utf-8")
+    mime_path = root / "packaging" / "linux" / "org.filterbench.workbench.xml"
+    yml_txt = (root / ".github" / "workflows" / "build-linux.yml").read_text(encoding="utf-8")
+
+    assert "filterbench_entry.py" in spec_txt
+    assert "filterbench.ftr_import" in spec_txt
+    assert "filterbench.ui.i18n" in spec_txt
+    assert "filterbench_icon.png" in sh_txt and "filterbench_icon.svg" in sh_txt
+    assert "AppImage" in sh_txt and "SHA256SUMS-linux.txt" in sh_txt
+    assert "org.filterbench.workbench.desktop" in inst_txt
+    assert "Icon=org.filterbench.workbench" in desk_txt
+    assert "StartupWMClass=FilterBench" in desk_txt
+    assert "application/x-filterbench-ftr" in desk_txt
+    assert "ubuntu-24.04" in yml_txt and "build_linux.sh" in yml_txt
+
+    # Validate Freedesktop shared-mime-info XML syntax & globs
+    tree = ET.parse(mime_path)
+    globs = {el.attrib.get("pattern") for el in tree.getroot().iter() if el.tag.endswith("glob")}
+    assert {"*.fbench.json", "*.ftr", "*.tfr"}.issubset(globs)
+

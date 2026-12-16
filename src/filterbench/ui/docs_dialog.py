@@ -251,6 +251,12 @@ def _realworld_html() -> str:
     return """
     <h2>Real-World Component Q &amp; Parasitics (SRF / DCR / ESL)</h2>
     <ul>
+      <li><b>Independent Source R_S &amp; Load R_L Terminations</b>: By default, the <b>= R_S</b> toggle
+        keeps <code>R_L = R_S</code> automatically. Toggle it OFF (or pass <code>--r-load</code> in the CLI)
+        to synthesize exact unequal-termination (<code>R_S ≠ R_L</code>) passive LC ladders across all-pole
+        Darlington families (Butterworth, Chebyshev I, Bessel, Gaussian, Legendre), odd-order Elliptic &amp;
+        Chebyshev-II zero-shifting chains, and zero-mismatch-loss Coupled-Resonator Shunt-C / Series-C Bandpass
+        topologies.</li>
       <li><b>Constant-Q RF Model (checked, recommended for RF/VHF)</b>:
         <code>R_L(ω) = ω·L / Q_L</code> and <code>G_C(ω) = ω·C / Q_C</code>.
         Maintains constant Q across the frequency sweep.</li>

@@ -1042,11 +1042,209 @@ def _refusal_text(n: int, response: str, approx: str, rp_db: float,
         f"design {approx} digitally (fully supported).")
 
 
+def _darlington_odd_pi_unequal(
+    n: int,
+    den: np.ndarray,
+    n_r: np.ndarray,
+    gain: float,
+    wz: np.ndarray,
+    r_big: float,
+    zero_order: tuple[int, ...] | None = None,
+) -> list[dict]:
+    """Exact Darlington / Fujisawa zero-shifting extraction for unequal terminations.
+
+    Synthesizes a normalized odd-``n`` (``3, 5, 7, 9, 11``) stopband-zero ``pi``
+    ladder with ``R_S = 1.0``, ``R_L = 1.0 / r_big < 1.0`` (``g_load = r_big > 1.0``),
+    and ``wc = 1 rad/s``.  Because ``G_0 = 4 r / (1 + r)^2 < 1``, the Feldtkeller
+    reflection polynomial ``F(s)F(-s)`` has all roots strictly off the ``jω`` axis;
+    trying reflection-zero LHP/RHP conjugate-pair assignments together with
+    transmission-zero extraction orders finds all-positive realizations across
+    Elliptic and Chebyshev-II specs, engine-gated by :func:`verify_stopband_lc`.
+    """
+    import itertools
+
+    k = (n - 1) // 2
+    den = np.asarray(den, float)
+    n_r = np.asarray(n_r, float)
+    wz = np.asarray(wz, float)
+    g0 = 4.0 * r_big / ((1.0 + r_big) ** 2)
+    dc_want = math.sqrt(g0)
+
+    dt_neg = den * ((-1.0) ** np.arange(n, -1, -1))
+    dt_sq = np.polymul(den, dt_neg)
+    nr_sq = np.polymul(float(gain) * n_r, float(gain) * n_r)
+    diff = dt_sq - g0 * np.pad(nr_sq, (len(dt_sq) - len(nr_sq), 0))
+
+    roots = np.roots(diff)
+    lhp_roots = [complex(rt) for rt in roots if rt.real < 0.0]
+    if len(lhp_roots) != n:
+        return []
+
+    real_lhp: list[complex] = []
+    conj_pairs: list[complex] = []
+    for rt in lhp_roots:
+        if abs(rt.imag) <= 1e-7 * max(1.0, abs(rt)):
+            real_lhp.append(complex(rt.real, 0.0))
+        elif rt.imag > 0.0:
+            conj_pairs.append(rt)
+    real_lhp.sort(key=lambda z: abs(z.real))
+    conj_pairs.sort(key=lambda z: z.imag)
+
+    # Group extra real roots into pairs if any exist (preserving odd count = 1 anchor real root)
+    if len(real_lhp) % 2 != 1 or len(real_lhp) + 2 * len(conj_pairs) != n:
+        return []
+    anchor_real = real_lhp[0]
+    extra_real_pairs = [(real_lhp[i], real_lhp[i + 1]) for i in range(1, len(real_lhp), 2)]
+    flip_groups: list[tuple[complex, complex]] = [
+        (rt, rt.conjugate()) for rt in conj_pairs
+    ] + extra_real_pairs
+
+    if zero_order is not None:
+        perm_in = tuple(int(i) for i in zero_order)
+        if len(perm_in) != k or set(perm_in) != set(range(k)):
+            raise ValueError(
+                f"zero_order must be a permutation of 0..{k - 1}, got {zero_order!r}")
+        orders = [perm_in]
+    elif k <= 3:
+        orders = list(itertools.permutations(range(k)))
+    elif k == 4:
+        # Center-out + permutations prioritized cleanly
+        orders = list(itertools.permutations(range(k)))
+    else:
+        mid: list[int] = []
+        for idx in range(k):
+            if idx % 2 == 0:
+                mid.append(idx)
+            else:
+                mid.insert(0, idx)
+        orders = [tuple(mid), tuple(reversed(mid)),
+                  tuple(range(k)), tuple(reversed(range(k)))]
+
+    kinds = _odd_n_kinds(n, "pi")
+    tgt = StopbandTarget(den, n_r, float(gain), wz)
+    f_grid = np.logspace(-2.0, 3.0, 6001) / (2.0 * math.pi)
+
+    best_sol: dict | None = None
+    best_score: tuple | None = None
+
+    n_groups = len(flip_groups)
+    # Try LHP-first (mask=0) and other half-plane assignments (capped at 32 masks)
+    max_masks = min(1 << n_groups, 32)
+    for mask in range(max_masks):
+        sel_roots: list[complex] = [anchor_real]
+        for gi, (r1, r2) in enumerate(flip_groups):
+            if (mask >> gi) & 1:
+                sel_roots.extend([-r1, -r2])
+            else:
+                sel_roots.extend([r1, r2])
+        F = np.poly(sel_roots).real
+        if F[0] < 0.0:
+            F = -F
+        # Ensure F(0) > 0 so Y_in(0) = (D_T(0) + F(0)) / (D_T(0) - F(0)) = r_big > 1.
+        if F[-1] < 0.0:
+            continue
+
+        N0 = den + F
+        D0 = (den - F)[1:]
+        while len(D0) > 1 and abs(D0[0]) < 1e-12 * max(1.0, float(np.max(np.abs(den)))):
+            D0 = D0[1:]
+
+        for perm in orders:
+            N = N0.copy()
+            D = D0.copy()
+            vals: list[tuple] = []
+            ok = True
+            for idx in perm:
+                wi = float(wz[idx])
+                s0 = 1j * wi
+                d_val = np.polyval(D, s0)
+                if not (np.isfinite(d_val) and abs(d_val) > 0.0):
+                    ok = False
+                    break
+                c_sh = float(np.real((np.polyval(N, s0) / d_val) / s0))
+                if not (math.isfinite(c_sh) and c_sh > 0.0):
+                    ok = False
+                    break
+                vals.append((c_sh,))
+                N1 = N - c_sh * np.concatenate([D, [0.0]])
+                q_poly = np.array([1.0, 0.0, wi * wi])
+                N1_def, _ = np.polydiv(N1, q_poly)
+                n1_val = np.polyval(N1_def, s0)
+                if not (np.isfinite(n1_val) and abs(n1_val) > 0.0):
+                    ok = False
+                    break
+                k_tank = float(np.real(d_val / (s0 * n1_val)))
+                if not (math.isfinite(k_tank) and k_tank > 0.0):
+                    ok = False
+                    break
+                vals.append((k_tank / (wi * wi), 1.0 / k_tank))
+                sN1 = np.concatenate([N1_def, [0.0]])
+                if len(sN1) < len(D):
+                    sN1 = np.pad(sN1, (len(D) - len(sN1), 0))
+                D_next, _ = np.polydiv(D - k_tank * sN1, q_poly)
+                N, D = N1_def, D_next
+                while len(N) > 1 and abs(N[0]) < 1e-12 * max(1e-300, float(np.max(np.abs(N)))):
+                    N = N[1:]
+                while len(D) > 1 and abs(D[0]) < 1e-12 * max(1e-300, float(np.max(np.abs(D)))):
+                    D = D[1:]
+            if not ok or len(N) != 2 or len(D) != 1 or D[0] == 0.0:
+                continue
+            c_last = float(N[0] / D[0])
+            g_load = float(N[1] / D[0])
+            if not (math.isfinite(c_last) and c_last > 0.0 and abs(g_load - r_big) < 1e-4 * r_big):
+                continue
+            vals.append((c_last,))
+
+            min_pure = min(v[0] for v in vals if len(v) == 1)
+            min_el = min(min(v) for v in vals)
+            score = (round(min_pure, 6), round(min_el, 6), -mask, tuple(-x for x in perm))
+            if best_score is not None and score <= best_score:
+                continue
+
+            try:
+                lad = LCLadder(
+                    _normalized_ladder(kinds, vals, n).elements,
+                    1.0,
+                    1.0 / r_big,
+                    1.0 / (2.0 * math.pi),
+                    n,
+                    "lowpass",
+                )
+                err, s21dc = verify_stopband_lc(lad, f_grid, tgt, 1.0, "lowpass")
+            except ValueError:
+                continue
+            if not (math.isfinite(err) and err < 1e-6 and abs(s21dc - dc_want) <= 1e-9):
+                continue
+
+            tune = {2 * j + 1: perm[j] for j in range(k)}
+            sol = _sol_dict(vals, kinds, tune, wz)
+            assign = ("ascending" if perm == tuple(range(k))
+                      else "descending" if perm == tuple(reversed(range(k)))
+                      else f"seq{perm}")
+            sol.update(identity=0.0, engine=err, assignment=assign,
+                       zero_order=perm, start=mask, topology="pi", via_dual=False)
+            best_sol = sol
+            best_score = score
+
+        # Early exit for high-order masks once a verified minimum-spread solution is found
+        if best_sol is not None and k >= 4 and mask >= 3:
+            break
+
+    return [best_sol] if best_sol is not None else []
+
+
 def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
                        fc: float, rp_db: float = 0.5, rs_db: float = 40.0,
                        topology: str = "pi",
-                       zero_order: tuple[int, ...] | None = None) -> LCLadder:
-    """Synthesize the odd-order ``n`` ∈ {3, 5, 7, 9, 11} stopband-zero LC ladder, engine-verified."""
+                       zero_order: tuple[int, ...] | None = None,
+                       r_load: float | None = None) -> LCLadder:
+    """Synthesize the odd-order ``n`` ∈ {3, 5, 7, 9, 11} stopband-zero LC ladder, engine-verified.
+
+    When *r_load* is ``None`` or equal to *r0*, equal-termination synthesis is
+    used.  When *r_load* differs from *r0*, exact unequal-termination Darlington
+    / Fujisawa zero-shifting extraction is performed for both ``"pi"`` and
+    ``"t"`` topologies and both lowpass and highpass responses.
+    """
     if isinstance(n, bool) or not isinstance(n, (int, np.integer)):
         raise StopbandLCError(f"order must be an integer (got {n!r})")
     n = int(n)
@@ -1061,58 +1259,98 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
         raise ValueError("r0 and fc must be positive and finite")
     if topology not in ("pi", "t"):
         raise ValueError("topology must be 'pi' or 't'")
+    r_s = float(r0)
+    r_l = r_s if r_load is None else float(r_load)
+    if not (math.isfinite(r_l) and r_l > 0.0):
+        raise ValueError(f"r_load must be positive and finite (got {r_load!r})")
+    unequal = abs(r_l - r_s) > 1e-12 * max(r_s, r_l)
 
     tgt = stopband_target(n, approx, rp_db, rs_db)
-    if n == 3:
-        if topology == "pi":
-            sols = lc_pi3_closed(tgt.den, tgt.gain, tgt.wz)
-            if not sols:
-                raise StopbandLCError(
-                    f"{approx} order-{n}: no valid π closed-form solution "
-                    "(the quadratic's roots are not all real positive) — this "
-                    "should not happen for the verified families; refusing "
-                    "rather than shipping an unverified ladder.")
-            sol = sols[0]
-            arms = [(k, _arm_value(sol, name)) for k, name in _PI3_ARMS]
-        else:
-            sols = lc_t3_closed(tgt.den, tgt.gain, tgt.wz)
-            if not sols:
-                raise StopbandLCError(
-                    f"{approx} order-{n}: no valid T closed-form solution — "
-                    "refusing rather than shipping an unverified ladder.")
-            sol = sols[0]
-            arms = [(k, _arm_value(sol, name)) for k, name in _T3_ARMS]
-    else:                                   # odd n >= 5 — exact Darlington extraction
-        sols = lc_odd_n_numeric(n, tgt.den, tgt.n_r, tgt.gain, tgt.wz,
-                                topology=topology, zero_order=zero_order)
-        if not sols:
-            raise StopbandLCError(
-                f"{approx} order-{n} {topology}: no all-positive classic π/T "
-                "ladder passed engine verification (Fujisawa positivity fails "
-                f"for Rs={rs_db:g} dB or float64 conditioning limit reached) — "
-                "raise stopband attenuation Rs, try Elliptic, or use an "
-                "active/digital realization.")
-        sol = sols[0]
-        arms = [(kd, _arm_value(sol, name))
-                for kd, name in _odd_n_arms(n, topology)]
-
     wc = 2.0 * math.pi * fc
     xf = _denormalize_lp if ftype == "lowpass" else _denormalize_hp
-    els: list[LCElement] = []
-    for kind, value in arms:
-        k2, v, v2 = xf(value, r0, wc, kind)
-        els.append(LCElement(k2, float(v), 0.0, float(v2)))
-    lad = LCLadder(els, float(r0), float(r0), float(fc), n, ftype)
+
+    if not unequal:
+        if n == 3:
+            if topology == "pi":
+                sols = lc_pi3_closed(tgt.den, tgt.gain, tgt.wz)
+                if not sols:
+                    raise StopbandLCError(
+                        f"{approx} order-{n}: no valid π closed-form solution "
+                        "(the quadratic's roots are not all real positive) — this "
+                        "should not happen for the verified families; refusing "
+                        "rather than shipping an unverified ladder.")
+                sol = sols[0]
+                arms = [(k, _arm_value(sol, name)) for k, name in _PI3_ARMS]
+            else:
+                sols = lc_t3_closed(tgt.den, tgt.gain, tgt.wz)
+                if not sols:
+                    raise StopbandLCError(
+                        f"{approx} order-{n}: no valid T closed-form solution — "
+                        "refusing rather than shipping an unverified ladder.")
+                sol = sols[0]
+                arms = [(k, _arm_value(sol, name)) for k, name in _T3_ARMS]
+        else:                                   # odd n >= 5 — exact Darlington extraction
+            sols = lc_odd_n_numeric(n, tgt.den, tgt.n_r, tgt.gain, tgt.wz,
+                                    topology=topology, zero_order=zero_order)
+            if not sols:
+                raise StopbandLCError(
+                    f"{approx} order-{n} {topology}: no all-positive classic π/T "
+                    "ladder passed engine verification (Fujisawa positivity fails "
+                    f"for Rs={rs_db:g} dB or float64 conditioning limit reached) — "
+                    "raise stopband attenuation Rs, try Elliptic, or use an "
+                    "active/digital realization.")
+            sol = sols[0]
+            arms = [(kd, _arm_value(sol, name))
+                    for kd, name in _odd_n_arms(n, topology)]
+
+        els: list[LCElement] = []
+        for kind, value in arms:
+            k2, v, v2 = xf(value, r_s, wc, kind)
+            els.append(LCElement(k2, float(v), 0.0, float(v2)))
+        lad = LCLadder(els, r_s, r_s, float(fc), n, ftype)
+    else:
+        ratio = r_l / r_s
+        r_big = max(ratio, 1.0 / ratio)
+        # Solve normalized π at R_S=1, R_L=1/r_big (< 1).
+        # * topology == "pi":
+        #     - ratio < 1: denormalize at R_S directly (gives R_S -> R_S/r_big = R_L).
+        #     - ratio > 1: denormalize at R_L (gives R_L -> R_L/r_big = R_S) and reverse!
+        # * topology == "t": impedance dual of π gives R_S=1, R_L=r_big (> 1)!
+        #     - ratio > 1: denormalize dual at R_S directly (gives R_S -> R_S*r_big = R_L).
+        #     - ratio < 1: denormalize dual at R_L (gives R_L -> R_L*r_big = R_S) and reverse!
+        reverse = (ratio > 1.0) if topology == "pi" else (ratio < 1.0)
+        z_ord = tuple(reversed(zero_order)) if (zero_order is not None and reverse) else zero_order
+        pi_sols = _darlington_odd_pi_unequal(
+            n, tgt.den, tgt.n_r, tgt.gain, tgt.wz, r_big, zero_order=z_ord
+        )
+        if not pi_sols:
+            raise StopbandLCError(
+                f"{approx} order-{n} {topology} (R_S={r_s:g} Ω, R_L={r_l:g} Ω): no "
+                "all-positive classic π/T ladder passed engine verification for this "
+                "termination ratio (Fujisawa positivity or conditioning limit) — adjust "
+                "R_L/R_S ratio, stopband Rs, or use an active/digital realization."
+            )
+        sol = pi_sols[0] if topology == "pi" else _dual_solution(pi_sols[0], n)
+        arms = [(kd, _arm_value(sol, name)) for kd, name in _odd_n_arms(n, topology)]
+        r_ref = r_l if reverse else r_s
+        els = []
+        for kind, value in arms:
+            k2, v, v2 = xf(value, r_ref, wc, kind)
+            els.append(LCElement(k2, float(v), 0.0, float(v2)))
+        if reverse:
+            els.reverse()
+        lad = LCLadder(els, r_s, r_l, float(fc), n, ftype)
 
     # engine gate: the shipped ladder must reproduce its target
     f = np.logspace(np.log10(fc / 100.0), np.log10(fc * 100.0), 4001)
     err, s21dc = verify_stopband_lc(lad, f, tgt, wc, ftype)
-    dc_want = 1.0 if ftype == "lowpass" else 0.0
+    g0 = 4.0 * r_s * r_l / ((r_s + r_l) ** 2)
+    dc_want = math.sqrt(g0) if ftype == "lowpass" else 0.0
     if not (math.isfinite(err) and err <= 1e-6) or not (abs(s21dc - dc_want) <= 1e-9):
         raise StopbandLCError(
             f"{approx} order-{n} {topology}: internal engine gate failed "
             f"(max |S21|² relative error {err:.3e} > 1e-6, or S21(0) = "
-            f"{s21dc:.6f} != {dc_want:g}) — refusing to ship an unverified "
+            f"{s21dc:.6f} != {dc_want:.6f}) — refusing to ship an unverified "
             "ladder.")
     return lad
 
@@ -1121,7 +1359,8 @@ def verify_stopband_lc(ladder: LCLadder, freqs_hz: np.ndarray,
                        tgt: StopbandTarget, wc: float,
                        ftype: str = "lowpass") -> tuple[float, float]:
     """Re-analyze ``ladder`` with the ABCD engine and compare ``|S21|²``
-    against the normalized prototype target.
+    against the normalized prototype target (scaled by ``G_0 = 4 R_S R_L / (R_S + R_L)²``
+    for unequal terminations; ``G_0 = 1`` when ``R_S = R_L``).
 
     Masks only narrow neighborhoods around exact transmission zeros and
     numerical-floor points (``target <= 1e-12``, i.e. ``-120 dB``), so
@@ -1135,7 +1374,8 @@ def verify_stopband_lc(ladder: LCLadder, freqs_hz: np.ndarray,
     s = 1j * omega
     num = np.polyval(tgt.n_r * tgt.gain, s)
     den = np.polyval(tgt.den, s)
-    target = np.abs(num / den) ** 2
+    g0 = 4.0 * ladder.r_source * ladder.r_load / ((ladder.r_source + ladder.r_load) ** 2)
+    target = g0 * (np.abs(num / den) ** 2)
     got = np.abs(ladder_s_params(ladder, f)[1]) ** 2
     mask = np.ones(len(omega), bool)
     for w0 in tgt.wz:

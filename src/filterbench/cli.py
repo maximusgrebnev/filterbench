@@ -105,7 +105,10 @@ def _build_parser() -> argparse.ArgumentParser:
                          "'current' = R_S inf + R_L = --r0. "
                          "Requires --lc.")
     d.add_argument("--r0", type=float, default=50.0,
-                   help="source/load impedance in ohms for the LC ladder (default 50)")
+                   help="source (and default load) impedance in ohms for the LC ladder (default 50)")
+    d.add_argument("--r-load", type=float, default=None,
+                   help="independent load impedance R_L in ohms for unequal-termination "
+                        "doubly-terminated LC synthesis (defaults to --r0)")
     d.add_argument("--lc-q", type=float, default=None,
                     help="finite inductor Q_L for LC ladder analysis")
     d.add_argument("--lc-q-cap", type=float, default=None,
@@ -432,7 +435,8 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
 
 
 def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
-                 zero_order: tuple[int, ...] | None = None):
+                 zero_order: tuple[int, ...] | None = None,
+                 r_load: float | None = None):
     """Synthesize and print the odd-n (order 3 / 5 / 7 / 9 / 11) stopband-zero LC ladder
     (elliptic / Chebyshev-II — canonical Cauer resonant LC tank form),
     self-verified by ABCD re-analysis; or print the honest refusal.
@@ -449,7 +453,8 @@ def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
     try:
         lad = stopband_lc_ladder(spec.order, approx, spec.ftype.value, r0,
                                  spec.cutoff_hz, spec.rp_db, spec.rs_db,
-                                 topology=topology, zero_order=zero_order)
+                                 topology=topology, zero_order=zero_order,
+                                 r_load=r_load)
     except StopbandLCError as exc:
         print(f"  LC ladder: {exc}")
         return None
@@ -470,7 +475,8 @@ def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
     return lad, f
 
 
-def _stopband_band_lc(spec: FilterSpec, r0: float):
+def _stopband_band_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
+                      r_load: float | None = None):
     """Synthesize and print the odd-n (order 3 / 5) elliptic / Chebyshev-II
     **band** ladder — the LP→BP/BS transform of the stopband-zero π/T
     ladder — self-verified by ABCD re-analysis against the defining band
@@ -489,7 +495,8 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
     f = np.logspace(np.log10(f1 / 100), np.log10(f2 * 100), 3000)
     try:
         lad = stopband_band_ladder(spec.order, lib, r0, f1, f2,
-                                   spec.ftype.value, spec.rp_db, spec.rs_db)
+                                   spec.ftype.value, spec.rp_db, spec.rs_db,
+                                   topology=topology, r_load=r_load)
     except StopbandLCError as exc:
         print(f"  LC ladder: {exc}")
         return None
@@ -670,7 +677,8 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               lc_split: str | None = None,
               lc_norton: str | None = None,
               lc_pi_to_t: int | None = None,
-              lc_t_to_pi: int | None = None) -> None:
+              lc_t_to_pi: int | None = None,
+              r_load: float | None = None) -> None:
     """Print a passive LC ladder (Butterworth / Chebyshev I / Bessel / Gaussian /
     Legendre / Elliptic / Chebyshev II, LP/HP/BP/BS, classical / coupled-resonator /
     equal-inductor / balanced differential), self-verified by ABCD re-analysis."""
@@ -706,19 +714,19 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         if coupled == "shunt-c":
             res = coupled_shunt_c_bandpass(
                 spec.approx, spec.order, r0, f1, f2,
-                rp_db=spec.rp_db, target_l_h=target_l,
+                r_load=r_load, rp_db=spec.rp_db, target_l_h=target_l,
                 end_coupled=end_coupled, swap_end_lc=swap_end_lc, balanced=balanced,
             )
         elif coupled == "series-c":
             res = coupled_series_c_bandpass(
                 spec.approx, spec.order, r0, f1, f2,
-                rp_db=spec.rp_db, target_l_h=target_l,
+                r_load=r_load, rp_db=spec.rp_db, target_l_h=target_l,
                 end_coupled=end_coupled, swap_end_lc=swap_end_lc, balanced=balanced,
             )
         else:
             res = equal_inductors_bandpass(
                 spec.approx, spec.order, r0, f1, f2,
-                rp_db=spec.rp_db, balanced=balanced,
+                r_load=r_load, rp_db=spec.rp_db, balanced=balanced,
             )
         lad = res.ladder
         print(res.describe(approx=spec.approx.value.title()))
@@ -743,6 +751,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         return
 
     topo_eff = topology if topology is not None else "t"
+    unequal_req = r_load is not None and abs(float(r_load) - float(r0)) > 1e-12 * max(float(r0), float(r_load))
     if spec.is_band:
         from .lc_band import (butterworth_bandpass, butterworth_bandstop,
                               chebyshev_bandpass, chebyshev_bandstop,
@@ -750,37 +759,51 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         f1, f2 = spec.cutoff_hz, spec.cutoff2_hz
         f = np.logspace(np.log10(f1 / 100), np.log10(f2 * 100), 3000)
         if spec.approx is Approximation.CHEBYSHEV1:
-            ctor = (chebyshev_bandpass if spec.ftype is FilterType.BANDPASS
-                    else chebyshev_bandstop)
-            lad = to_balanced_ladder(ctor(spec.order, r0, spec.rp_db, f1, f2, topology=topo_eff), balanced)
+            if r_load is not None:
+                lad = allpole_lc_ladder(
+                    spec.approx, spec.ftype, spec.order, r0, f1,
+                    r_load=r_load, cutoff2_hz=f2, rp_db=spec.rp_db,
+                    topology=topo_eff, balanced=balanced,
+                )
+            else:
+                ctor = (chebyshev_bandpass if spec.ftype is FilterType.BANDPASS
+                        else chebyshev_bandstop)
+                lad = to_balanced_ladder(ctor(spec.order, r0, spec.rp_db, f1, f2, topology=topo_eff), balanced)
             print(lad.describe(approx="Chebyshev"))
-            err = verify_band(lad, f, "chebyshev1", spec.rp_db)
+            err = verify_band(lad, f, "chebyshev1", spec.rp_db, tol_db=1e-4 if r_load is not None else 1e-8)
             print(f"  verified: ABCD re-analysis matches the Chebyshev band "
                   f"spec 1/(1+eps^2·C_N^2(Omega)) to {err:.1e} dB")
-            if spec.order % 2 == 0:
+            if spec.order % 2 == 0 and r_load is None:
                 print(f"  note: even prototype order — the equiripple response "
                       f"has its passband minimum at Omega=0, which the mapping "
                       f"sends to the band center: G_T(f0) = -{spec.rp_db:g} dB "
                       f"requires R_L = {lad.r_load:.6g} ohm (not R_S = {r0:g}); "
                       f"see the lc_band docstring.")
         elif spec.approx is Approximation.BUTTERWORTH:
-            ctor = (butterworth_bandpass if spec.ftype is FilterType.BANDPASS
-                    else butterworth_bandstop)
-            lad = to_balanced_ladder(ctor(spec.order, r0, f1, f2, topology=topo_eff), balanced)
+            if unequal_req:
+                lad = allpole_lc_ladder(
+                    spec.approx, spec.ftype, spec.order, r0, f1,
+                    r_load=r_load, cutoff2_hz=f2, topology=topo_eff, balanced=balanced,
+                )
+            else:
+                ctor = (butterworth_bandpass if spec.ftype is FilterType.BANDPASS
+                        else butterworth_bandstop)
+                lad = to_balanced_ladder(ctor(spec.order, r0, f1, f2, topology=topo_eff), balanced)
             print(lad.describe())
-            err = verify_band(lad, f, "butterworth")
+            err = verify_band(lad, f, "butterworth", tol_db=1e-4 if unequal_req else 1e-8)
             print(f"  verified: ABCD re-analysis matches the Butterworth band "
                   f"spec 1/(1+|Omega|^2N) to {err:.1e} dB (band edges at "
                   f"-3.01 dB)")
         elif spec.approx in (Approximation.BESSEL, Approximation.GAUSSIAN, Approximation.LEGENDRE):
             lad = allpole_lc_ladder(
-                spec.approx, spec.ftype, spec.order, r0, f1, cutoff2_hz=f2,
+                spec.approx, spec.ftype, spec.order, r0, f1, r_load=r_load, cutoff2_hz=f2,
                 topology=topo_eff, balanced=balanced,
             )
             print(lad.describe(approx=spec.approx.value.title()))
             print(f"  verified: Darlington spectral factorization + Cauer-I {spec.approx.value} band ladder")
         else:
-            result = _stopband_band_lc(spec, r0)
+            sb_topo = topology if topology is not None else "pi"
+            result = _stopband_band_lc(spec, r0, topology=sb_topo, r_load=r_load)
             if result is None:
                 return
             lad, f = result
@@ -791,45 +814,63 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                                    verify_chebyshev)
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
-        if spec.ftype is FilterType.LOWPASS:
-            lad = to_balanced_ladder(chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo_eff), balanced)
-        elif spec.ftype is FilterType.HIGHPASS:
-            lad = to_balanced_ladder(chebyshev_highpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo_eff), balanced)
+        if r_load is not None:
+            lad = allpole_lc_ladder(
+                spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
+                r_load=r_load, rp_db=spec.rp_db, topology=topo_eff, balanced=balanced,
+            )
+            print(lad.describe(approx="Chebyshev"))
+            print(f"  verified: unequal-termination Darlington Chebyshev-I LC ladder "
+                  f"(R_S = {lad.r_source:g} ohm, R_L = {lad.r_load:g} ohm)")
         else:
-            print("  LC ladder: cannot get here (band specs took the branch "
-                  "above)")
-            return
-        print(lad.describe(approx="Chebyshev"))
-        err = verify_chebyshev(lad, f, spec.rp_db)
-        print(f"  verified: ABCD re-analysis matches the Chebyshev spec "
-              f"1/(1+eps^2·C_N^2) to {err:.1e} dB")
-        if spec.order % 2 == 0:
-            print(f"  note: even order — the equiripple response has its "
-                  f"passband minimum at DC, which a lossless ladder can only "
-                  f"deliver with R_L = {lad.r_load:.6g} ohm "
-                  f"(not R_S = {r0:g}); see the synthesis docstring.")
+            if spec.ftype is FilterType.LOWPASS:
+                lad = to_balanced_ladder(chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo_eff), balanced)
+            elif spec.ftype is FilterType.HIGHPASS:
+                lad = to_balanced_ladder(chebyshev_highpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo_eff), balanced)
+            else:
+                print("  LC ladder: cannot get here (band specs took the branch "
+                      "above)")
+                return
+            print(lad.describe(approx="Chebyshev"))
+            err = verify_chebyshev(lad, f, spec.rp_db)
+            print(f"  verified: ABCD re-analysis matches the Chebyshev spec "
+                  f"1/(1+eps^2·C_N^2) to {err:.1e} dB")
+            if spec.order % 2 == 0:
+                print(f"  note: even order — the equiripple response has its "
+                      f"passband minimum at DC, which a lossless ladder can only "
+                      f"deliver with R_L = {lad.r_load:.6g} ohm "
+                      f"(not R_S = {r0:g}); see the synthesis docstring.")
     elif spec.approx is Approximation.BUTTERWORTH:
         from .lc import lc_highpass, lc_lowpass, verify_butterworth
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
-        if spec.ftype is FilterType.LOWPASS:
-            lad = to_balanced_ladder(lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo_eff), balanced)
-        elif spec.ftype is FilterType.HIGHPASS:
-            lad = to_balanced_ladder(lc_highpass(spec.order, r0, spec.cutoff_hz, topology=topo_eff), balanced)
+        if unequal_req:
+            lad = allpole_lc_ladder(
+                spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
+                r_load=r_load, topology=topo_eff, balanced=balanced,
+            )
+            print(lad.describe())
+            print(f"  verified: unequal-termination Darlington Butterworth LC ladder "
+                  f"(R_S = {lad.r_source:g} ohm, R_L = {lad.r_load:g} ohm)")
         else:
-            print("  LC ladder: cannot get here (band specs took the branch "
-                  "above)")
-            return
-        print(lad.describe())
-        err = verify_butterworth(lad, f)
-        print(f"  verified: ABCD re-analysis matches Butterworth G_T to "
-              f"{err:.1e} dB (G_T(fc) = -3.01 dB)")
+            if spec.ftype is FilterType.LOWPASS:
+                lad = to_balanced_ladder(lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo_eff), balanced)
+            elif spec.ftype is FilterType.HIGHPASS:
+                lad = to_balanced_ladder(lc_highpass(spec.order, r0, spec.cutoff_hz, topology=topo_eff), balanced)
+            else:
+                print("  LC ladder: cannot get here (band specs took the branch "
+                      "above)")
+                return
+            print(lad.describe())
+            err = verify_butterworth(lad, f)
+            print(f"  verified: ABCD re-analysis matches Butterworth G_T to "
+                  f"{err:.1e} dB (G_T(fc) = -3.01 dB)")
     elif spec.approx in (Approximation.BESSEL, Approximation.GAUSSIAN, Approximation.LEGENDRE):
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
                         np.log10(spec.cutoff_hz * 100), 2000)
         lad = allpole_lc_ladder(
             spec.approx, spec.ftype, spec.order, r0, spec.cutoff_hz,
-            topology=topo_eff, balanced=balanced,
+            r_load=r_load, topology=topo_eff, balanced=balanced,
         )
         print(lad.describe(approx=spec.approx.value.title()))
         print(f"  verified: Darlington spectral factorization + Cauer-I {spec.approx.value} LC ladder")
@@ -838,7 +879,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         if zero_order_raw:
             z_ord = tuple(int(tok.strip()) for tok in zero_order_raw.split(",") if tok.strip())
         sb_topo = topology if topology is not None else "pi"
-        result = _stopband_lc(spec, r0, topology=sb_topo, zero_order=z_ord)
+        result = _stopband_lc(spec, r0, topology=sb_topo, zero_order=z_ord, r_load=r_load)
         if result is None:
             return
         lad, f = result
@@ -849,6 +890,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         from .lc_tuning import sequence_zeros_analyze
         sz_rep = sequence_zeros_analyze(
             spec.order, spec.approx.value, spec.ftype.value, r0, spec.cutoff_hz,
+            r_load=r_load,
             cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
             rp_db=spec.rp_db, rs_db=spec.rs_db,
             topology=topology if topology is not None else "pi",
@@ -984,6 +1026,7 @@ def cmd_design(args: argparse.Namespace) -> int:
             return 2
     if not args.lc:
         orphan_lc = [flag for flag, on in (
+            ("--r-load", args.r_load is not None),
             ("--lc-q", args.lc_q is not None),
             ("--lc-q-cap", args.lc_q_cap is not None),
             ("--lc-q-const", args.lc_q_const),
@@ -996,10 +1039,18 @@ def cmd_design(args: argparse.Namespace) -> int:
             print("error: " + ", ".join(orphan_lc) + " require --lc",
                   file=sys.stderr)
             return 2
+    if args.r_load is not None and not (math.isfinite(args.r_load) and args.r_load > 0.0):
+        print(f"error: --r-load must be positive and finite (got {args.r_load!r})",
+              file=sys.stderr)
+        return 2
     if args.st is not None:
         if not args.lc:
             print("error: --st selects the LC ladder's terminations — use "
                   "it together with --lc", file=sys.stderr)
+            return 2
+        if args.r_load is not None:
+            print("error: --r-load applies to doubly-terminated LC ladders, not --st",
+                  file=sys.stderr)
             return 2
         blocked = [flag for flag, on in (
             ("--lc-q", args.lc_q is not None),
@@ -1167,7 +1218,8 @@ def cmd_design(args: argparse.Namespace) -> int:
                       sequence_zeros=args.lc_sequence_zeros,
                       fit=args.lc_fit, fit_c=args.lc_fit_c,
                       lc_split=args.lc_split, lc_norton=args.lc_norton,
-                      lc_pi_to_t=args.lc_pi_to_t, lc_t_to_pi=args.lc_t_to_pi)
+                      lc_pi_to_t=args.lc_pi_to_t, lc_t_to_pi=args.lc_t_to_pi,
+                      r_load=args.r_load)
         except (ValueError, RuntimeError, OSError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
