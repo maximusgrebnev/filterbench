@@ -20,9 +20,12 @@ from PySide6.QtGui import (
     QPixmap,
 )
 
-ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+from ..runtime import ui_assets_dir
+
+ASSETS_DIR = ui_assets_dir()
 LOGO_SVG_PATH = ASSETS_DIR / "filterbench_icon.svg"
 LOGO_PNG_PATH = ASSETS_DIR / "filterbench_icon.png"
+LOGO_ICO_PATH = ASSETS_DIR / "filterbench_icon.ico"
 
 
 def render_logo_pixmap(size: int = 128, *, dpr: float = 1.0) -> QPixmap:

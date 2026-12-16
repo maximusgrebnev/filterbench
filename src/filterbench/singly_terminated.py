@@ -2,37 +2,33 @@
 Legendre LC ladders
 (R_S = 0, R_S = ∞, or R_L = ∞).
 
-Commercial Filter CAD manual, "Singly and Doubly Terminated Filters": doubly
-terminated filters have a finite nonzero termination at both ends; singly
-terminated filters have a finite nonzero termination at one end and an open
-or shorted termination at the other — "singly terminated filters are
-supported for shorted voltage sources, open current sources, and open
-loads".  This module synthesizes all three modes:
+Classical singly-terminated network synthesis (Zverev, *Handbook of Filter
+Synthesis*, Ch. 3 & Ch. 6): doubly terminated filters have a finite nonzero
+termination at both ends; singly terminated filters have a finite nonzero
+termination at one end and an open or shorted termination at the other
+(shorted voltage source, open current source, or open load).  This module
+synthesizes all three canonical modes:
 
-  side="load"    R_S = 0 (ideal voltage source — the manual's "Source Res 0
-                 / Voltage source" entry, the *shorted voltage source*),
+  side="load"    R_S = 0 (ideal zero-impedance voltage source),
                  R_L = r0 finite.  The shorted source absorbs any shunt
                  element at the input, so the ladder must START with a
                  series element.
 
-  side="current" R_S = ∞ (ideal current source — the manual's "Source Res
-                 Inf / Current source" entry, the *open current source*),
+  side="current" R_S = ∞ (ideal open-circuit current source),
                  R_L = r0 finite.  The open source absorbs any series
                  element at the input (it carries the full source current,
                  so it is unobservable in the transimpedance), hence the
                  ladder must START with a shunt element.
 
-  side="source"  R_S = r0 finite, R_L = ∞ (open load — the manual's
-                 "Load Res Inf" entry, "useful for designs with ... no
-                 loads or with reactive loads that may be absorbed by the
-                 last synthesized element").  The open load absorbs any
+  side="source"  R_S = r0 finite, R_L = ∞ (open-circuit load — useful for
+                 unloaded outputs or reactive loads absorbed by the last
+                 synthesized element).  The open load absorbs any
                  series element at the output, so the ladder must END with
                  a shunt element (odd order therefore starts with a shunt).
 
 Transfer definition.  For singly-terminated filters S-parameters and the
-transducer gain are NOT defined — there is no matched reference impedance;
-the manual says exactly this ("S parameters are not available because S
-parameters are not defined for singly terminated filters").  The meaningful
+transducer gain are NOT defined — there is no finite matched reference
+impedance at the shorted/open port.  The meaningful
 quantity is the voltage transfer H = V_out / V_src (voltage-driven modes)
 or the transimpedance Z_t = V_out / I_src (current-driven mode), and the
 Butterworth target is
@@ -233,10 +229,10 @@ with the band mapping — H(s) = 1/B_N(Omega(s)), with
 Omega = (s²+w0²)/(B·s) (bandpass) or B·s/(s²+w0²) (bandstop) — so the band
 ladders are the band transform (:func:`filterbench.lc_band.band_transform`)
 of the ST *lowpass* prototype at (r0, wc = 1 rad/s); the highpass
-prototype plays no part.  This is exactly the manual's diplexer
-construction ("the band pass and band stop legs of the diplexer are
-synthesized using normal low pass ... design parameters except that the
-reactive elements are calculated assuming a zero ohm source resistance").
+prototype plays no part.  This is the classical complementary diplexer
+leg construction (Zverev: bandpass and bandstop diplexer legs are synthesized
+from a singly-terminated lowpass prototype assuming a zero-ohm source
+resistance).
 The mapping is element-wise on immittances, so the terminations carry
 through unchanged and every prototype arm becomes a resonator ringing at
 exactly f0 = sqrt(f1·f2) (all L·C products equal 1/w0²); the two sides
@@ -1008,8 +1004,8 @@ class STBandLadder:
     Legendre bandpass / bandstop LC ladder.
 
     Synthesized as the band transform (:func:`filterbench.lc_band.band_transform`)
-    of the singly-terminated *lowpass* prototype at (r0, wc = 1 rad/s) — the
-    manual's diplexer construction.  The band mapping is element-wise on
+    of the singly-terminated *lowpass* prototype at (r0, wc = 1 rad/s) —
+    classical diplexer leg construction.  The band mapping is element-wise on
     immittances, so the terminations carry through unchanged and every
     prototype arm becomes a resonator ringing at exactly f0 = sqrt(f1·f2)
     (B = w2 − w1, w0² = w1·w2, rad/s):
@@ -1385,9 +1381,8 @@ def st_lowpass(n: int, r0: float, fc: float, side: str,
     """Synthesize (and self-verify) a singly-terminated lowpass.
 
     ``side`` "load": R_S = 0 (ideal voltage source), R_L = r0.
-    ``side`` "current": R_S = ∞ (ideal current source), R_L = r0 — the
-    manual's "open current source" mode; the verified metric is the
-    transimpedance Z_t = V_out/I_src (dB-ohm).
+    ``side`` "current": R_S = ∞ (ideal open-circuit current source), R_L = r0;
+    the verified metric is the transimpedance Z_t = V_out/I_src (dB-ohm).
     ``side`` "source": R_S = r0, R_L = ∞ (open load).
     ``approx`` "butterworth": target 1/(1+(w/wc)^2N); "chebyshev1"
     (odd order ≤ 33, ``rp_db`` ripple): 1/(1+eps²·T_N(w/wc)²) — the DC

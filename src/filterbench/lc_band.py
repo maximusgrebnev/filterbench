@@ -40,7 +40,7 @@ on the prototype's Omega = ±1 points (first −Rp for Chebyshev, −3.01 dB
 for Butterworth).
 
 **Resonant-arm prototypes** (elliptic / Chebyshev-II odd n — the π/T
-"Classic LC Tank" ladders of :mod:`filterbench.lc_elliptic`) are supported
+resonant LC tank ladders of :mod:`filterbench.lc_elliptic`) are supported
 too: a prototype tank/slc arm tuned to w_z becomes a Foster-I pair of
 band resonators ringing at the two band images w± of w_z (p1·p2 = w0² —
 geometrically symmetric about the band center, interlacing it, so every
@@ -369,8 +369,8 @@ def stopband_band_ladder(n: int, approx: str, r0: float, f1: float,
     engine-verified odd-n stopband-zero π/T prototype of
     :func:`filterbench.lc_elliptic.stopband_lc_ladder` (normalized cutoff,
     impedance *r0*).  *approx*: "elliptic" / "chebyshev2"; *response*:
-    "bandpass" / "bandstop"; *topology*: "pi" / "t" (the Commercial Filter CAD
-    "Classic LC Tank" form and its impedance dual).
+    "bandpass" / "bandstop"; *topology*: "pi" / "t" (the canonical Cauer
+    resonant LC tank form and its impedance dual).
 
     The band response is *defined* by the composition
     G_T,band(w) = G_T,prototype(Omega(w)), and the result is verified

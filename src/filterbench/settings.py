@@ -118,7 +118,12 @@ def default_settings() -> AppSettings:
 
 
 def default_settings_path() -> Path:
-    """Default user settings location (``~/.filterbench/settings.json``)."""
+    """Default user settings location (portable folder when frozen, else ``~/.filterbench/settings.json``)."""
+    from .runtime import portable_data_dir
+
+    pdir = portable_data_dir()
+    if pdir is not None:
+        return pdir / "settings.json"
     return Path.home() / ".filterbench" / "settings.json"
 
 

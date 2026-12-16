@@ -613,9 +613,8 @@ def _denormalize_lp(z: np.ndarray, p: np.ndarray, g: float, wc: float,
 def _asym_bandpass(spec: FilterSpec) -> Prototype:
     """Frequency-asymmetrical bandpass:  H(s) = H_LP(s; w2) · H_HP(s; w1).
 
-    Roadmap #12 — the wideband band-pass construction (Commercial Filter CAD'
-    "frequency asymmetrical bandpass": separate low-pass and high-pass leg
-    orders).  ``cutoff2_hz`` (upper edge) is the **LP leg** cutoff — it owns
+    Roadmap #12 — the wideband frequency-asymmetrical band-pass construction
+    (separate low-pass and high-pass leg orders).  ``cutoff2_hz`` (upper edge) is the **LP leg** cutoff — it owns
     the high-frequency stopband; ``cutoff_hz`` (lower edge) is the **HP
     leg** cutoff — it owns the low-frequency stopband.  Each leg is an
     ordinary prototype of the same family, denormalized by the same verified
@@ -649,8 +648,8 @@ def _asym_bandpass(spec: FilterSpec) -> Prototype:
     (:func:`_lp_to_band`) is the right construction; the cascade's midband
     droop vanishes only as f2/f1 grows.
 
-    Not an LC-chain construction: Commercial Filter CAD realizes asymmetrical BPs
-    through parametric / Tx-line synthesis; the CLI's ``--lc`` path refuses
+    Not a standard symmetric LC-chain construction: asymmetrical BPs require
+    parametric / transmission-line synthesis; the CLI's ``--lc`` path refuses
     (``cli._print_lc``), and per-pair MFB band-pass stage synthesis does not
     match the zero structure (``cli._print_components``).
     """

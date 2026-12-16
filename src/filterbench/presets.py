@@ -567,7 +567,12 @@ def is_builtin_preset(key: str | None) -> bool:
 
 
 def default_user_presets_path() -> Path:
-    """Default per-user JSON store for custom presets."""
+    """Default per-user JSON store for custom presets (portable folder when frozen)."""
+    from .runtime import portable_data_dir
+
+    pdir = portable_data_dir()
+    if pdir is not None:
+        return pdir / "presets.json"
     return Path.home() / ".config" / "filterbench" / "presets.json"
 
 

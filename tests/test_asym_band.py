@@ -1,9 +1,8 @@
 """Verification for the frequency-asymmetrical bandpass (roadmap #12).
 
 Construction:  H_BP(s) = H_LP(s; w2) · H_HP(s; w1)  — the wideband
-band-pass cascade (Commercial Filter CAD' "frequency asymmetrical bandpass":
-separate low-pass and high-pass leg orders, upper edge = LP-leg cutoff,
-lower edge = HP-leg cutoff).  Anchors:
+frequency-asymmetrical band-pass cascade (separate low-pass and high-pass
+leg orders, upper edge = LP-leg cutoff, lower edge = HP-leg cutoff).  Anchors:
 
 * **leg identity**: the cascade equals the LP-leg × HP-leg product built by
   the *independent*, already-verified LP / HP design paths, pointwise to

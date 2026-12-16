@@ -1,0 +1,99 @@
+"""Tests for frozen/portable Windows packaging runtime, icon asset, and CLI/GUI dispatch."""
+from __future__ import annotations
+
+import struct
+import sys
+from pathlib import Path
+
+from filterbench import presets, runtime, settings
+from filterbench.ui.branding import LOGO_ICO_PATH
+from filterbench.ui.theme import _asset_url
+
+
+def test_windows_ico_asset_is_valid_multiresolution():
+    """Generated filterbench_icon.ico has a valid ICO header with 7 standard Windows sizes."""
+    assert LOGO_ICO_PATH.is_file()
+    raw = LOGO_ICO_PATH.read_bytes()
+    reserved, ico_type, count = struct.unpack_from("<HHH", raw, 0)
+    assert reserved == 0
+    assert ico_type == 1  # ICON
+    assert count == 7
+    dims: list[int] = []
+    for i in range(count):
+        w, h, _cc, _r, _planes, bpp, size, offset = struct.unpack_from("<BBBBHHII", raw, 6 + 16 * i)
+        assert w == h
+        assert bpp == 32
+        assert size > 100
+        assert raw[offset:offset + 8] == b"\x89PNG\r\n\x1a\n"
+        dims.append(256 if w == 0 else w)
+    assert dims == [16, 24, 32, 48, 64, 128, 256]
+
+
+def test_portable_mode_stores_settings_and_presets_next_to_exe(tmp_path, monkeypatch):
+    """When frozen, settings.json, presets.json, and mplconfig live in <exe_dir>/FilterBench_Data."""
+    fake_exe = tmp_path / "USB_Drive" / "FilterBench.exe"
+    fake_exe.parent.mkdir(parents=True)
+    fake_exe.write_bytes(b"MZ")
+
+    monkeypatch.delenv("FILTERBENCH_DATA_DIR", raising=False)
+    monkeypatch.delenv("FILTERBENCH_PORTABLE", raising=False)
+    monkeypatch.delenv("MPLCONFIGDIR", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+
+    assert runtime.is_frozen()
+    assert runtime.is_portable_mode()
+    data_dir = runtime.portable_data_dir()
+    assert data_dir == (fake_exe.parent / "FilterBench_Data").resolve()
+    assert settings.default_settings_path() == data_dir / "settings.json"
+    assert presets.default_user_presets_path() == data_dir / "presets.json"
+
+    runtime.configure_portable_environment()
+    assert Path(runtime.os.environ["MPLCONFIGDIR"]) == data_dir / "mplconfig"
+
+
+def test_frozen_meipass_ui_assets_resolution(tmp_path, monkeypatch):
+    """Frozen bundle resolves SVG/ICO assets from sys._MEIPASS with forward-slash QSS URLs."""
+    fake_meipass = tmp_path / "_MEI12345"
+    fake_assets = fake_meipass / "filterbench" / "ui" / "assets"
+    fake_assets.mkdir(parents=True)
+    (fake_assets / "chevron_down_dark.svg").write_text("<svg/>", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "_MEIPASS", str(fake_meipass), raising=False)
+    assert runtime.ui_assets_dir() == fake_assets
+    url = _asset_url("chevron_down_dark.svg")
+    assert "\\" not in url
+    assert url.endswith("/filterbench/ui/assets/chevron_down_dark.svg")
+
+
+def test_portable_entrypoint_dispatches_cli_subcommands(capsys):
+    """packaging/filterbench_entry.py forwards CLI flags cleanly without launching Qt."""
+    import importlib.util
+
+    entry_path = Path(__file__).resolve().parents[1] / "packaging" / "filterbench_entry.py"
+    spec = importlib.util.spec_from_file_location("filterbench_entry", entry_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    rc = mod.main(["design", "--approx", "butterworth", "--type", "lowpass", "--order", "3",
+                   "--cutoff", "1e6", "--lc", "--r0", "50", "--no-plot-file"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Order 3" in out or "Butterworth" in out or "L_series" in out or "C_shunt" in out
+
+
+def test_pyinstaller_spec_and_windows_build_scripts_present():
+    """Verify all Windows portable packaging files exist and contain required settings."""
+    root = Path(__file__).resolve().parents[1]
+    spec_txt = (root / "packaging" / "filterbench_win_portable.spec").read_text(encoding="utf-8")
+    ps1_txt = (root / "packaging" / "build_windows_portable.ps1").read_text(encoding="utf-8")
+    bat_txt = (root / "packaging" / "build_windows_portable.bat").read_text(encoding="utf-8")
+    yml_txt = (root / ".github" / "workflows" / "build-windows-portable.yml").read_text(encoding="utf-8")
+
+    assert "filterbench_icon.ico" in spec_txt
+    assert "filterbench_entry.py" in spec_txt
+    assert "version_info.txt" in spec_txt
+    assert "FilterBench_Data" in ps1_txt
+    assert "build_windows_portable.ps1" in bat_txt
+    assert "windows-latest" in yml_txt

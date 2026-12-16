@@ -14,10 +14,10 @@ directions:
    monotone and the -3 dB point sits exactly at w = 1.
 3. **Degenerate orders** — n=1,2 must coincide with Butterworth
    (L_1 = w^2, L_2 = w^4); the family first differs at n=3.
-4. **The manual's claims** — "steepest cutoff without passband ripple":
-   Legendre beats Butterworth in the stopband at 2x cutoff (ripple-free
-   comparison); "too much group delay [in Chebyshev I] at the passband
-   edge": Legendre's delay at w=1 is below Chebyshev I's.
+4. **Classical optimality properties** — steepest cutoff without passband
+   ripple: Legendre beats Butterworth in the stopband at 2x cutoff
+   (ripple-free comparison); lower passband-edge group delay than Chebyshev I:
+   Legendre's delay at w=1 is below Chebyshev I's.
 5. **Integration** — denormalization (-3 dB at cutoff), HP/BP/BS
    transforms, auto-order search, bilinear digital path, CLI.
 """
@@ -145,7 +145,7 @@ def test_low_orders_are_butterworth(n):
 
 
 # ---------------------------------------------------------------------------
-# 4. the manual's claims
+# 4. classical optimality properties
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("n", [3, 5, 7])

@@ -47,7 +47,7 @@ DB_TOL = 1e-11
 # ---------------------------------------------------------------------------
 
 def g3otk_ladder() -> LCLadder:
-    """classic RF CAD-style section: C-shunt / C-series / C-shunt / L-series.
+    """Capacitive-pi coupled section: C-shunt / C-series / C-shunt / L-series.
 
     The published G3OTK Norton example works exactly on this topology:
     series C 8.93 pF transformed with n = sqrt(2.2) must reproduce their
@@ -255,7 +255,7 @@ def test_norton_added_branches_when_no_neighbour():
     The negative branch still needs its same-family absorber: for n > 1 that
     is CA > 0 (added when the source side is empty) with CC < 0 absorbed on
     the right; for n < 1 it mirrors.  A negative branch with *no* absorber
-    is refused (the Commercial Filter CAD "not realizable" case).
+    is refused as unrealizable.
     """
     # n > 1, C arm at index 0: CA > 0 added as a new shunt arm; CC < 0
     # absorbed into the C_shunt neighbour on the scaled right side.

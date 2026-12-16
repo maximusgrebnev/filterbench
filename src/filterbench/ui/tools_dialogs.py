@@ -3,7 +3,7 @@
 Surfaces FilterBench's verified core engines directly inside the desktop workbench:
   • :class:`MonteCarloSensitivityDialog` — Passive LC & Active Op-Amp Monte Carlo
     yield simulation + per-element sensitivity ranking (``montecarlo.py``).
-  • :class:`ZmatchDialog` — L / Pi / T lumped impedance matching with live
+  • :class:`ImpedanceMatchDialog` — L / Pi / T lumped impedance matching with live
     Smith Chart trajectory & Return Loss verification (``matching.py``).
   • :class:`DelayEqualizerDialog` — Automated all-pass group-delay equalizer
     synthesis with before/after flatness visualization (``allpass.py``).
@@ -65,7 +65,7 @@ from .theme import DARK_PALETTE, build_qss
 
 __all__ = [
     "MonteCarloSensitivityDialog",
-    "ZmatchDialog",
+    "ImpedanceMatchDialog",
     "DelayEqualizerDialog",
     "SequenceZerosDialog",
     "DiscreteFitDialog",
@@ -485,10 +485,10 @@ class MonteCarloSensitivityDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
-# 2. Zmatch Impedance Matching Dialog (matching.py + smith.py)
+# 2. Impedance Matching Dialog (matching.py + smith.py)
 # ---------------------------------------------------------------------------
 
-class ZmatchDialog(QDialog):
+class ImpedanceMatchDialog(QDialog):
     """Interactive L / Pi / T lumped impedance matching workbench with Smith Chart."""
 
     def __init__(
@@ -505,7 +505,7 @@ class ZmatchDialog(QDialog):
         self.last_network: MatchL | MatchPi | MatchT | None = None
         self._last_text = ""
 
-        self.setWindowTitle("Zmatch — Lumped Impedance Matching (L / Pi / T)")
+        self.setWindowTitle("Impedance Matching — L / Pi / T Networks")
         self.resize(860, 560)
         self.setMinimumSize(700, 480)
         self.setStyleSheet(build_qss(self._pal))

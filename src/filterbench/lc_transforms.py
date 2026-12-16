@@ -2,8 +2,8 @@
 
 Classical network transformations from the ladder-synthesis literature
 (Zverev, *Handbook of Filter Synthesis*, ch. 10; Crawford, *Filters and
-Immittance Networks*; the Commercial Filter CAD manual ch. 12 "Norton/PI/T" and
-its Match-Impedance / Set-Source-Res / element-splitting features).  Every
+Immittance Networks* — Norton, star-delta π↔T, impedance scaling, source-
+resistance scaling, and element splitting).  Every
 transformation shipped here is an *exact circuit identity*: the transformed
 ladder reproduces the original S-parameters to machine precision (the test
 suite re-analyzes both networks through the ABCD engine and asserts it), or
@@ -27,9 +27,8 @@ Transformations
     parallel inductances combine as ``1/L = 1/L₁ + 1/L₂``); for n < 1 the
     source-side branch ``Z_A`` is the negative one.  Absorption happens
     automatically when a same-family shunt neighbour exists (lossless) and
-    the combined value stays positive; otherwise the transform raises —
-    Commercial Filter CAD does the same ("negative elements are absorbed; if that
-    is impossible the transformation is not realizable").
+    the combined value stays positive; otherwise the transform raises
+    because the negative element cannot be absorbed into a realizable shunt.
 
     **Theorem (exact, any left/right networks).**  With ``M = [[A, B], [C, D]]``
     the ABCD cascade of the original ladder and ``M'`` that of the transformed
@@ -47,12 +46,12 @@ Transformations
     — and scaling the right-hand network by n² conjugates its ABCD by
     ``diag(n, 1/n)``; multiplying out gives the entrywise rescaling above.
 
-    Uses (Commercial Filter CAD ch. 12): give a filter an unequal source or load
+    Uses (Zverev §10.4): give a filter an unequal source or load
     resistance without redesigning it, equalize element values, and set the
     source resistance of a zigzag bandpass.  ``side="source"`` mirrors the
     operation (reverse → transform → reverse): ``R_S' = n²·R_S``, the
     *left*-hand network scales by n², S21/S22 stay identical and ``H' = H/n``
-    — the manual's "Set Source Res" checkbox.
+    (source-resistance scaling).
 
 ``pi_to_t`` / ``t_to_pi``
     Star-delta (Zverev §10.2) for three *like* reactances forming a π
@@ -361,7 +360,7 @@ def norton_transform(ladder: LCLadder, index: int, ratio: float, *,
     and ``r_load`` by n² — the reflection/gain response is preserved with
     the new load resistance (Zverev §10.4 impedance transformation).
     ``side="source"`` mirrors it: the network to the *left* and ``r_source``
-    scale by n² (Commercial Filter CAD' "Set Source Res").  See the module
+    scale by n² (source-resistance scaling).  See the module
     docstring for the exactness theorem and the branch formulas.
     """
     if isinstance(ratio, bool) or not isinstance(ratio, (int, float, np.floating, np.integer)):

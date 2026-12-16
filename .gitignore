@@ -17,6 +17,8 @@ uv.lock
 
 # PyInstaller
 *.spec
+!packaging/*.spec
+.venv-win/
 
 # macOS
 .DS_Store

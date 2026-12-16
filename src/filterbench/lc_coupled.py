@@ -11,8 +11,8 @@ Implements Phase-2 RF bandpass & differential synthesis topologies:
 
 2. **Coupled-Resonator Shunt-C Bandpass** (:func:`coupled_shunt_c_bandpass`):
    Identical-inductor series LC resonators coupled by shunt-capacitor
-   K-inverters (Matthaei–Young–Jones §8.02, Zverev Ch. 7, Commercial Filter CAD
-   "Coupled Resonator Shunt C"), with optional capacitive end coupling
+   K-inverters (Matthaei–Young–Jones §8.02, Zverev Ch. 7, shunt-capacitor
+   coupled-resonator topology), with optional capacitive end coupling
    (``end_coupled=True`` enabling arbitrary realizable common inductance
    ``target_l_h``) and ``swap_end_lc``.
 
@@ -392,8 +392,8 @@ def coupled_shunt_c_bandpass(
     """Synthesize a Shunt-C Coupled-Resonator Bandpass LC filter.
 
     All *n* resonators are series LC branches sharing one identical inductor
-    ``L_r`` coupled by shunt capacitors (K-inverters), matching Commercial Filter CAD'
-    *Coupled Resonator Shunt C* topology.
+    ``L_r`` coupled by shunt capacitors (K-inverters; Matthaei–Young–Jones §8.02,
+    Zverev Ch. 7).
 
     * ``end_coupled=False`` (default): resonators 1 and *n* connect directly to
       ``R_S`` and ``R_L``; the common inductor is fixed at
@@ -581,8 +581,8 @@ def coupled_series_c_bandpass(
 
     Exact J-inverter dual of :func:`coupled_shunt_c_bandpass`: all *n*
     resonators are parallel shunt LC tanks sharing one identical inductor
-    ``L_r`` coupled by series capacitors, matching Commercial Filter CAD'
-    *Coupled Resonator Series C* topology.
+    ``L_r`` coupled by series capacitors (J-inverters; Matthaei–Young–Jones §8.02,
+    Zverev Ch. 7).
 
     * ``end_coupled=False``: direct termination fixes ``L_nat = w·R0 / (w0·g0·g1)``.
     * ``end_coupled=True``: series input/output coupling capacitors step up

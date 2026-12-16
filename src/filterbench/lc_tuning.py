@@ -1,7 +1,7 @@
 """Phase-3 RF LC Ladder Optimizers: Sequence Zeros & Discrete E-Series Fit.
 
-Provides two production RF tuning tools matching Commercial Filter CAD' classic
-*Sequence Zeros* and *Fit* workflows:
+Provides two production RF tuning tools for *Sequence Zeros* and
+*Discrete E-Series Fit* workflows:
 
 1. **Sequence Zeros Optimizer** (:func:`sequence_zeros_analyze`):
    Evaluates all realizable transmission-zero tank orderings (``k!`` permutations

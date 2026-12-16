@@ -2,16 +2,15 @@
 
 What this family is
 -------------------
-Per the Commercial Filter CAD manual: "the filter type that results in the most
-gradual pass band roll-off and the lowest group delay ... the step response
-contains no overshoot at all", with the prototype transfer function "one
-over the square root of the Maclaurin series expansion [of e^{-x}] using
-the same number of terms as the order of the filter and using left half
-plane poles only for the square root."  FilterBench additionally scales the
-prototype so the -3 dB point lands at the cutoff (the house convention for
-Butterworth/Bessel); the manual's own default normalisation instead matches
-the Butterworth *high-frequency* attenuation — the two differ only by the
-constant sqrt(n!) (10*log10(n!) dB), the shape is identical.
+The classical truncated Maclaurin-series Gaussian approximation (Zverev)
+produces the most gradual passband roll-off and minimal step overshoot, with
+a rational prototype transfer function derived as one over the square root of
+the (n+1)-term Maclaurin series expansion of e^{-x}, keeping left-half-plane
+poles only.  FilterBench additionally scales the prototype so the -3 dB point
+lands at the cutoff (the house convention for Butterworth/Bessel); an
+alternative unscaled normalisation instead matches the Butterworth
+*high-frequency* attenuation — the two differ only by the constant sqrt(n!)
+(10*log10(n!) dB), while the shape is identical.
 
 Derivation
 ----------
@@ -48,8 +47,7 @@ Why this is *the* Gaussian approximation
   (the ideal Gaussian's own -3 dB point): verified n=1: 1.0, n=3:
   0.83599, n=5: 0.83261, n=8: 0.832555.
 * High-frequency asymptote: |H|^2 w^{2n} -> n! (converging as
-  n!(1 - n/w^2)): the same w^{-2n} roll-off *rate* as Butterworth, the
-  manual's "attenuation matches the Butterworth filter" up to the
+  n!(1 - n/w^2)): the same w^{-2n} roll-off *rate* as Butterworth up to the
   normalisation constant.
 * All poles strictly LHP and conjugate-closed: M_n(x) > 0 for x < 0 (every
   term |x|^k/k! is positive there), so no root sits on the branch cut and
@@ -66,8 +64,8 @@ LC ladders
 ----------
 Not synthesised here: a doubly-terminated LC ladder needs the
 characteristic function sqrt(M_n(-s^2))-type quantity to spectral-factor
-with positive elements; that is unverified territory and Commercial Filter CAD'
-own Gaussian LC synthesis options are an advanced panel feature.  Per the
+with positive elements; doubly-terminated LC synthesis is handled separately
+via Darlington spectral factorization in :mod:`filterbench.lc_coupled`.  Per the
 iron rule this module ships the verified transfer-function prototype only.
 """
 from __future__ import annotations

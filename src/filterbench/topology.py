@@ -733,8 +733,8 @@ def akerberg_mossberg(omega0: float, q: float, bp_gain: float = 1.0,
     ``lp_gain`` the DC magnitude of the (inverting) low-pass output, R2/R.
     C1 = C2 = ``cap``; the Miller pair is synthesized **matched**
     (r = r1 = r2) — the topology's defining constraint (SNAA287 sec. 3:
-    matched pair for stability; Commercial Filter CAD: the pair's outputs are
-    "equal and opposite"), and it makes the two low-pass outputs symmetric
+    matched pair for stability with equal and opposite outputs), and it makes
+    the two low-pass outputs symmetric
     (±lp_gain), exactly as the Tow-Thomas synthesizer's R5 = R6 choice does.
 
     Design equations (inverting the section's closed forms; with r1 = r2 the

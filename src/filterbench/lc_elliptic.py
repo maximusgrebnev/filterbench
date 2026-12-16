@@ -127,12 +127,13 @@ same discipline governs the order-5 solver (the engine gates every candidate)
 and the order-≥7 status (non-convergence is reported as a solver-budget
 limit, never as a proof).
 
-What Commercial Filter CAD actually ships
------------------------------------
-Its manual offers elliptic / Chebyshev-II stopband filters as "Classic LC
-Tank" and "Bridged T".  The **Classic LC Tank** is precisely the π/T
-synthesis above (tuned tank arms in a chain) — this module now implements
-it.  The **Bridged T** spans its ports with a bridge element (a T-section
+Canonical resonant-arm topologies
+---------------------------------
+Classical Cauer/Darlington synthesis realizes elliptic and Chebyshev-II
+stopband filters as **Resonant LC Tank** ladders or **Bridged-T** sections.
+The **Resonant LC Tank** is precisely the π/T synthesis above (tuned tank arms
+in a chain) — this module implements it for odd orders 3..11.  The **Bridged T**
+spans its ports with a bridge element (a T-section
 plus a cross arm), outside the cascade-chain model ``LCLadder`` implements;
 a 4-element bridged-T numerically failed to fit the n=3 elliptic target and
 its element values are not published in extractable form, so it stays
@@ -844,7 +845,7 @@ def _darlington_odd_pi(n: int, den: np.ndarray, n_r: np.ndarray, gain: float,
         vals.append((c_last,))
 
         # Score: maximize minimum shunt element (minimizes spread/sensitivity,
-        # matching Saal-Ulbrich / Commercial Filter CAD zero sequencing), then
+        # matching classical Saal-Ulbrich minimum-spread zero sequencing), then
         # minimum overall element, tie-breaking lexicographically on perm.
         min_pure = min(v[0] for v in vals if len(v) == 1)
         min_el = min(min(v) for v in vals)
@@ -1034,7 +1035,7 @@ def _refusal_text(n: int, response: str, approx: str, rp_db: float,
             f"{_MAX_ODD_STOPBAND_ORDER}).")
     return (
         f"{approx} order-{n}: the tuned-resonator π / T synthesis "
-        "(\"Classic LC Tank\") is shipped and engine-verified for odd orders "
+        "(\"Resonant LC Tank\") is shipped and engine-verified for odd orders "
         f"n = 3..{_MAX_ODD_STOPBAND_ORDER}.  Order ≥ {_MAX_ODD_STOPBAND_ORDER + 2} "
         "exceeds float64 polynomial conditioning in Darlington extraction — "
         "use Butterworth / Chebyshev-I for higher-order LC ladders, or "

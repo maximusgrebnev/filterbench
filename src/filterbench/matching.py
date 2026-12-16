@@ -1,4 +1,4 @@
-"""Lumped impedance matching (Zmatch): L, Pi and T networks.
+"""Lumped impedance matching: L, Pi and T networks.
 
 Given a real source resistance ``R_S`` and a real load resistance ``R_L`` at a
 design frequency ``w0``, a lossless reactive network can make the impedance

@@ -17,16 +17,16 @@ Anchors, independent of the synthesis itself:
   * |H(fc)|² = 1/2 exactly and the -20N dB/decade roll-off slope.
 
 Band ladders (BP/BS) are the band transform of the ST lowpass prototype —
-the manual's diplexer construction ("reactive elements are calculated
-assuming a zero ohm source resistance").  Their anchors: hand-derived
+the classical complementary diplexer leg construction (reactive elements
+calculated assuming a zero-ohm source resistance).  Their anchors: hand-derived
 N ≤ 2 element values (both sides, both responses); every resonator
 ringing at exactly f0 = sqrt(f1·f2) (L·C·w0² = 1); the grid-free algebraic
 identity H_band(s) = 1/B_N(Omega(s)) at random complex s; band edges at
 |H|² = 1/2; the bandstop center null; the BP geometric symmetry
 |H(w0²/w)| = |H(w)|; and the band-level mirror H_source == H_load.
 
-The current-driven mode (side="current": R_S = ∞ ideal current source,
-R_L = r0 — the manual's "open current source") is the J-dual of the load
+The current-driven mode (side="current": R_S = ∞ ideal open-circuit current
+source, R_L = r0) is the J-dual of the load
 side: dualizing every element kind in place conjugates the chain ABCD by
 J = [[0,1],[1,0]], so Z_t = V_out/I_src = r0·H of the load-side ladder and
 the g-table is shared.  Anchors: the grid-free identity
@@ -539,8 +539,8 @@ def test_cli_auto_order_with_st(capsys):
 
 # ---------------------------------------------------------------------------
 # band ladders — the band transform of the ST lowpass prototype
-# (the manual's diplexer construction: "reactive elements are calculated
-# assuming a zero ohm source resistance")
+# (classical diplexer leg construction: reactive elements calculated
+# assuming a zero-ohm source resistance)
 # ---------------------------------------------------------------------------
 
 def _band_build(n, r0, f1, f2, side, response):
@@ -959,7 +959,7 @@ def test_cli_band_auto_order_with_st(capsys):
 
 
 # ---------------------------------------------------------------------------
-# the current-driven mode — the manual's "open current source"
+# the current-driven mode — ideal open-circuit current source
 # (R_S = inf ideal current source, R_L = r0): the J-dual of the load side.
 # Dualizing every kind in place conjugates the chain ABCD by J = [[0,1],[1,0]],
 # so Z_t = V_out/I_src = r0·H(load-side ladder) and the g-table is shared.

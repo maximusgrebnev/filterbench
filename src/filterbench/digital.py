@@ -17,25 +17,24 @@ IIR path
 
 Digitization methods (``design_iir(..., method=...)``)
 ------------------------------------------------------
-The bilinear transform is the default; three sampled transforms are also
-supported, each with the Commercial Filter CAD manual's contract as the pin:
+The bilinear transform is the default; three classical sampled transforms are
+also supported (Oppenheim & Schafer; Parks & Burrus):
 
 * ``bilinear`` — conformal map, frequency-warped; edges hit exactly via
   prewarping.  (Default.)
 * ``impulse-invariant`` — *exactly reproduces the analog impulse response
-  at every sample point* (manual: "retains the exact impulse response ...
-  properly performed on the parallel transfer function").  Parallel
-  residue expansion of the analog prototype; each term r/(s-p) becomes
+  at every sample point* via the parallel partial-fraction expansion of the
+  analog transfer function.  Each term r/(s-p) becomes
   r/(1 - e^{pT}z^-1); a direct (feedthrough) term lands as a discrete
   impulse at n=0.  No prewarping — there is no exact frequency anchor for
   a sampled transform; the analog prototype is designed as specified and
   sampled.  The price is aliasing: the digital response equals the analog
   one only where the analog response has decayed below the alias floor.
 * ``step-invariant`` — *exactly reproduces the analog step response at
-  every sample point* (manual: impulse-invariant applied to F(s)/s, then
-  multiplied back by (z-1)/(Tz)).  Same no-prewarping caveat.
+  every sample point* (zero-order-hold equivalent: impulse-invariant applied
+  to F(s)/s, then multiplied back by (1 - z^-1)).  Same no-prewarping caveat.
 * ``matched-z`` — every analog pole *and zero* mapped individually by
-  z = e^{sT} (manual: "gain must be set to match the continuous gain").
+  z = e^{sT}, with gain scaled to match the continuous-time magnitude.
   No aliasing (each singularity maps on its own), but no frequency
   correspondence either — the response is neither the analog shape nor a
   warped copy of it.  Gain is matched to the analog filter's *maximum*
@@ -481,7 +480,7 @@ def step_invariance_zpk(z: np.ndarray, p: np.ndarray, k: float, fs: float):
     """Step-invariant (zero-order-hold-equivalent) transform — zpk level.
 
     The digital unit-step response equals the analog one at every sample
-    point, exactly.  Construction (the manual's route): apply the
+    point, exactly.  Construction (standard ZOH partial-fraction route): apply the
     impulse-invariant residue machinery to the *step* response, i.e. to
     G(s) = F_tilde(s)/s where F_tilde = H_a - k is the strictly proper
     part, then multiply back by (1 - z^-1):

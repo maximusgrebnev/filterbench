@@ -3,8 +3,8 @@
 Real parts come in preferred values; a design whose coils/caps are 4.63 µH
 and 8.2 nF cannot be built as-drawn.  This module rounds every element to
 the nearest IEC 60063 value and *re-verifies* the realized ladder with the
-same ABCD engine, reporting exactly how the response degraded — the
-CapCompute/ResisSelect workflow, honest about its cost.
+same ABCD engine, reporting exactly how the response degraded — standard
+component-value snapping, honest about its cost.
 
 Tables are the IEC 60063:2015 canonical values (not the 10^(k/n) formula:
 the standard documents that E24 departs from the exact geometric rule for

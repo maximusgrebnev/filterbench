@@ -146,10 +146,10 @@ from .settings_dialog import SettingsDialog
 from .tools_dialogs import (
     DelayEqualizerDialog,
     DiscreteFitDialog,
+    ImpedanceMatchDialog,
     LCTransformsDialog,
     MonteCarloSensitivityDialog,
     SequenceZerosDialog,
-    ZmatchDialog,
 )
 from ..active_cascade import ACTIVE_TOPOLOGIES, ACTIVE_TOPOLOGY_LABELS
 from .theme import (
@@ -184,7 +184,7 @@ HELP: dict[str, str] = {
         "• <b>Chebyshev I</b>: equiripple passband (Rp dB), steeper roll-off.<br>"
         "• <b>Chebyshev II</b>: flat passband, equiripple stopband (Rs dB).<br>"
         "• <b>Elliptic (Cauer)</b>: sharpest transition; odd orders 3..11 "
-        "synthesize exact Classic LC Tank ladders via Darlington extraction.<br>"
+        "synthesize exact Resonant LC Tank ladders via Darlington extraction.<br>"
         "• <b>Bessel</b>: maximally flat group delay.<br>"
         "• <b>Gaussian</b>: minimal step overshoot.<br>"
         "• <b>Legendre (Optimum-L)</b>: steepest monotonic all-pole roll-off."
@@ -563,8 +563,8 @@ def available_analog_topologies(
 ) -> list[tuple[str, str]]:
     """Return valid ``(label, mode_key)`` analog topologies for ``(approx, ftype, asymmetric)``.
 
-    Mirrors Commercial Filter CAD' dynamic topology list so only physically realizable,
-    supported topologies appear for the active Approximation × Band Class.
+    Dynamic topology list so only physically realizable, supported topologies
+    appear for the active Approximation × Band Class.
     """
     is_band = ftype in (FilterType.BANDPASS, FilterType.BANDSTOP)
     is_hp = ftype is FilterType.HIGHPASS
@@ -1212,15 +1212,15 @@ class FilterBenchWindow(QMainWindow):
             act_t.triggered.connect(lambda _c=False, k=tkey: self.set_theme(k))
             m_theme.addAction(act_t)
 
-        # Tools Menu (surfaces verified Zmatch, Delay Equalizer, Monte Carlo/Sensitivity & .s2p Overlay)
+        # Tools Menu (surfaces verified Impedance Matching, Delay Equalizer, Monte Carlo/Sensitivity & .s2p Overlay)
         self.menu_tools = mb.addMenu("&Tools")
         act_mc_tool = QAction("Monte Carlo && Element Sensitivity…", self)
         act_mc_tool.triggered.connect(self._on_monte_carlo)
         self.menu_tools.addAction(act_mc_tool)
 
-        act_zmatch = QAction("Zmatch Impedance Matching (L / Pi / T)…", self)
-        act_zmatch.triggered.connect(self._on_open_zmatch)
-        self.menu_tools.addAction(act_zmatch)
+        act_imatch = QAction("Impedance Matching (L / Pi / T)…", self)
+        act_imatch.triggered.connect(self._on_open_impedance_match)
+        self.menu_tools.addAction(act_imatch)
 
         act_deq = QAction("Delay Equalizer (All-Pass)…", self)
         act_deq.triggered.connect(self._on_open_delay_equalizer)
@@ -6111,7 +6111,7 @@ class FilterBenchWindow(QMainWindow):
         self.statusBar().showMessage(text)
 
     # ------------------------------------------------------------------
-    # Phase-1 Engineering Tools (Monte Carlo/Sensitivity, Zmatch, Delay EQ, .s2p Overlay)
+    # Phase-1 Engineering Tools (Monte Carlo/Sensitivity, Impedance Matching, Delay EQ, .s2p Overlay)
     # ------------------------------------------------------------------
 
     def _on_monte_carlo(self) -> None:
@@ -6132,7 +6132,7 @@ class FilterBenchWindow(QMainWindow):
             self._append_log("MONTE CARLO", "Tolerance & Sensitivity Analysis", details=dlg._last_summary)
         dlg.exec()
 
-    def _on_open_zmatch(self) -> None:
+    def _on_open_impedance_match(self) -> None:
         rs = float(self.sp_r0.value())
         rl = 200.0 if abs(rs - 50.0) < 1e-6 else rs * 2.0
         f0 = float(self.sp_cutoff.value())
@@ -6140,7 +6140,7 @@ class FilterBenchWindow(QMainWindow):
             f2 = float(self.sp_cutoff2.value())
             if f2 > f0 > 0.0:
                 f0 = math.sqrt(f0 * f2)
-        dlg = ZmatchDialog(
+        dlg = ImpedanceMatchDialog(
             default_rs=rs,
             default_rl=rl,
             default_f0_hz=max(1.0, f0),
@@ -6149,7 +6149,7 @@ class FilterBenchWindow(QMainWindow):
         )
         dlg.exec()
         if dlg.last_network is not None:
-            self._append_log("ZMATCH", dlg.last_network.describe())
+            self._append_log("MATCH", dlg.last_network.describe())
 
     def _on_open_delay_equalizer(self) -> None:
         if self._last_proto is None or self._last_spec is None:
@@ -7075,11 +7075,24 @@ class FilterBenchWindow(QMainWindow):
             event.ignore()
 
 
-def run() -> int:
-    """Launch the FilterBench desktop GUI."""
-    app = QApplication.instance() or QApplication(sys.argv)
+def run(argv: list[str] | None = None) -> int:
+    """Launch the FilterBench desktop GUI (optionally opening a ``.fbench.json`` project)."""
+    from ..runtime import configure_portable_environment
+
+    configure_portable_environment()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                f"FilterBench.Workbench.{__version__}"
+            )
+        except Exception:
+            pass
+
+    args = list(sys.argv if argv is None else argv)
+    app = QApplication.instance() or QApplication(args)
     # Use Qt's cross-platform Fusion style so dark/gray/light QSS renders crisply
-    # on macOS without Aqua clipping form labels, checkboxes, or spinbox borders.
+    # across macOS, Windows, and Linux without native clipping on spinbox/checkbox controls.
     app.setStyle("Fusion")
     app.setApplicationName("FilterBench")
     app.setApplicationDisplayName("FilterBench")
@@ -7087,6 +7100,14 @@ def run() -> int:
     app.setWindowIcon(create_app_icon())
     win = FilterBenchWindow(settings_path=default_settings_path())
     win.show()
+    # Support dragging/opening a .fbench.json file directly with FilterBench.exe
+    for cand in args[1:]:
+        if cand.startswith("-"):
+            continue
+        p = Path(cand)
+        if p.is_file() and p.suffix.lower() in (".json", ".fbench"):
+            win.open_project(p)
+            break
     return app.exec()
 
 

@@ -4,17 +4,16 @@ The prototype is pinned from independent directions:
 
 1. **Defining identity** — |H(jw)|^2 = 1/M_n(-w^2), where M_n is the
    (n+1)-term Maclaurin truncation of e^{-x}; the poles are the LHP square
-   roots of M_n's roots ("one over the square root of the Maclaurin
-   series ... left half plane poles only", per the manual).
+   roots of M_n's roots (1 / sqrt(Maclaurin series), left-half-plane poles
+   only — Zverev).
 2. **Maclaurin match** — M_n(-x)·sum_{k<=n} x^k/k! = 1 + O(x^{n+1}) (the
    Cauchy-product identity sum_k C(m,k)(-1)^k = 0^m), hence
    |H|^2 = e^{-w^2} + O(w^{2n+2}): the highest-order match possible for
    n poles.
 3. **Limit theorems** — the -3 dB point w_3dB(n) decreases to sqrt(ln 2)
    (the ideal Gaussian's own -3 dB frequency); the HF asymptote
-   |H|^2 w^{2n} -> n! (Butterworth's roll-off *rate*, per the manual's
-   "attenuation matches the Butterworth filter", up to the normalisation
-   constant); n=1 degenerates to Butterworth n=1.
+   |H|^2 w^{2n} -> n! (matching the Butterworth roll-off *rate* up to the
+   normalisation constant); n=1 degenerates to Butterworth n=1.
 4. **Character claims** — most gradual passband roll-off (more attenuation
    than Butterworth at half cutoff); step response converges with only a
    small bounded ring (the *ideal* Gaussian has none; the rational

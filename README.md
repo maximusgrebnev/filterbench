@@ -28,7 +28,7 @@ IIR/FIR filters.
   (Sallen-Key LP/HP, MFB LP/BP, Notch Summer, Tow-Thomas, Akerberg-Mossberg,
   Twin-T, 1st-order RC/CR, Gain stages) + sensitivity/Monte Carlo + verified
   SPICE netlist export.
-- **RF & Delay Tools:** Lumped L/Pi/T impedance matching (`Zmatch`), Smith &
+- **RF & Delay Tools:** Lumped L/Pi/T impedance matching, Smith &
   polar charts, Touchstone `.s1p`/`.s2p` reader & writer, all-pass delay
   equalizers.
 - **Digital Filters:** IIR (bilinear with prewarping, impulse-invariant,
@@ -79,7 +79,7 @@ src/filterbench/
   topology.py        # active biquads (SK, MFB, SVF, Twin-T, Tow-Thomas, AM)
   active_cascade.py  # pole/zero active cascade synthesis & 3-leg verifier
   allpass.py         # all-pass sections & delay equalizer synthesis
-  matching.py        # L / Pi / T lumped impedance matching (Zmatch)
+  matching.py        # L / Pi / T lumped impedance matching
   eseries.py         # IEC 60063 E6..E96 snapping & degradation report
   montecarlo.py      # sensitivity & Monte Carlo tolerance/yield engine
   digital.py         # IIR (bilinear/sampled) & FIR (windowed-sinc)
@@ -97,6 +97,18 @@ tests/               # verification & regression test suite
 
 - **Batch CLI & Production Guide:** [docs/BATCH_AND_PRODUCTION.md](docs/BATCH_AND_PRODUCTION.md) — headless execution, parallel shell & Python `ProcessPoolExecutor` batch pipelines, CI/CD quality gates, and throughput tuning.
 - **In-App Handbook:** Launch `filterbench gui` and press `F1` (or click **Docs**) for interactive worked examples, real-world component guides, and Batch CLI recipes.
+
+## Windows Portable `.exe`
+
+FilterBench supports zero-install portable packaging for Windows 10/11 (x64):
+
+- **Portable storage:** Frozen builds automatically store `settings.json`, custom `presets.json`, and Matplotlib's font cache inside `FilterBench_Data\` right beside `FilterBench.exe` (falling back to `%LOCALAPPDATA%\FilterBench` on read-only media) — no installer and no registry writes.
+- **Build locally on Windows:** double-click [packaging/build_windows_portable.bat](packaging/build_windows_portable.bat) or run:
+  ```powershell
+  .\packaging\build_windows_portable.ps1 -Mode both
+  ```
+  Outputs both a single-file portable executable (`dist\release\FilterBench-Portable-v0.1.0-win64.exe`) and a fast-launch portable archive (`dist\release\FilterBench-Portable-v0.1.0-win64.zip`) with `SHA256SUMS.txt`.
+- **Automated Cloud Build (from macOS/Linux):** trigger the GitHub Actions workflow [.github/workflows/build-windows-portable.yml](.github/workflows/build-windows-portable.yml) (`Run workflow` or push a `v*` tag) to build and smoke-test native Windows x64 binaries on `windows-latest`.
 
 ## License
 

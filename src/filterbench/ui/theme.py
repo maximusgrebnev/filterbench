@@ -8,13 +8,13 @@ Provides four calibrated palettes:
 """
 from __future__ import annotations
 
-from pathlib import Path
+from ..runtime import ui_assets_dir
 
-_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+_ASSETS_DIR = ui_assets_dir()
 
 
 def _asset_url(name: str) -> str:
-    return (_ASSETS_DIR / name).as_posix()
+    return (ui_assets_dir() / name).as_posix()
 
 DARK_PALETTE = {
     "name": "dark",

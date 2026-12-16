@@ -3,7 +3,7 @@
 The module ``filterbench.lc_elliptic`` records a two-sided result:
 
 * **Odd orders ARE realizable** — exact LC chains with tuned resonant arms
-  (the Commercial Filter CAD "Classic LC Tank" π gate, and its impedance-dual T).
+  (canonical Cauer "Resonant LC Tank" π gate, and its impedance-dual T).
   Order 3 ships as exact closed forms; order 5 ships as a deterministic
   numeric solver (fixed seed, engine-gated).  This suite pins the closed
   forms against verified reference values, the solver against its engine
@@ -440,7 +440,7 @@ def test_chebyshev2_n7_rs40_fujisawa_refusal_and_rs50_success():
 
 def test_elliptic_n7_58mhz_matches_reference_benchmark():
     """7th-order 58 MHz Elliptic LP (Rp=0.08 dB, Rs=50 dB, 50 ohm, pi):
-    exact Darlington zero-shifting matches Commercial Filter CAD's 10 components
+    exact Darlington zero-shifting produces the 10-element canonical Cauer ladder
     and notch frequencies (80.83 / 70.57 / 129.3 MHz) to 4 significant figures."""
     fc = 58e6
     lad = stopband_lc_ladder(7, "Elliptic", "lowpass", 50.0, fc,
@@ -744,7 +744,7 @@ def test_cli_elliptic_lowpass_lc_synthesizes(capsys):
     assert "Elliptic lowpass LC ladder, N=3" in out
     assert "verified" in out
     assert "not realizable" not in out
-    assert "Classic LC Tank" in out          # the zero/resonance note
+    assert "Resonant LC Tank" in out         # the zero/resonance note
 
 
 def test_cli_chebyshev2_highpass_lc_synthesizes(capsys):
@@ -827,7 +827,7 @@ def test_cli_order5_lc_synthesizes(capsys):
     assert rc == 0
     assert "Elliptic lowpass LC ladder, N=5" in out
     assert "verified" in out
-    assert "Classic LC Tank" in out          # the zero/resonance note
+    assert "Resonant LC Tank" in out         # the zero/resonance note
     assert "roadmap" not in out
 
 

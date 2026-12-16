@@ -1583,8 +1583,8 @@ def test_phase1_pi_t_duals_span_tx_zeros_tf_s2p_and_tools_dialogs(win, tmp_path)
     from filterbench.lc_chebyshev import chebyshev_lowpass, verify_chebyshev
     from filterbench.ui.tools_dialogs import (
         DelayEqualizerDialog,
+        ImpedanceMatchDialog,
         MonteCarloSensitivityDialog,
-        ZmatchDialog,
     )
 
     # 1. Exact π (shunt-1st / Min-Inductor) vs T (series-1st / Min-Capacitor) duals for BW & Cheb-I
@@ -1667,8 +1667,8 @@ def test_phase1_pi_t_duals_span_tx_zeros_tf_s2p_and_tools_dialogs(win, tmp_path)
     win.clear_touchstone_overlay()
     assert win._touchstone_overlay is None and win.s2p_chip.isHidden()
 
-    # 7. Zmatch Impedance Matching dialog (L, Pi, T)
-    zm = ZmatchDialog(default_rs=50.0, default_rl=200.0, default_f0_hz=50e6, palette=win._pal, parent=win)
+    # 7. Impedance Matching dialog (L, Pi, T)
+    zm = ImpedanceMatchDialog(default_rs=50.0, default_rl=200.0, default_f0_hz=50e6, palette=win._pal, parent=win)
     try:
         assert zm.last_network is not None
         assert "Verified" in zm.lbl_verify.text()

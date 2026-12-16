@@ -2,16 +2,14 @@
 
 What this family is
 -------------------
-Commercial Filter CAD calls these *Legendre* filters and notes they are
-"sometimes referred to as Monotonic Class L filters": all-pole, monotonic
-(no passband ripple, "passband curve slope varies between downward and zero
-only, never upwards"), and "the steepest cutoff ... without producing any
-passband ripples".  That is exactly A. Papoulis's 1959 optimum-monotonic
-family (Proc. IRE 47, "On Monotonic Response Filters"; completed for even
-orders in a later paper), summarised with worked examples in C. Bond,
-"Notes on 'L' (Optimal) Filters" (2011).  The characteristic polynomial
-L_n(w^2) is built from Legendre polynomials P_i — "a squared characteristic
-polynomial derived from the Legendre polynomials", per the manual.
+*Legendre* filters (also referred to as *Monotonic Class L* or *Optimum-L*
+filters) are all-pole, monotonic (no passband ripple — the passband slope
+varies between downward and zero only, never upwards), and achieve the
+steepest possible cutoff roll-off without passband ripple.  This is
+A. Papoulis's 1959 optimum-monotonic family (Proc. IRE 47, "On Monotonic
+Response Filters"; completed for even orders in a later paper), summarised
+with worked examples in C. Bond, "Notes on 'L' (Optimal) Filters" (2011).
+The characteristic polynomial L_n(w^2) is built from Legendre polynomials P_i.
 
 The construction (Bond eqs. 6/10/7, verified below to his 17-digit example)
 ---------------------------------------------------------------------------
@@ -42,8 +40,8 @@ Structural properties (all verified numerically in tests/test_legendre_lp.py):
   no rescaling is needed to honour FilterBench's cutoff convention.
 * dL_n/dw = 4 w [sum_i a_i P_i(2w^2-1)]^2 >= 0: L_n is monotonically
   non-decreasing in w (strictly, except at isolated zeros of the sum),
-  hence |H|^2 = 1/(1+L_n) is monotonically non-increasing — the manual's
-  "slope varies between downward and zero only, never upwards".
+  hence |H|^2 = 1/(1+L_n) is monotonically non-increasing (slope varies
+  between downward and zero only, never upwards).
 * L_n(w^2) >= 0 for w >= 0 (integrand non-negative), so |H|^2 <= 1 and the
   passband never exceeds 0 dB.
 * n = 1 and n = 2 degenerate to Butterworth (L_1 = w^2, L_2 = w^4 give
@@ -77,7 +75,7 @@ Verification anchors (tests/test_legendre_lp.py)
   poles -0.62033181713012371, -0.34518561903119696 +- 0.90086563551837810j.
 * L_n(0)=0, L_n(1)=1, monotonicity, -3 dB at w=1, Butterworth degeneracy
   at n=1,2, steeper-than-Butterworth stopband, and group delay at the band
-  edge below Chebyshev I (the manual's stated advantage).
+  edge below Chebyshev I (its classical design advantage over equiripple).
 
 Why there is no LC ladder here (yet)
 ------------------------------------
@@ -85,8 +83,7 @@ A doubly-terminated LC ladder needs the characteristic function
 K(s) = sqrt(L_n(-s^2)) to be rational, i.e. L_n(-s^2) to spectral-factor
 into A(s)A(-s) with *positive* extracted element values.  The spectral
 factor exists (the roots pair off conjugately) for some orders, but element
-positivity is not guaranteed a priori, and Commercial Filter CAD itself offers
-no Legendre LC synthesis.  Per the project's iron rule this module ships
+positivity is not guaranteed a priori for all orders.  Per the project's iron rule this module ships
 the verified transfer-function prototype only; LC synthesis for this family
 stays an honest roadmap item rather than an unverified formula.
 """

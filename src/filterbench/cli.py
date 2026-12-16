@@ -434,7 +434,7 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
 def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
                  zero_order: tuple[int, ...] | None = None):
     """Synthesize and print the odd-n (order 3 / 5 / 7 / 9 / 11) stopband-zero LC ladder
-    (elliptic / Chebyshev-II — the Commercial Filter CAD "Classic LC Tank" form),
+    (elliptic / Chebyshev-II — canonical Cauer resonant LC tank form),
     self-verified by ABCD re-analysis; or print the honest refusal.
 
     Returns ``(ladder, freqs)`` on success so the caller can fall through to
@@ -465,7 +465,7 @@ def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
         fz = spec.cutoff_hz / tgt.wz          # HP: ω = ω_c / w_z
     zs = ", ".join(f"{x:.6g}" for x in fz)
     print(f"  note: tuned tank arms resonate at the transmission zeros "
-          f"({zs} Hz) — \"Classic LC Tank\" topology (π gate); the T dual "
+          f"({zs} Hz) — \"Resonant LC Tank\" topology (π gate); the T dual "
           "is available from the library API (topology='t').")
     return lad, f
 
@@ -509,7 +509,7 @@ def _stopband_band_lc(spec: FilterSpec, r0: float):
     img_hz = [x for x in res_hz if abs(x / f0 - 1.0) > 1e-6]
     zs = ", ".join(f"{x:.6g}" for x in img_hz)
     print(f"  note: the Foster resonator pairs ring at the band images of "
-          f"the transmission zeros ({zs} Hz) — \"Classic LC Tank\" topology "
+          f"the transmission zeros ({zs} Hz) — \"Resonant LC Tank\" topology "
           f"(π gate); the T dual is available from the library API "
           f"(topology='t').")
     return lad, f
@@ -523,8 +523,8 @@ def _print_st_lc(spec: FilterSpec, r0: float, side: str) -> None:
     transimpedance |Z_t| = |V_out/I_src| in dB-ohm (side="current") —
     S-parameters and transducer gain are undefined for this termination (the
     CLI already refused the G_T/S-based tools together with --st).  Band
-    ladders are the band transform of the ST lowpass prototype (the manual's
-    diplexer construction); the spec is |H|² = 1/|P(Omega)|² at the mapped
+    ladders are the band transform of the ST lowpass prototype (classical
+    diplexer leg construction); the spec is |H|² = 1/|P(Omega)|² at the mapped
     frequency — P = B_N (Butterworth), the Chebyshev-I spectral factor
     (1+eps²·T_N²), or the Bessel/Gaussian/Legendre spectral factor
     (root-product evaluation).  Chebyshev-I (all four responses) verifies
@@ -684,10 +684,10 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
     )
     if spec.asymmetric:
         print("  LC ladder: frequency-asymmetrical bandpass (LP·HP cascade) "
-              "has no LC chain synthesis in FilterBench — Commercial Filter CAD "
-              "realizes it through parametric / Tx-line synthesis (out of "
-              "scope); the cascade is an active / digital construction.  "
-              "--lc applies to frequency-symmetric designs only.")
+              "has no LC chain synthesis in FilterBench (asymmetrical LC "
+              "designs require parametric / Tx-line synthesis, which is "
+              "out of scope); the cascade is an active / digital "
+              "construction.  --lc applies to frequency-symmetric designs only.")
         return
     if st is not None:
         _print_st_lc(spec, r0, st)
@@ -1008,9 +1008,8 @@ def cmd_design(args: argparse.Namespace) -> int:
                       if args.st == "current" else "|H| = |V_out/V_src|")
             print("error: " + ", ".join(blocked) + " analyze transducer "
                   "gain / S-parameters, which are not defined for "
-                  "singly-terminated ladders (no matched reference "
-                  "impedance — the manual: 'S parameters are not defined "
-                  "for singly terminated filters'); the verified metric "
+                  "singly-terminated ladders (no finite matched reference "
+                  "impedance at the open/shorted port); the verified metric "
                   f"is {metric}.  ST variants of those tools "
                   "are roadmap.", file=sys.stderr)
             return 2
