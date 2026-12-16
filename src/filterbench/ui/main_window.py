@@ -610,6 +610,150 @@ def _format_log_count(n: int, lang: str) -> str:
     return f"{n} {noun}"
 
 
+_APPROX_CHART_EN: dict[str, str] = {
+    "butterworth": "Butterworth",
+    "chebyshev1": "Chebyshev I",
+    "chebyshev2": "Chebyshev II",
+    "elliptic": "Elliptic",
+    "bessel": "Bessel",
+    "gaussian": "Gaussian",
+    "legendre": "Legendre",
+}
+
+_APPROX_CHART_RU: dict[str, str] = {
+    "butterworth": "Баттерворт",
+    "chebyshev1": "Чебышёв I",
+    "chebyshev2": "Чебышёв II",
+    "elliptic": "Эллиптич.",
+    "bessel": "Бессель",
+    "gaussian": "Гаусс",
+    "legendre": "Лежандр",
+}
+
+_APPROX_SUMMARY_RU: dict[str, str] = {
+    "butterworth": "Баттерворт",
+    "chebyshev1": "Чебышёв I",
+    "chebyshev2": "Чебышёв II",
+    "elliptic": "Эллиптический",
+    "bessel": "Бессель",
+    "gaussian": "Гауссов",
+    "legendre": "Лежандр",
+}
+
+_FTYPE_CHART_EN: dict[str, str] = {
+    "lowpass": "Lowpass",
+    "highpass": "Highpass",
+    "bandpass": "BP",
+    "bandstop": "BS",
+}
+
+_FTYPE_CHART_RU: dict[str, str] = {
+    "lowpass": "ФНЧ",
+    "highpass": "ФВЧ",
+    "bandpass": "ПФ",
+    "bandstop": "РФ",
+}
+
+_IIR_METHOD_RU: dict[str, str] = {
+    "bilinear": "билинейн., предыскаж.",
+    "impulse_invariant": "импульсно-инвар.",
+    "matched_z": "matched-z",
+}
+
+
+def _format_freq_range(f1: float, f2: float) -> str:
+    """Compact SI frequency range — e.g. ``37.6–55.4 MHz`` when both share a unit."""
+    s1 = format_si(f1, "Hz")
+    s2 = format_si(f2, "Hz")
+    p1 = s1.rsplit(" ", 1)
+    p2 = s2.rsplit(" ", 1)
+    if len(p1) == 2 and len(p2) == 2 and p1[1] == p2[1]:
+        return f"{p1[0]}–{p2[0]} {p2[1]}"
+    return f"{s1}–{s2}"
+
+
+def _format_short_chart_desc(spec: FilterSpec, lang: str) -> str:
+    """Concise localized filter description suitable for Matplotlib chart titles."""
+    freq_tag = (
+        _format_freq_range(spec.cutoff_hz, spec.cutoff2_hz)
+        if (spec.is_band and spec.cutoff2_hz)
+        else format_si(spec.cutoff_hz, "Hz")
+    )
+    ord_tag = (
+        f"N={spec.order}+{spec.order_hi}"
+        if (spec.asymmetric and spec.order_hi)
+        else f"N={spec.order}"
+    )
+    if lang == "ru":
+        ap = _APPROX_CHART_RU.get(spec.approx.value, spec.approx.value.title())
+        ft = _FTYPE_CHART_RU.get(spec.ftype.value, spec.ftype.value.title())
+    else:
+        ap = _APPROX_CHART_EN.get(spec.approx.value, spec.approx.value.title())
+        ft = _FTYPE_CHART_EN.get(spec.ftype.value, spec.ftype.value.title())
+    return f"{ap} {ft} {ord_tag} ({freq_tag})"
+
+
+def _format_spec_summary_ru(spec: FilterSpec) -> str:
+    """Readable Russian summary line for the chart summary card."""
+    ap = _APPROX_SUMMARY_RU.get(spec.approx.value, spec.approx.value.title())
+    if spec.asymmetric:
+        base = (
+            f"{ap} асим. ПФ N={spec.order}+{spec.order_hi} (каскад ФНЧ·ФВЧ) · "
+            f"f = {format_si(spec.cutoff_hz, 'Hz')}–{format_si(spec.cutoff2_hz or spec.cutoff_hz, 'Hz')}"
+        )
+        if spec.approx is Approximation.CHEBYSHEV1:
+            base += f" · Rp = {spec.rp_db:g} dB/звено"
+        elif spec.approx is Approximation.CHEBYSHEV2:
+            base += f" · Rs = {spec.rs_db:g} dB (край = −Rs)"
+        elif spec.approx is Approximation.ELLIPTIC:
+            base += f" · Rp = {spec.rp_db:g} dB/звено · Rs = {spec.rs_db:g} dB"
+        return base
+
+    ft = _FTYPE_CHART_RU.get(spec.ftype.value, spec.ftype.value.title())
+    ord_str = "N=авто" if spec.order is None else f"N={spec.order}"
+    if spec.is_band and spec.cutoff2_hz:
+        freq_str = f"f = {_format_freq_range(spec.cutoff_hz, spec.cutoff2_hz)}"
+    else:
+        freq_str = f"fc = {format_si(spec.cutoff_hz, 'Hz')}"
+    parts = [f"{ap} {ft} {ord_str}", freq_str]
+    if spec.approx in (Approximation.CHEBYSHEV1, Approximation.ELLIPTIC):
+        parts.append(f"Rp = {spec.rp_db:g} dB")
+    if spec.approx is Approximation.CHEBYSHEV2:
+        parts.append(f"Rs = {spec.rs_db:g} dB (на срезе)")
+    elif spec.approx is Approximation.ELLIPTIC:
+        if spec.fstop_hz:
+            parts.append(f"Rs = {spec.rs_db:g} dB @ {format_si(spec.fstop_hz, 'Hz')}")
+        else:
+            parts.append(f"Rs = {spec.rs_db:g} dB")
+    return " · ".join(parts)
+
+
+def _format_digital_summary_ru(dig) -> str:
+    """Readable Russian summary line for IIR/FIR digital filters."""
+    ft = _FTYPE_CHART_RU.get(dig.ftype.value if dig.ftype else "lowpass", "ФНЧ")
+    fs_str = format_si(float(dig.fs), "Hz")
+    if dig.info.get("cutoff2_hz"):
+        edge_str = f"полоса {format_si(float(dig.info['cutoff_hz']), 'Hz')}–{format_si(float(dig.info['cutoff2_hz']), 'Hz')}"
+    else:
+        edge_str = f"срез {format_si(float(dig.info.get('cutoff_hz', 0.0)), 'Hz')}"
+    if dig.kind == "fir":
+        return f"FIR {ft} ({dig.order} отводов, окно {dig.window}) · fs = {fs_str} · {edge_str}"
+    ap = _APPROX_SUMMARY_RU.get(dig.approx.value if dig.approx else "", "IIR")
+    method = dig.info.get("method", "bilinear")
+    m_ru = _IIR_METHOD_RU.get(method, method)
+    return f"IIR {ap} {ft} N={dig.order} · fs = {fs_str} ({m_ru}) · {edge_str}"
+
+
+def _format_digital_short_ru(dig) -> str:
+    """Concise Russian chart title for digital IIR/FIR filters."""
+    ft = _FTYPE_CHART_RU.get(dig.ftype.value if dig.ftype else "lowpass", "ФНЧ")
+    fs_str = format_si(float(dig.fs), "Hz")
+    if dig.kind == "fir":
+        return f"FIR {ft} ({dig.order} отв., {dig.window}, fs={fs_str})"
+    ap = _APPROX_CHART_RU.get(dig.approx.value if dig.approx else "", "IIR")
+    return f"IIR {ap} {ft} N={dig.order} (fs={fs_str})"
+
+
 def default_documents_dir() -> Path:
     """Return the user's Documents folder (e.g. ``~/Documents``), falling back to ``~``."""
     loc = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
@@ -1117,6 +1261,7 @@ class FilterBenchWindow(QMainWindow):
         self._restoring_history: bool = False
 
         self._last_state: dict[str, Any] | None = None
+        self._last_error_info: tuple[str, _ParamIssue | None] | None = None
         self._last_lc_ideal = None
         self._last_lc_real = None
         self._last_st = None
@@ -2657,18 +2802,29 @@ class FilterBenchWindow(QMainWindow):
         self.compare_chip.setVisible(False)
         blay.addWidget(self.compare_chip)
 
-        self.lbl_info = QLabel("Ready.")
+        blay.addSpacing(2)
+        self.info_zone = QFrame(self.chart_panel)
+        self.info_zone.setObjectName("ChartSummaryZone")
+        self.info_zone.setProperty("state", "normal")
+        iz_lay = QVBoxLayout(self.info_zone)
+        iz_lay.setContentsMargins(12, 8, 12, 8)
+        iz_lay.setSpacing(2)
+        self.lbl_info = QLabel(tr("Ready.", self._language), self.info_zone)
+        self.lbl_info.setObjectName("ChartSummaryLabel")
         self.lbl_info.setWordWrap(True)
         self.lbl_info.setTextFormat(Qt.RichText)
-        blay.addWidget(self.lbl_info)
+        self.lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        iz_lay.addWidget(self.lbl_info)
+        blay.addWidget(self.info_zone)
+        blay.addSpacing(3)
 
         self.tabs = QTabWidget(self.chart_panel)
         self.canvases: dict[str, PlotCanvas] = {
-            "bode": PlotCanvas(self._pal),
-            "smith": PlotCanvas(self._pal),
-            "polar": PlotCanvas(self._pal),
-            "pz": PlotCanvas(self._pal),
-            "time": PlotCanvas(self._pal),
+            "bode": PlotCanvas(self._pal, language=self._language),
+            "smith": PlotCanvas(self._pal, language=self._language),
+            "polar": PlotCanvas(self._pal, language=self._language),
+            "pz": PlotCanvas(self._pal, language=self._language),
+            "time": PlotCanvas(self._pal, language=self._language),
         }
 
         bode_tab = QWidget(self.tabs)
@@ -5084,6 +5240,7 @@ class FilterBenchWindow(QMainWindow):
         # Refresh preset group header accent colors
         cur_pre = self.cb_preset.currentData()
         self._populate_presets_combo(select_key=cur_pre)
+        self._refresh_info_label()
         if self._last_state is not None:
             self._redraw_plots()
 
@@ -5295,6 +5452,11 @@ class FilterBenchWindow(QMainWindow):
         self._refresh_tf_view()
         self.lbl_log_count.setText(_format_log_count(self._log_entries, lang))
         self.schematic_view.update()
+        for c in self.canvases.values():
+            c.set_language(lang)
+        self._refresh_info_label()
+        if self._last_state is not None:
+            self._redraw_plots()
 
         if self._docs_dialog is not None:
             self._docs_dialog.apply_language(lang)
@@ -5680,18 +5842,40 @@ class FilterBenchWindow(QMainWindow):
             order_hi=self.sp_order_hi.value() if asym else None,
         )
 
+    def _set_summary_html(self, primary_html: str, meta_parts: list[str] | None = None) -> None:
+        """Render clean two-line summary content inside ``self.info_zone``."""
+        self._last_error_info = None
+        if self.info_zone.property("state") != "normal":
+            self.info_zone.setProperty("state", "normal")
+            self._repolish_widget(self.info_zone)
+        muted = self._pal["muted"]
+        body = f"<div style='line-height:138%;'><b style='font-size:12px;'>{primary_html}</b>"
+        if meta_parts:
+            meta = " &nbsp;·&nbsp; ".join(meta_parts)
+            body += f"<br><span style='color:{muted}; font-size:11px;'>{meta}</span>"
+        body += "</div>"
+        self.lbl_info.setText(body)
+
     def _set_error(self, msg: str, issue: _ParamIssue | None = None) -> None:
+        self._last_error_info = (str(msg), issue)
+        self.info_zone.setProperty("state", "error")
+        self._repolish_widget(self.info_zone)
+        lang = self._language
         safe = html.escape(str(msg))
-        text = f"<span style='color:red'><b>Error:</b> {safe}</span>"
+        err_head = "Ошибка:" if lang == "ru" else "Error:"
+        text = f"<div style='line-height:138%;'><span style='color:red'><b>{err_head}</b> {safe}</span>"
         if issue is not None:
+            chk_lbl = "Проверьте" if lang == "ru" else "Check"
+            rec_lbl = "Рекомендация:" if lang == "ru" else "Recommended:"
             text += (
                 f"<br><span style='color:{html.escape(self._pal['accent'])}'>"
-                f"<b>Check {html.escape(issue.field_label)}:</b> "
+                f"<b>{chk_lbl} {html.escape(tr(issue.field_label, lang))}:</b> "
                 f"{html.escape(issue.message)} · "
-                f"<b>Recommended: {html.escape(issue.recommendation)}</b></span>"
+                f"<b>{rec_lbl} {html.escape(issue.recommendation)}</b></span>"
             )
+        text += "</div>"
         self.lbl_info.setText(text)
-        self.lbl_verify.setText("✗ Error")
+        self.lbl_verify.setText("✗ Ошибка" if lang == "ru" else "✗ Error")
 
     def _populate_bom(self, doc: SchematicDocument | None) -> None:
         self.bom_table.setRowCount(0)
@@ -5727,10 +5911,12 @@ class FilterBenchWindow(QMainWindow):
         proto = self._last_proto
         if spec is None or proto is None:
             return
-        info_parts = [
-            f"<b>{html.escape(spec.describe())}</b>",
-            f"realized order: {len(proto.poles)}",
-            f"gain: {proto.gain:.4g}",
+        lang = self._language
+        is_ru = lang == "ru"
+        primary = html.escape(_format_spec_summary_ru(spec) if is_ru else spec.describe())
+        meta_parts = [
+            f"{'Реализ. порядок' if is_ru else 'realized order'}: {len(proto.poles)}",
+            f"{'Ку' if is_ru else 'gain'}: {proto.gain:.4g}",
         ]
         if self._last_lc_real is not None:
             q_tags = []
@@ -5742,7 +5928,7 @@ class FilterBenchWindow(QMainWindow):
                     f"R_L={format_si(self._last_lc_real.r_load, 'Ω', 3)}"
                 )
             if getattr(self._last_lc_real, "balanced", False):
-                q_tags.append("Balanced")
+                q_tags.append("Балансная" if is_ru else "Balanced")
             if self.ck_ql.isChecked():
                 q_tags.append(f"Q_L={self.sp_ql.value():g}")
             if self.ck_qc.isChecked():
@@ -5759,15 +5945,55 @@ class FilterBenchWindow(QMainWindow):
             if self.cb_eseries_c.currentData():
                 q_tags.append(f"C:{self.cb_eseries_c.currentData()}")
             if q_tags:
-                info_parts.append("Real-world: " + ", ".join(q_tags))
+                pfx = "Реальные детали: " if is_ru else "Real-world: "
+                meta_parts.append(pfx + ", ".join(q_tags))
         elif self._last_cascade is not None:
-            act_tags = [ACTIVE_TOPOLOGY_LABELS.get(self._last_cascade.stage_topology, "Active")]
+            topo_en = ACTIVE_TOPOLOGY_LABELS.get(self._last_cascade.stage_topology, "Active")
+            act_tags = [tr(topo_en, lang)]
             if self.cb_active_eseries_r.currentData():
                 act_tags.append(f"R:{self.cb_active_eseries_r.currentData()}")
             if self.cb_active_eseries_c.currentData():
                 act_tags.append(f"C:{self.cb_active_eseries_c.currentData()}")
-            info_parts.append("Active: " + ", ".join(act_tags))
-        self.lbl_info.setText("   ·   ".join(info_parts))
+            pfx = "Активный: " if is_ru else "Active: "
+            meta_parts.append(pfx + ", ".join(act_tags))
+        self._set_summary_html(primary, meta_parts)
+
+    def _update_info_label_digital(self, dig) -> None:
+        lang = self._language
+        is_ru = lang == "ru"
+        m = dig.metrics()
+        primary = html.escape(_format_digital_summary_ru(dig) if is_ru else dig.describe())
+        if dig.kind == "fir":
+            meta = [
+                f"задержка: {m['group_delay_samples']:g} отсч. (лин. фаза)"
+                if is_ru
+                else f"delay: {m['group_delay_samples']:g} samples (linear phase)"
+            ]
+        else:
+            st_val = ("Да" if m["poles_inside_unit_circle"] else "Нет") if is_ru else str(m["poles_inside_unit_circle"])
+            meta = [
+                f"{'секций' if is_ru else 'sections'}: {m['sections']}",
+                f"{'устойчив' if is_ru else 'stable'}: {st_val}",
+            ]
+            if dig.info.get("gain_anchor_hz") is not None:
+                anc = f"{dig.info['gain_anchor_hz']:.4g} Hz"
+                meta.append(f"{'опора Ку' if is_ru else 'gain anchor'}: {anc}")
+        self._set_summary_html(primary, meta)
+
+    def _refresh_info_label(self) -> None:
+        """Re-render ``self.info_zone`` / ``self.lbl_info`` for the current language and theme."""
+        if self._last_error_info is not None:
+            msg, issue = self._last_error_info
+            self._set_error(msg, issue=issue)
+            return
+        st = self._last_state
+        if st is None:
+            self._set_summary_html(html.escape(tr("Ready.", self._language)))
+            return
+        if st.get("domain") == "analog":
+            self._update_info_label_analog()
+        elif st.get("dig") is not None:
+            self._update_info_label_digital(st["dig"])
 
     def _synthesize_analog_network(self, spec: FilterSpec, proto) -> str:
         from ..active_cascade import ActiveSynthesisError, active_cascade
@@ -6299,14 +6525,7 @@ class FilterBenchWindow(QMainWindow):
                 self._populate_bom(None)
                 m = dig.metrics()
                 self.lbl_verify.setText("✓ Stable IIR" if m["poles_inside_unit_circle"] else "⚠ Check Poles")
-                parts = [
-                    f"<b>{html.escape(dig.describe())}</b>",
-                    f"sections: {m['sections']}",
-                    f"stable: {m['poles_inside_unit_circle']}",
-                ]
-                if dig.info.get("gain_anchor_hz") is not None:
-                    parts.append(f"gain anchor: {dig.info['gain_anchor_hz']:.4g} Hz")
-                self.lbl_info.setText("   ·   ".join(parts))
+                self._update_info_label_digital(dig)
                 self._update_tf_view("iir", dig=dig)
                 self._last_state = {"domain": "iir", "dig": dig, "resp": resp}
                 self._append_log(
@@ -6346,10 +6565,7 @@ class FilterBenchWindow(QMainWindow):
                 self._populate_bom(None)
                 m = dig.metrics()
                 self.lbl_verify.setText(f"✓ Linear Phase ({m['group_delay_samples']:g} smp)")
-                self.lbl_info.setText(
-                    f"<b>{html.escape(dig.describe())}</b>   ·   "
-                    f"delay: {m['group_delay_samples']:g} samples (linear phase)"
-                )
+                self._update_info_label_digital(dig)
                 self._update_tf_view("fir", dig=dig)
                 self._last_state = {"domain": "fir", "dig": dig, "resp": resp}
                 self._append_log(
@@ -6516,12 +6732,17 @@ class FilterBenchWindow(QMainWindow):
         show_gd = self.ck_gd.isChecked()
         show_markers = self.ck_markers.isChecked()
 
+        lang = self._language
+        is_ru = lang == "ru"
+        for c in self.canvases.values():
+            c.set_language(lang)
+
         ov = self._touchstone_overlay
         ov_f = ov["f_hz"] if ov is not None else None
         ov_s21 = ov["s21_db"] if ov is not None else None
         ov_s11 = ov["s11_db"] if ov is not None else None
         ov_s11_c = ov["s11_complex"] if ov is not None else None
-        ov_lbl = ov["name"] if ov is not None else "Measured .s2p"
+        ov_lbl = ov["name"] if ov is not None else ("Измерено .s2p" if is_ru else "Measured .s2p")
 
         custom_span: tuple[float, float] | None = None
         if not self.ck_auto_span.isChecked():
@@ -6553,18 +6774,8 @@ class FilterBenchWindow(QMainWindow):
             base_gd_s = None
             s11_c = None
             base_s11_c = None
-            freq_tag = (
-                f"{format_si(spec.cutoff_hz, 'Hz')}–{format_si(spec.cutoff2_hz, 'Hz')}"
-                if (spec.is_band and spec.cutoff2_hz)
-                else format_si(spec.cutoff_hz, "Hz")
-            )
-            ord_tag = (
-                f"N={spec.order}+{spec.order_hi}"
-                if (spec.asymmetric and spec.order_hi)
-                else f"N={spec.order}"
-            )
-            short_desc = f"{spec.approx.value.title()} {spec.ftype.value.title()} {ord_tag} ({freq_tag})"
-            plot_title = f"Analog · {short_desc}"
+            short_desc = _format_short_chart_desc(spec, lang)
+            plot_title = f"{'Аналог.' if is_ru else 'Analog'} · {short_desc}"
 
             if self._last_lc_real is not None and self._last_lc_ideal is not None:
                 from ..lc import ladder_s_params
@@ -6597,7 +6808,7 @@ class FilterBenchWindow(QMainWindow):
                 base_gd_s = np.where(np.isfinite(base_gd_s), base_gd_s, 0.0)
                 s11_c = s11_rl
                 base_s11_c = s11_id
-                plot_title = f"LC S-Params · {short_desc}"
+                plot_title = f"{'LC S-парам.' if is_ru else 'LC S-Params'} · {short_desc}"
             elif (
                 self._last_cascade is not None
                 and self._last_cascade_ideal is not None
@@ -6615,7 +6826,7 @@ class FilterBenchWindow(QMainWindow):
                 with np.errstate(divide="ignore", invalid="ignore"):
                     gd_s = -np.gradient(phase_rad, w)
                 gd_s = np.where(np.isfinite(gd_s), gd_s, 0.0)
-                plot_title = f"Active (E-Series) · {short_desc}"
+                plot_title = f"{'Активный (ряд E)' if is_ru else 'Active (E-Series)'} · {short_desc}"
 
             if len(f_hz) >= 2:
                 self._sync_span_spinboxes(float(f_hz[0]), float(f_hz[-1]))
@@ -6658,17 +6869,18 @@ class FilterBenchWindow(QMainWindow):
                 compare_overlay=self._compare_overlay,
             )
             smith_r0 = self._last_lc_real.r_source if self._last_lc_real is not None else self.sp_r0.value()
+            smith_pfx = "Диаграмма Смита" if is_ru else "Smith Chart"
             if (
                 self._last_lc_real is not None
                 and abs(self._last_lc_real.r_source - self._last_lc_real.r_load)
                 > 1e-6 * max(self._last_lc_real.r_source, self._last_lc_real.r_load)
             ):
                 smith_title = (
-                    f"Smith Chart (R_S = {format_si(self._last_lc_real.r_source, 'Ω', 3)}, "
+                    f"{smith_pfx} (R_S = {format_si(self._last_lc_real.r_source, 'Ω', 3)}, "
                     f"R_L = {format_si(self._last_lc_real.r_load, 'Ω', 3)})"
                 )
             else:
-                smith_title = f"Smith Chart (R0 = {format_si(smith_r0, 'Ω', 3)})"
+                smith_title = f"{smith_pfx} (R0 = {format_si(smith_r0, 'Ω', 3)})"
             self.canvases["smith"].plot_smith(
                 s11_c, base_s11=base_s11_c, f_hz=f_hz,
                 cutoff_hz=spec.cutoff_hz, r0=smith_r0,
@@ -6681,13 +6893,13 @@ class FilterBenchWindow(QMainWindow):
             self.canvases["polar"].plot_polar(
                 f_hz, s21_db, phase_deg,
                 cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
-                title=f"Polar · {short_desc}",
+                title=f"{'Полярная' if is_ru else 'Polar'} · {short_desc}",
                 compare_overlay=self._compare_overlay,
             )
             self.canvases["pz"].plot_pz(
                 proto.poles, proto.zeros, domain="s",
                 cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
-                title=f"s-Plane Pole-Zero (N = {len(proto.poles)})",
+                title=f"{'Полюсы/нули s-плоскости' if is_ru else 's-Plane Pole-Zero'} (N = {len(proto.poles)})",
             )
             step_t = step_y = imp_t = imp_y = None
             self._last_ringing = None
@@ -6699,7 +6911,7 @@ class FilterBenchWindow(QMainWindow):
                     tr_s.t, tr_s.y, tr_i.t, tr_i.y,
                     show_markers=show_markers,
                     ringing_settle_band=self._settings.ringing_settle_band,
-                    title=f"Time & Filter Ringing · {short_desc}",
+                    title=f"{'Время и звон' if is_ru else 'Time & Filter Ringing'} · {short_desc}",
                     compare_overlay=self._compare_overlay,
                 )
                 self._last_ringing = self.canvases["time"].last_ringing
@@ -6707,7 +6919,7 @@ class FilterBenchWindow(QMainWindow):
                 self.canvases["time"].plot_time(
                     np.array([0.0, 1.0]), np.array([0.0, 0.0]),
                     show_markers=False,
-                    title="Time-Domain Response unavailable",
+                    title="Временная характеристика недоступна" if is_ru else "Time-Domain Response unavailable",
                 )
 
             self._last_plot_data = {
@@ -6764,9 +6976,10 @@ class FilterBenchWindow(QMainWindow):
                 for z in dig.zeros:
                     if abs(abs(z) - 1.0) < 1e-3 and z.imag > 1e-5:
                         dig_notches.append(float(abs(np.angle(z)) * fs / (2.0 * math.pi)))
+            dig_title = _format_digital_short_ru(dig) if is_ru else dig.describe()
             self.canvases["bode"].plot_response(
                 f_dig, mag_dig, ph_dig, gd_dig,
-                title=dig.describe(),
+                title=dig_title,
                 cutoff_hz=dig.info.get("cutoff_hz"),
                 cutoff2_hz=dig.info.get("cutoff2_hz"),
                 log_freq=False,
@@ -6784,7 +6997,8 @@ class FilterBenchWindow(QMainWindow):
                 compare_overlay=self._compare_overlay,
             )
             self.canvases["smith"].plot_smith(
-                None, title="Smith Chart (Passive LC Only)",
+                None,
+                title="Диаграмма Смита (только пассивн. LC)" if is_ru else "Smith Chart (Passive LC Only)",
                 overlay_s11=ov_s11_c, overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
             )
@@ -6792,7 +7006,7 @@ class FilterBenchWindow(QMainWindow):
                 resp.f_hz, resp.mag_db, resp.phase_deg,
                 cutoff_hz=dig.info.get("cutoff_hz"),
                 show_markers=show_markers,
-                title=f"Polar · {dig.describe()}",
+                title=f"{'Полярная' if is_ru else 'Polar'} · {dig_title}",
                 compare_overlay=self._compare_overlay,
             )
             if dig.kind == "fir":
@@ -6801,7 +7015,7 @@ class FilterBenchWindow(QMainWindow):
                 self.canvases["pz"].plot_pz(
                     dig.poles, dig.zeros, domain="z",
                     show_markers=show_markers,
-                    title=f"z-Plane Pole-Zero Map (N = {dig.order})",
+                    title=f"{'Полюсы/нули z-плоскости' if is_ru else 'z-Plane Pole-Zero Map'} (N = {dig.order})",
                 )
             tr_s = dig.time_response("step", n=256)
             tr_i = dig.time_response("impulse", n=256)
@@ -6809,7 +7023,7 @@ class FilterBenchWindow(QMainWindow):
                 tr_s.t, tr_s.y, tr_i.t, tr_i.y,
                 show_markers=show_markers,
                 ringing_settle_band=self._settings.ringing_settle_band,
-                title=f"Digital Time & Filter Ringing — {dig.describe()}",
+                title=f"{'Цифр. время и звон' if is_ru else 'Digital Time & Filter Ringing'} · {dig_title}",
                 compare_overlay=self._compare_overlay,
             )
             self._last_ringing = self.canvases["time"].last_ringing

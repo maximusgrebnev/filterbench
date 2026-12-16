@@ -347,3 +347,75 @@ def test_ru_gui_schematic_bom_logs_tf_translated(qt_app):
         set_language("en")
         win.close()
 
+
+def test_gui_charts_and_summary_zone_live_i18n(qt_app, tmp_path):
+    """Switching EN <-> RU live-translates all 5 Matplotlib canvases and ChartSummaryZone."""
+    win = FilterBenchWindow(settings_path=tmp_path / "settings.json", prompt_on_close=False)
+    try:
+        # Styled dedicated summary zone above chart tabs
+        assert win.info_zone.objectName() == "ChartSummaryZone"
+        assert win.info_zone.property("state") == "normal"
+        assert win.lbl_info.parentWidget() is win.info_zone
+
+        # Default EN charts + summary
+        assert "butterworth" in win.lbl_info.text()
+        assert win.canvases["bode"].axes["mag"].get_ylabel() == "Magnitude (dB)"
+        assert win.canvases["bode"].axes["phase"].get_ylabel() == "Phase (deg)"
+        assert win.canvases["bode"].axes["gd"].get_ylabel().startswith("Delay (")
+        assert win.canvases["bode"].axes["gd"].get_xlabel().startswith("Frequency (")
+        assert "Smith Chart" in win.canvases["smith"].axes["smith"].get_title()
+        assert "Polar" in win.canvases["polar"].axes["polar"].get_title()
+        assert win.canvases["time"].axes["step"].get_ylabel() == "Step Response"
+        assert win.canvases["time"].axes["impulse"].get_ylabel() == "Impulse / Ringing"
+
+        # Live toggle -> RU immediately redraws ALL charts and summary card
+        win.set_language("ru", persist=False)
+        assert "Баттерворт" in win.lbl_info.text()
+        assert "Реализ. порядок:" in win.lbl_info.text()
+        assert win.canvases["bode"].axes["mag"].get_ylabel() == "Амплитуда (dB)"
+        assert win.canvases["bode"].axes["phase"].get_ylabel() == "Фаза (град.)"
+        assert win.canvases["bode"].axes["gd"].get_ylabel().startswith("ГВЗ (")
+        assert win.canvases["bode"].axes["gd"].get_xlabel().startswith("Частота (")
+        assert "Диаграмма Смита" in win.canvases["smith"].axes["smith"].get_title()
+        assert "Полярная" in win.canvases["polar"].axes["polar"].get_title()
+        assert "Полюсы/нули s-плоскости" in win.canvases["pz"].axes["pz"].get_title()
+        assert "Веществ." in win.canvases["pz"].axes["pz"].get_xlabel()
+        assert "Мним." in win.canvases["pz"].axes["pz"].get_ylabel()
+        assert win.canvases["time"].axes["step"].get_ylabel() == "Переходная х-ка"
+        assert win.canvases["time"].axes["impulse"].get_ylabel() == "Импульс / Звон"
+        assert win.canvases["time"].axes["impulse"].get_xlabel().startswith("Время (")
+
+        # Digital FIR in RU
+        win.cb_domain.setCurrentIndex(win.cb_domain.findData("fir"))
+        win.sp_fs.setValue(48000.0)
+        win.sp_cutoff.setValue(6000.0)
+        win.btn_design.click()
+        assert "FIR" in win.lbl_info.text()
+        assert "отсч." in win.lbl_info.text()
+        assert "ИХ FIR" in win.canvases["pz"].axes["taps"].get_title()
+        assert win.canvases["pz"].axes["taps"].get_xlabel() == "Отсчёт n"
+        assert "только пассивн. LC" in win.canvases["smith"].axes["smith"].get_title()
+
+        # Error state updates ChartSummaryZone state property
+        win.cb_domain.setCurrentIndex(win.cb_domain.findData("analog"))
+        win.cb_approx.setCurrentIndex(win.cb_approx.findData("elliptic"))
+        win.sp_rp.setValue(40.0)
+        win.sp_rs.setValue(10.0)
+        win.btn_design.click()
+        assert win.info_zone.property("state") == "error"
+        assert "Ошибка:" in win.lbl_info.text()
+
+        # Toggle back to EN restores EN labels cleanly
+        win.sp_rp.setValue(0.1)
+        win.sp_rs.setValue(50.0)
+        win.btn_design.click()
+        win.set_language("en", persist=False)
+        assert win.info_zone.property("state") == "normal"
+        assert win.canvases["bode"].axes["mag"].get_ylabel() == "Magnitude (dB)"
+        assert win.canvases["bode"].axes["phase"].get_ylabel() == "Phase (deg)"
+        assert "Polar" in win.canvases["polar"].axes["polar"].get_title()
+    finally:
+        set_language("en")
+        win.close()
+
+

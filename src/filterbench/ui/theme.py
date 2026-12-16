@@ -333,6 +333,22 @@ def build_qss(pal: dict) -> str:
         border: 1px solid {hairline};
         border-radius: 8px;
     }}
+    QFrame#ChartSummaryZone {{
+        background-color: {pal['card_bg']};
+        border: 1px solid {hairline};
+        border-left: 3px solid {pal['accent']};
+        border-radius: 8px;
+    }}
+    QFrame#ChartSummaryZone[state="error"] {{
+        background-color: {err_bg};
+        border: 1px solid {err_border};
+        border-left: 3px solid {err_color};
+    }}
+    QLabel#ChartSummaryLabel {{
+        background-color: transparent;
+        color: {pal['text']};
+        font-size: 11.5px;
+    }}
     QFrame#PendingBanner {{
         background-color: {sync_bg};
         border-bottom: 1px solid {sync_border};

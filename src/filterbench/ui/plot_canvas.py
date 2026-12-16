@@ -13,7 +13,17 @@ from matplotlib.figure import Figure
 
 from ..core.timedomain import RingingMetrics, TimeResponse, analyze_ringing
 from ..smith import constant_r_circle, constant_x_circle
+from .i18n import get_language as get_global_language, normalize_language
 from .theme import DARK_PALETTE
+
+
+_RING_SEV_RU: dict[str, str] = {
+    "Minimal": "Минимальный",
+    "Low": "Низкий",
+    "Moderate": "Умеренный",
+    "High": "Высокий",
+    "Severe": "Сильный",
+}
 
 
 def freq_scale_unit(f_hz: np.ndarray, ref_hz: float | None = None) -> tuple[float, str]:
@@ -116,8 +126,10 @@ class PlotCanvas(FigureCanvasQTAgg):
     cursor_moved = Signal(str)
 
     def __init__(self, palette: dict | None = None,
-                 figsize=(8.0, 5.2), dpi: int = 100):
+                 figsize=(8.0, 5.2), dpi: int = 100,
+                 language: str | None = None):
         self._pal = palette or DARK_PALETTE
+        self._lang = normalize_language(language) if language is not None else None
         self.fig = Figure(
             figsize=figsize, dpi=dpi, facecolor=self._pal["plot_bg"],
             layout="constrained",
@@ -131,6 +143,20 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.mpl_connect("motion_notify_event", self._on_mouse_move)
         self.mpl_connect("axes_leave_event", self._on_leave)
         self.mpl_connect("figure_leave_event", self._on_leave)
+
+    def set_language(self, language: str) -> None:
+        self._lang = normalize_language(language)
+
+    def _is_ru(self) -> bool:
+        lang = self._lang if self._lang is not None else get_global_language()
+        return lang == "ru"
+
+    def _t(self, en: str, ru: str) -> str:
+        return ru if self._is_ru() else en
+
+    def _fit_title(self, text: str, max_chars: int = 48) -> str:
+        s = str(text or "")
+        return s if len(s) <= max_chars else (s[: max_chars - 1] + "…")
 
     def set_palette(self, palette: dict) -> None:
         self._pal = palette
@@ -335,30 +361,32 @@ class PlotCanvas(FigureCanvasQTAgg):
                     lines.append(f"S11 = {sy2:.2f} dB")
                 b1 = tr.get("base_y1")
                 if b1 is not None and idx < len(b1) and math.isfinite(b1[idx]):
-                    lines.append(f"Base = {float(b1[idx]):.2f} dB")
+                    lines.append(f"{self._t('Base', 'Идеал')} = {float(b1[idx]):.2f} dB")
             elif kind == "bode_phase":
                 lines.append(f"f = {sx:.4g} {tr['f_unit']}")
-                lines.append(f"Phase = {sy:.1f}°")
+                lines.append(f"{self._t('Phase', 'Фаза')} = {sy:.1f}°")
                 b1 = tr.get("base_y1")
                 if b1 is not None and idx < len(b1) and math.isfinite(b1[idx]):
-                    lines.append(f"Base = {float(b1[idx]):.1f}°")
+                    lines.append(f"{self._t('Base', 'Идеал')} = {float(b1[idx]):.1f}°")
             elif kind == "bode_gd":
                 lines.append(f"f = {sx:.4g} {tr['f_unit']}")
-                lines.append(f"Delay = {sy:.4g} {tr['gd_unit']}")
+                lines.append(f"{self._t('Delay', 'ГВЗ')} = {sy:.4g} {tr['gd_unit']}")
                 b1 = tr.get("base_y1")
                 if b1 is not None and idx < len(b1) and math.isfinite(b1[idx]):
-                    lines.append(f"Base = {float(b1[idx]):.4g} {tr['gd_unit']}")
+                    lines.append(f"{self._t('Base', 'Идеал')} = {float(b1[idx]):.4g} {tr['gd_unit']}")
             elif kind == "time_step":
                 lines.append(f"t = {sx:.4g} {tr['t_unit']}")
-                lines.append(f"Step = {sy:.4g}")
+                lines.append(f"{self._t('Step', 'ПХ')} = {sy:.4g}")
             elif kind == "time_imp":
                 lines.append(f"t = {sx:.4g} {tr['t_unit']}")
                 lines.append(f"h(t) = {sy:.4g}")
                 pk = float(tr.get("peak_abs", 0.0))
                 if pk > 0.0:
-                    lines.append(f"Rel = {100.0 * sy / pk:+.1f}% of peak")
+                    lines.append(
+                        f"{self._t('Rel', 'Отн.')} = {100.0 * sy / pk:+.1f}% {self._t('of peak', 'от пика')}"
+                    )
             elif kind == "fir":
-                lines.append(f"Tap n = {int(round(sx))}")
+                lines.append(f"{self._t('Tap n', 'Отвод n')} = {int(round(sx))}")
                 lines.append(f"h[n] = {sy:.5g}")
 
         elif kind == "smith":
@@ -393,7 +421,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             if f_arr is not None and idx < len(f_arr):
                 lines.append(f"f = {_fmt_freq_compact(float(f_arr[idx]))}")
             lines.append(f"|H| = {sy:.4g} ({float(tr['mag_db'][idx]):.2f} dB)")
-            lines.append(f"Phase = {float(tr['phase_deg'][idx]):.1f}°")
+            lines.append(f"{self._t('Phase', 'Фаза')} = {float(tr['phase_deg'][idx]):.1f}°")
 
         elif kind == "pz":
             d2 = (x_arr - xdata) ** 2 + (y_arr - ydata) ** 2
@@ -523,10 +551,10 @@ class PlotCanvas(FigureCanvasQTAgg):
         def _render_mag(ax, *, full_pane: bool) -> None:
             if show_base and base_s21_db is not None and show_s21:
                 ax.plot(bx, base_s21_db, color=pal["base_trace"], lw=1.25,
-                        alpha=0.55, ls="-", label="Base S21 (ideal)", zorder=2)
+                        alpha=0.55, ls="-", label=self._t("Base S21 (ideal)", "Идеал S21"), zorder=2)
             if show_base and base_s11_db is not None and show_s11:
                 ax.plot(bx, base_s11_db, color=pal["base_trace"], lw=1.05,
-                        alpha=0.45, ls="--", label="Base S11 (ideal)", zorder=2)
+                        alpha=0.45, ls="--", label=self._t("Base S11 (ideal)", "Идеал S11"), zorder=2)
             if show_s21:
                 lbl = "S21 (dB)" if s11_db is not None else "|H(f)| (dB)"
                 ax.plot(x, mag_db, color=pal["s21_trace"], lw=2.0 if full_pane else 1.85,
@@ -548,18 +576,20 @@ class PlotCanvas(FigureCanvasQTAgg):
                 cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
                 c_s21 = compare_overlay.get("s21_db")
                 c_s11 = compare_overlay.get("s11_db")
+                ref_pfx = self._t("Ref", "Эталон")
                 if show_s21 and c_s21 is not None and len(cx) == len(c_s21):
                     ax.plot(cx, c_s21, color=cmp_col, lw=1.6, ls="--",
-                            alpha=0.92, label=f"Ref: {cmp_short}", zorder=5)
+                            alpha=0.92, label=f"{ref_pfx}: {cmp_short}", zorder=5)
                 if show_s11 and c_s11 is not None and len(cx) == len(c_s11):
                     ax.plot(cx, c_s11, color=cmp_col, lw=1.15, ls=":",
-                            alpha=0.72, label=f"Ref S11", zorder=4)
-            ax.set_ylabel("Magnitude (dB)")
+                            alpha=0.72, label=f"{ref_pfx} S11", zorder=4)
+            ax.set_ylabel(self._t("Magnitude (dB)", "Амплитуда (dB)"))
+            mag_t = f"{title} — {self._t('Mag', 'АЧХ')}" if full_pane else title
             ax.set_title(
-                f"{title} — Mag" if full_pane else title,
-                fontsize=9.0,
+                self._fit_title(mag_t, 47),
+                fontsize=8.3,
                 fontweight="bold",
-                pad=6,
+                pad=7,
             )
             self._style_ax(ax)
 
@@ -652,7 +682,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                             y_plot = max(y_lo + 3.0, s11_min)
                             self._annotate_point(
                                 ax, x_s11, y_plot,
-                                f"S11 min: {s11_min:.1f} dB",
+                                f"{self._t('S11 min', 'S11 мин')}: {s11_min:.1f} dB",
                                 color=pal["s11_trace"], marker="D", ms=5.5,
                                 xytext=(8, 10), ha="left", va="bottom",
                             )
@@ -675,18 +705,18 @@ class PlotCanvas(FigureCanvasQTAgg):
         def _render_phase(ax, *, full_pane: bool) -> None:
             if show_base and base_phase_deg is not None:
                 ax.plot(bx, base_phase_deg, color=pal["base_trace"], lw=1.2,
-                        alpha=0.55, ls="--", label="Base Phase (ideal)", zorder=2)
+                        alpha=0.55, ls="--", label=self._t("Base Phase (ideal)", "Идеал фаза"), zorder=2)
             ax.plot(x, phase_deg, color=pal["phase_trace"],
-                    lw=1.8 if full_pane else 1.35, label="Phase (deg)", zorder=4)
+                    lw=1.8 if full_pane else 1.35, label=self._t("Phase (deg)", "Фаза (град.)"), zorder=4)
             if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
                 cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
                 c_ph = compare_overlay.get("phase_deg")
                 if c_ph is not None and len(cx) == len(c_ph):
                     ax.plot(cx, c_ph, color=cmp_col, lw=1.3, ls="--",
-                            alpha=0.88, label=f"Ref: {cmp_short}", zorder=5)
-            ax.set_ylabel("Phase (deg)")
+                            alpha=0.88, label=f"{self._t('Ref', 'Эталон')}: {cmp_short}", zorder=5)
+            ax.set_ylabel(self._t("Phase (deg)", "Фаза (град.)"))
             if full_pane:
-                ax.set_title(f"{title} — Phase", fontsize=9.0, fontweight="bold")
+                ax.set_title(self._fit_title(f"{title} — {self._t('Phase', 'ФЧХ')}", 50), fontsize=8.8, fontweight="bold", pad=7)
                 self._style_legend(ax, loc="lower left")
             self._style_ax(ax)
 
@@ -729,9 +759,9 @@ class PlotCanvas(FigureCanvasQTAgg):
                     bgd = np.clip(bgd, lo, hi)
                 bgd_scaled = bgd * gd_mul
                 ax.plot(bx, bgd_scaled, color=pal["base_trace"], lw=1.2,
-                        alpha=0.55, ls="--", label="Base Delay (ideal)", zorder=2)
+                        alpha=0.55, ls="--", label=self._t("Base Delay (ideal)", "Идеал ГВЗ"), zorder=2)
             ax.plot(x, gd_scaled, color=pal["gd_trace"],
-                    lw=1.8 if full_pane else 1.35, label=f"Group Delay ({gd_unit})", zorder=4)
+                    lw=1.8 if full_pane else 1.35, label=f"{self._t('Group Delay', 'ГВЗ')} ({gd_unit})", zorder=4)
             if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
                 cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
                 c_gd = compare_overlay.get("group_delay_s")
@@ -740,10 +770,10 @@ class PlotCanvas(FigureCanvasQTAgg):
                     if lo is not None and hi is not None:
                         c_gd_arr = np.clip(c_gd_arr, lo, hi)
                     ax.plot(cx, c_gd_arr * gd_mul, color=cmp_col, lw=1.3, ls="--",
-                            alpha=0.88, label=f"Ref: {cmp_short}", zorder=5)
-            ax.set_ylabel(f"Delay ({gd_unit})")
+                            alpha=0.88, label=f"{self._t('Ref', 'Эталон')}: {cmp_short}", zorder=5)
+            ax.set_ylabel(f"{self._t('Delay', 'ГВЗ')} ({gd_unit})")
             if full_pane:
-                ax.set_title(f"{title} — Delay", fontsize=9.0, fontweight="bold")
+                ax.set_title(self._fit_title(f"{title} — {self._t('Delay', 'ГВЗ')}", 50), fontsize=8.8, fontweight="bold", pad=7)
                 self._style_legend(ax, loc="upper right")
             self._style_ax(ax)
 
@@ -755,7 +785,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                     if y_pk > 0:
                         self._annotate_point(
                             ax, x_pk, y_pk,
-                            f"Peak τ: {y_pk:.3g} {gd_unit}",
+                            f"{self._t('Peak τ', 'Пик τ')}: {y_pk:.3g} {gd_unit}",
                             color=pal["gd_trace"], marker="^", ms=5.5,
                             xytext=(10, -10), ha="left", va="top",
                         )
@@ -820,7 +850,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                 for ax in ax_list:
                     ax.axvline(xc, color=pal["marker_color"], ls="--", lw=1.0, alpha=0.75)
 
-        ax_list[-1].set_xlabel(f"Frequency ({f_unit})")
+        ax_list[-1].set_xlabel(f"{self._t('Frequency', 'Частота')} ({f_unit})")
         self.draw_idle()
 
     # -- Tab 2: Smith Chart (S11 reflection disk, true circular arcs) --------
@@ -878,7 +908,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             g = np.asarray(base_s11, dtype=complex)
             ok = np.isfinite(g)
             ax.plot(g.real[ok], g.imag[ok], color=pal["base_trace"], lw=1.1,
-                    alpha=0.55, label="Base S11 (ideal)", zorder=4)
+                    alpha=0.55, label=self._t("Base S11 (ideal)", "Идеал S11"), zorder=4)
 
         if s11 is not None:
             g = np.asarray(s11, dtype=complex)
@@ -889,20 +919,22 @@ class PlotCanvas(FigureCanvasQTAgg):
                 g_ok = g[ok]
                 f_ok = f_hz[ok] if (f_hz is not None and len(f_hz) == len(g)) else None
                 ax.plot(g_ok.real[0], g_ok.imag[0], marker="o", ms=5.5,
-                        color=pal["s21_trace"], zorder=6, label="Start")
+                        color=pal["s21_trace"], zorder=6, label=self._t("Start", "Старт"))
                 ax.plot(g_ok.real[-1], g_ok.imag[-1], marker="s", ms=5.5,
-                        color=pal["phase_trace"], zorder=6, label="Stop")
+                        color=pal["phase_trace"], zorder=6, label=self._t("Stop", "Стоп"))
 
                 if show_markers:
                     # Best return-loss match (min |Γ|)
                     j_min = int(np.argmin(np.abs(g_ok)))
                     g_min = g_ok[j_min]
                     vswr = (1.0 + abs(g_min)) / max(1.0 - abs(g_min), 1e-9)
+                    bm_ha = "right" if float(g_min.real) > 0.30 else ("center" if float(g_min.real) > -0.25 else "left")
+                    bm_dx = -10 if bm_ha == "right" else (0 if bm_ha == "center" else 10)
                     self._annotate_point(
                         ax, float(g_min.real), float(g_min.imag),
-                        f"Best Match (VSWR {vswr:.2f})",
+                        f"{self._t('Best Match', 'Лучш. согл.')} (VSWR {vswr:.2f})",
                         color=pal["s11_trace"], marker="*", ms=8.5,
-                        xytext=(10, 12), ha="left", va="bottom",
+                        xytext=(bm_dx, 14), ha=bm_ha, va="bottom",
                     )
                     self.derived_points.append({
                         "chart": "smith", "kind": "best_match", "vswr": vswr,
@@ -944,18 +976,24 @@ class PlotCanvas(FigureCanvasQTAgg):
                 c_lbl = str(compare_overlay.get("label", "Compare Ref"))
                 c_short = c_lbl if len(c_lbl) <= 22 else (c_lbl[:21] + "…")
                 ax.plot(cg.real[cok], cg.imag[cok], color=cmp_col, lw=1.5, ls="--",
-                        alpha=0.9, label=f"Ref: {c_short}", zorder=6)
+                        alpha=0.9, label=f"{self._t('Ref', 'Эталон')}: {c_short}", zorder=6)
 
         if s11 is None and overlay_s11 is None and cmp_s11 is None:
-            ax.text(0.0, -0.35, "Smith chart displays S11 for Passive LC ladders.",
-                    ha="center", va="center", color=pal["muted"], fontsize=10)
+            ax.text(
+                0.0, -0.35,
+                self._t(
+                    "Smith chart displays S11 for Passive LC ladders.",
+                    "Диаграмма Смита показывает S11 для пассивных LC-цепей.",
+                ),
+                ha="center", va="center", color=pal["muted"], fontsize=9.5,
+            )
 
         ax.set_xlim(-1.08, 1.08)
         ax.set_ylim(-1.08, 1.08)
         ax.set_aspect("equal")
         ax.set_xlabel("Re(Γ)")
         ax.set_ylabel("Im(Γ)")
-        ax.set_title(title, fontsize=10.5, fontweight="bold")
+        ax.set_title(self._fit_title(title, 50), fontsize=9.5, fontweight="bold", pad=8)
         for sp in ax.spines.values():
             sp.set_color(pal["spine"])
         ax.tick_params(colors=pal["muted"], labelsize=9)
@@ -1000,7 +1038,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             c_lbl = str(compare_overlay.get("label", "Compare Ref"))
             c_short = c_lbl if len(c_lbl) <= 22 else (c_lbl[:21] + "…")
             ax.plot(cth, cmag, color=cmp_col, lw=1.4, ls="--", alpha=0.88,
-                    label=f"Ref: {c_short}", zorder=3)
+                    label=f"{self._t('Ref', 'Эталон')}: {c_short}", zorder=3)
         if cutoff_hz and cutoff_hz > 0 and len(f_hz):
             i = int(np.argmin(np.abs(f_hz - cutoff_hz)))
             f_div, f_unit = freq_scale_unit(f_hz, cutoff_hz)
@@ -1018,7 +1056,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                     "mag": float(mag[i]), "phase_deg": float(phase_deg[i]),
                 })
             self._style_legend(ax, loc="upper right")
-        ax.set_title(title, fontsize=10.5, fontweight="bold", pad=14)
+        ax.set_title(self._fit_title(title, 50), fontsize=9.5, fontweight="bold", pad=14)
         self._style_ax(ax, polar=True)
         self._attach_tracker(ax, {
             "kind": "polar",
@@ -1054,11 +1092,11 @@ class PlotCanvas(FigureCanvasQTAgg):
         zeros = np.asarray(zeros, dtype=complex)
         if len(poles):
             ax.scatter(poles.real, poles.imag, marker="x", s=85, lw=1.8,
-                       color=pal["pole_color"], label="Poles", zorder=4)
+                       color=pal["pole_color"], label=self._t("Poles", "Полюсы"), zorder=4)
         if len(zeros):
             ax.scatter(zeros.real, zeros.imag, marker="o", s=70, lw=1.6,
                        facecolors="none", edgecolors=pal["zero_color"],
-                       label="Zeros", zorder=4)
+                       label=self._t("Zeros", "Нули"), zorder=4)
         ax.axhline(0, color=pal["spine"], lw=0.9)
         ax.axvline(0, color=pal["spine"], lw=0.9)
 
@@ -1088,21 +1126,23 @@ class PlotCanvas(FigureCanvasQTAgg):
                     q_max = abs(p_dom) / (-2.0 * p_dom.real)
                     self._annotate_point(
                         ax, float(p_dom.real), float(p_dom.imag),
-                        f"Dominant Q={q_max:.2f}",
+                        f"{self._t('Dominant', 'Домин.')} Q={q_max:.2f}",
                         color=pal["pole_color"], marker="o", ms=6.5,
                         xytext=(10, 8), ha="left", va="bottom",
                     )
                     self.derived_points.append({"chart": "pz", "kind": "dominant_pole", "q_max": q_max})
 
-        ax.set_xlabel("Re(z)" if domain == "z" else "Real (σ, rad/s)")
-        ax.set_ylabel("Im(z)" if domain == "z" else "Imag (jω, rad/s)")
-        ax.set_title(title, fontsize=10.5, fontweight="bold")
+        ax.set_xlabel("Re(z)" if domain == "z" else self._t("Real (σ, rad/s)", "Веществ. (σ, rad/s)"))
+        ax.set_ylabel("Im(z)" if domain == "z" else self._t("Imag (jω, rad/s)", "Мним. (jω, rad/s)"))
+        ax.set_title(self._fit_title(title, 50), fontsize=9.5, fontweight="bold", pad=8)
         self._style_ax(ax)
         self._style_legend(ax, loc="upper right")
         ax.set_aspect("equal")
 
         all_pts = list(poles) + list(zeros)
-        all_labels = [f"Pole #{k + 1}" for k in range(len(poles))] + [f"Zero #{k + 1}" for k in range(len(zeros))]
+        p_lbl = self._t("Pole", "Полюс")
+        z_lbl = self._t("Zero", "Ноль")
+        all_labels = [f"{p_lbl} #{k + 1}" for k in range(len(poles))] + [f"{z_lbl} #{k + 1}" for k in range(len(zeros))]
         if all_pts:
             self._attach_tracker(ax, {
                 "kind": "pz",
@@ -1126,18 +1166,27 @@ class PlotCanvas(FigureCanvasQTAgg):
         stemlines.set_color(pal["s21_trace"])
         markerline.set_color(pal["zero_color"])
         if show_markers and len(taps):
+            ax.margins(y=0.18)
             c_idx = int(np.argmax(np.abs(taps)))
             delay_smp = 0.5 * (len(taps) - 1)
             self._annotate_point(
                 ax, float(c_idx), float(taps[c_idx]),
-                f"Peak n={c_idx} · Delay={delay_smp:g} smp",
+                self._t(
+                    f"Peak n={c_idx} · Delay={delay_smp:g} smp",
+                    f"Пик n={c_idx} · Задерж.={delay_smp:g} отсч.",
+                ),
                 color=pal["freq_color"], marker="o", ms=6.0,
-                xytext=(10, -8), ha="left", va="top",
+                xytext=(0, 10), ha="center", va="bottom",
             )
             self.derived_points.append({"chart": "fir", "kind": "center_tap", "n": c_idx, "delay": delay_smp})
-        ax.set_title(f"FIR Impulse Response ({len(taps)} taps, {window} window)",
-                     fontsize=10.5, fontweight="bold")
-        ax.set_xlabel("Sample n")
+        ax.set_title(
+            self._t(
+                f"FIR Impulse Response ({len(taps)} taps, {window} window)",
+                f"ИХ FIR ({len(taps)} отводов, окно {window})",
+            ),
+            fontsize=9.5, fontweight="bold", pad=8,
+        )
+        ax.set_xlabel(self._t("Sample n", "Отсчёт n"))
         ax.set_ylabel("h[n]")
         self._style_ax(ax)
         self._attach_tracker(ax, {"kind": "fir", "x": n, "y": np.asarray(taps, dtype=float)})
@@ -1179,7 +1228,7 @@ class PlotCanvas(FigureCanvasQTAgg):
 
         ts_scaled = np.asarray(step_t, dtype=float) * scale
         ys = np.asarray(step_y, dtype=float)
-        ax_s.plot(ts_scaled, ys, color=pal["s21_trace"], lw=1.7, label="Active Step")
+        ax_s.plot(ts_scaled, ys, color=pal["s21_trace"], lw=1.7, label=self._t("Active Step", "ПХ (активн.)"))
         cmp_col = "#32D7E8" if pal.get("is_dark", True) else "#008B9B"
         if compare_overlay is not None and compare_overlay.get("step_t") is not None and compare_overlay.get("step_y") is not None:
             c_lbl = str(compare_overlay.get("label", "Compare Ref"))
@@ -1187,12 +1236,11 @@ class PlotCanvas(FigureCanvasQTAgg):
             ax_s.plot(
                 np.asarray(compare_overlay["step_t"], dtype=float) * scale,
                 np.asarray(compare_overlay["step_y"], dtype=float),
-                color=cmp_col, lw=1.4, ls="--", alpha=0.88, label=f"Ref: {c_short}",
+                color=cmp_col, lw=1.4, ls="--", alpha=0.88, label=f"{self._t('Ref', 'Эталон')}: {c_short}",
             )
             self._style_legend(ax_s, loc="lower right")
-        ax_s.set_ylabel("Step Response")
-        short_title = title if len(title) <= 46 else (title[:45] + "…")
-        ax_s.set_title(short_title, fontsize=8.8, fontweight="bold")
+        ax_s.set_ylabel(self._t("Step Response", "Переходная х-ка"))
+        ax_s.set_title(self._fit_title(title, 48), fontsize=8.8, fontweight="bold", pad=7)
         self._style_ax(ax_s)
 
         if show_markers:
@@ -1202,7 +1250,10 @@ class PlotCanvas(FigureCanvasQTAgg):
             if sm["t_peak"] is not None and sm["y_peak"] is not None and sm["overshoot_pct"] is not None:
                 self._annotate_point(
                     ax_s, sm["t_peak"], sm["y_peak"],
-                    f"Peak: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% OS)",
+                    self._t(
+                        f"Peak: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% OS)",
+                        f"Пик: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% выбр.)",
+                    ),
                     color=pal["freq_color"], marker="o", ms=5.5,
                     xytext=(10, -6), ha="left", va="top",
                 )
@@ -1212,7 +1263,11 @@ class PlotCanvas(FigureCanvasQTAgg):
                 })
             if sm["rise_time"] is not None and sm["rise_time"] > 0:
                 rt_txt = ax_s.text(
-                    0.985, 0.10, f"Rise Time (10–90%): {sm['rise_time']:.3g} {unit}",
+                    0.985, 0.10,
+                    self._t(
+                        f"Rise Time (10–90%): {sm['rise_time']:.3g} {unit}",
+                        f"Время нараст. (10–90%): {sm['rise_time']:.3g} {unit}",
+                    ),
                     transform=ax_s.transAxes, ha="right", va="bottom",
                     fontsize=7.6, fontweight="bold", color=pal["text"],
                     bbox=dict(boxstyle="round,pad=0.28", facecolor=pal["card_bg"],
@@ -1233,16 +1288,16 @@ class PlotCanvas(FigureCanvasQTAgg):
             ti_s = np.asarray(imp_t, dtype=float)
             ti_scaled = ti_s * scale
             yi = np.asarray(imp_y, dtype=float)
-            ax_i.plot(ti_scaled, yi, color=pal["phase_trace"], lw=1.55, label="Impulse h(t)")
+            ax_i.plot(ti_scaled, yi, color=pal["phase_trace"], lw=1.55, label=self._t("Impulse h(t)", "ИХ h(t)"))
             if compare_overlay is not None and compare_overlay.get("imp_t") is not None and compare_overlay.get("imp_y") is not None:
                 ax_i.plot(
                     np.asarray(compare_overlay["imp_t"], dtype=float) * scale,
                     np.asarray(compare_overlay["imp_y"], dtype=float),
-                    color=cmp_col, lw=1.3, ls="--", alpha=0.85, label="Ref Impulse",
+                    color=cmp_col, lw=1.3, ls="--", alpha=0.85, label=self._t("Ref Impulse", "Эталон ИХ"),
                 )
             ax_i.axhline(0.0, color=pal["spine"], lw=0.75, ls=":", alpha=0.65)
-            ax_i.set_ylabel("Impulse / Ringing")
-            ax_i.set_xlabel(f"Time ({unit})")
+            ax_i.set_ylabel(self._t("Impulse / Ringing", "Импульс / Звон"))
+            ax_i.set_xlabel(f"{self._t('Time', 'Время')} ({unit})")
             self._style_ax(ax_i)
 
             peak_abs = float(np.max(np.abs(yi))) if (len(yi) and np.all(np.isfinite(yi))) else 0.0
@@ -1264,7 +1319,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                     j_ipk = int(np.argmax(np.where(ok, np.abs(yi), -1.0)))
                     self._annotate_point(
                         ax_i, float(ti_scaled[j_ipk]), float(yi[j_ipk]),
-                        f"Peak: {yi[j_ipk]:.3g} @ {ti_scaled[j_ipk]:.3g} {unit}",
+                        f"{self._t('Peak', 'Пик')}: {yi[j_ipk]:.3g} @ {ti_scaled[j_ipk]:.3g} {unit}",
                         color=pal["phase_trace"], marker="o", ms=5.5,
                         xytext=(10, -4), ha="left", va="top",
                     )
@@ -1283,7 +1338,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                         tu = ring.first_undershoot_time_s * scale
                         self._annotate_point(
                             ax_i, tu, ring.first_undershoot,
-                            f"1st Ring: -{ring.ringing_ratio_pct:.1f}%",
+                            f"{self._t('1st Ring', '1-й звон')}: -{ring.ringing_ratio_pct:.1f}%",
                             color=pal["freq_color"], marker="v", ms=5.5,
                             xytext=(8, 10), ha="left", va="bottom",
                         )
@@ -1301,7 +1356,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                         tp_r = ring.pre_ringing_time_s * scale
                         self._annotate_point(
                             ax_i, tp_r, ring.pre_ringing_value,
-                            f"Pre-Ring: {ring.pre_ringing_pct:.1f}%",
+                            f"{self._t('Pre-Ring', 'Предзвон')}: {ring.pre_ringing_pct:.1f}%",
                             color=pal["gd_trace"], marker="^", ms=5.0,
                             xytext=(-8, 10), ha="right", va="bottom",
                         )
@@ -1319,23 +1374,44 @@ class PlotCanvas(FigureCanvasQTAgg):
                         "t_s": ring.settling_time_s, "severity": ring.severity,
                     })
 
-                    ring_lines = [f"Filter Ringing · {ring.severity}"]
+                    sev_disp = _RING_SEV_RU.get(ring.severity, ring.severity) if self._is_ru() else ring.severity
+                    ring_lines = [f"{self._t('Filter Ringing', 'Звон фильтра')} · {sev_disp}"]
                     if ring.pre_ringing_pct >= 0.5 and ring.ringing_ratio_pct >= 0.5:
-                        ring_lines.append(f"Pre {ring.pre_ringing_pct:.1f}% / Post {ring.ringing_ratio_pct:.1f}%")
+                        ring_lines.append(
+                            self._t(
+                                f"Pre {ring.pre_ringing_pct:.1f}% / Post {ring.ringing_ratio_pct:.1f}%",
+                                f"Пред {ring.pre_ringing_pct:.1f}% / После {ring.ringing_ratio_pct:.1f}%",
+                            )
+                        )
                     elif ring.ringing_ratio_pct >= 0.25:
-                        ring_lines.append(f"1st lobe {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% energy")
+                        ring_lines.append(
+                            self._t(
+                                f"1st lobe {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% energy",
+                                f"1-й выбр. {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% энергии",
+                            )
+                        )
                     else:
-                        ring_lines.append("0% overshoot (aperiodic)")
+                        ring_lines.append(self._t("0% overshoot (aperiodic)", "0% выброса (апериодич.)"))
                     band_pct = int(round(ring.settle_band * 100))
                     if ring.ringing_freq_hz is not None and ring.ringing_ratio_pct >= 0.5:
-                        ring_lines.append(f"f_ring {_fmt_freq_compact(ring.ringing_freq_hz)} · {band_pct}% settle {ts_scaled:.3g} {unit}")
+                        ring_lines.append(
+                            self._t(
+                                f"f_ring {_fmt_freq_compact(ring.ringing_freq_hz)} · {band_pct}% settle {ts_scaled:.3g} {unit}",
+                                f"f_звона {_fmt_freq_compact(ring.ringing_freq_hz)} · устан. {band_pct}%: {ts_scaled:.3g} {unit}",
+                            )
+                        )
                     else:
-                        ring_lines.append(f"{band_pct}% settle {ts_scaled:.3g} {unit}")
+                        ring_lines.append(
+                            self._t(
+                                f"{band_pct}% settle {ts_scaled:.3g} {unit}",
+                                f"устан. {band_pct}%: {ts_scaled:.3g} {unit}",
+                            )
+                        )
 
                     ring_txt = ax_i.text(
-                        0.985, 0.06, "\n".join(ring_lines),
-                        transform=ax_i.transAxes, ha="right", va="bottom",
-                        fontsize=7.2, fontweight="bold", color=pal["text"],
+                        0.985, 0.56, "\n".join(ring_lines),
+                        transform=ax_i.transAxes, ha="right", va="center",
+                        fontsize=7.1, fontweight="bold", color=pal["text"],
                         bbox=dict(boxstyle="round,pad=0.28", facecolor=pal["card_bg"],
                                   edgecolor=pal["phase_trace"], lw=0.85, alpha=0.90),
                     )
@@ -1347,6 +1423,6 @@ class PlotCanvas(FigureCanvasQTAgg):
             })
         else:
             self.last_ringing = None
-            ax_s.set_xlabel(f"Time ({unit})")
+            ax_s.set_xlabel(f"{self._t('Time', 'Время')} ({unit})")
 
         self.draw_idle()
