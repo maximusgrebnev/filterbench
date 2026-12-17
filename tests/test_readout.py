@@ -319,6 +319,15 @@ def test_analyze_ringing_family_ordering_and_physics():
     # Elliptic 58 MHz ringing frequency lands close to cutoff
     assert r_ellip.ringing_freq_hz == pytest.approx(58e6, rel=0.15)
     assert r_ellip.ringing_cycles >= 4.0
+    # Ringing cycles must equal duration / period (exact algebraic consistency)
+    assert r_butt.ringing_period_s is not None and r_butt.ringing_period_s > 0.0
+    assert r_butt.ringing_cycles == pytest.approx(
+        r_butt.ringing_duration_s / r_butt.ringing_period_s, rel=1e-9
+    )
+    assert f"~{r_butt.ringing_cycles:.1f} cycles" in r_butt.describe()
+    assert r_ellip.ringing_cycles == pytest.approx(
+        r_ellip.ringing_duration_s / r_ellip.ringing_period_s, rel=1e-9
+    )
     assert "Filter Ringing" in r_ellip.describe()
     assert "High" in r_ellip.short_summary()
 
@@ -333,6 +342,16 @@ def test_analyze_ringing_fir_symmetric_pre_and_post_ringing():
     assert 18.0 <= r.ringing_ratio_pct <= 24.0
     assert r.ringing_freq_hz == pytest.approx(6000.0, rel=0.1)
     assert "Pre" in r.short_summary() and "Post" in r.short_summary()
+
+    # 101-tap Hamming bandstop FIR: strictly symmetric impulse around n=50 ->
+    # mirrored pre-ring and post-ring percentages, values, and time offsets must match exactly.
+    bs = design_fir(101, 4000.0, 48000.0, ftype="bandstop", cutoff2_hz=6000.0, window="hamming")
+    r_bs = analyze_ringing(bs.time_response("impulse", n=128))
+    assert r_bs.pre_ringing_pct == pytest.approx(r_bs.ringing_ratio_pct, rel=1e-9)
+    assert r_bs.pre_ringing_value == pytest.approx(r_bs.first_undershoot, rel=1e-9)
+    assert (r_bs.peak_time_s - r_bs.pre_ringing_time_s) == pytest.approx(
+        r_bs.first_undershoot_time_s - r_bs.peak_time_s, rel=1e-9
+    )
 
 
 def test_timestamped_filename_format_and_idempotency():

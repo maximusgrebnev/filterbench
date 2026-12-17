@@ -165,11 +165,15 @@ class LCElement:
             return float(1.0 / (2.0 * np.pi * np.sqrt(self.value * self.value2)))
         return None
 
-    def describe(self) -> str:
+    def describe(self, *, balanced: bool = False) -> str:
+        is_bal_series = balanced and self.kind in ("LpCp_series", "L_series", "C_series")
         if self.kind == "LpCp_series":
             f0 = self.resonates_at_hz
-            base = (f"L||C = {_si(self.value, 'H')} || {_si(self.value2, 'F')}"
-                    f"  (series resonator, f0 = {_si(f0, 'Hz')})")
+            l_v = 0.5 * self.value if is_bal_series else self.value
+            c_v = 2.0 * self.value2 if is_bal_series else self.value2
+            pos_tag = "series resonator ×2 rails" if is_bal_series else "series resonator"
+            base = (f"L||C = {_si(l_v, 'H')} || {_si(c_v, 'F')}"
+                    f"  ({pos_tag}, f0 = {_si(f0, 'Hz')})")
         elif self.kind == "LsCs_shunt":
             f0 = self.resonates_at_hz
             base = (f"L-C = {_si(self.value, 'H')} + {_si(self.value2, 'F')}"
@@ -177,22 +181,28 @@ class LCElement:
         else:
             unit = "H" if self.kind.startswith("L") else "F"
             sym = self.kind[0]
-            pos = "series" if "series" in self.kind else "shunt"
-            base = f"{sym} = {_si(self.value, unit)}  ({pos})"
+            if is_bal_series:
+                disp_v = 0.5 * self.value if self.kind == "L_series" else 2.0 * self.value
+                pos = "series ×2 rails"
+            else:
+                disp_v = self.value
+                pos = "series" if "series" in self.kind else "shunt"
+            base = f"{sym} = {_si(disp_v, unit)}  ({pos})"
+        z_scale = 0.5 if is_bal_series else 1.0
         if self.r_series != 0.0:
-            base += f", R_s = {self.r_series:,.6g} ohm"
+            base += f", R_s = {self.r_series * z_scale:,.6g} ohm"
         if self.r_esr != 0.0:
-            base += f", ESR = {self.r_esr:,.6g} ohm"
+            base += f", ESR = {self.r_esr * z_scale:,.6g} ohm"
         if self.q_coil is not None and self.q_freq_dependent:
             base += f", Q_L = {self.q_coil:g}"
         if self.q_cap is not None and self.q_freq_dependent:
             base += f", Q_C = {self.q_cap:g}"
         if self.dcr_ohm != 0.0:
-            base += f", DCR = {self.dcr_ohm:,.4g} ohm"
+            base += f", DCR = {self.dcr_ohm * z_scale:,.4g} ohm"
         if self.srf_hz is not None:
             base += f", SRF = {_si(self.srf_hz, 'Hz')}"
         if self.esl_h != 0.0:
-            base += f", ESL = {_si(self.esl_h, 'H')}"
+            base += f", ESL = {_si(self.esl_h * z_scale, 'H')}"
         return base
 
 
@@ -243,7 +253,7 @@ class LCLadder:
                     f"fc={self.cutoff_hz:g} Hz, {term}:")
         lines = [head]
         for el in self.elements:
-            lines.append(f"  {el.describe()}")
+            lines.append(f"  {el.describe(balanced=self.balanced)}")
         return "\n".join(lines)
 
 

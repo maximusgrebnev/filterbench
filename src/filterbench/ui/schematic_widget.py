@@ -118,18 +118,38 @@ class SchematicWidget(QWidget):
         """Reset schematic zoom to 100% (Fit)."""
         self.set_zoom(1.0, animate=animate)
 
+    def _header_height(self) -> float:
+        """Height reserved for the crisp unscaled top header strip in interactive view."""
+        if self._doc is None:
+            return 0.0
+        has_title = any(a.role == "title" for a in self._doc.annotations)
+        n_sub = sum(1 for a in self._doc.annotations if a.role == "subtitle")
+        has_badge = bool(self._doc.badge)
+        if not (has_title or n_sub or has_badge):
+            return 0.0
+        h = 10.0
+        if has_title:
+            h += 20.0
+        h += min(n_sub, 2) * 15.0
+        if has_badge:
+            h += 16.0
+        return h
+
     def _compute_transform(self) -> tuple[float, float, float]:
         if self._doc is None:
             return (1.0, 0.0, 0.0)
         doc = self._doc
         pad = 12.0
+        hdr_h = self._header_height()
         avail_w = max(10.0, self.width() - 2 * pad)
-        avail_h = max(10.0, self.height() - 2 * pad)
+        avail_h = max(10.0, self.height() - hdr_h - 24.0)
+        body_top_doc = 64.0 if hdr_h > 0.0 else 0.0
+        body_h_doc = max(1.0, doc.height - body_top_doc)
         fit_scale = min(avail_w / max(1.0, doc.width),
-                        avail_h / max(1.0, doc.height))
+                        avail_h / body_h_doc)
         scale = fit_scale * self._zoom
         tx = (self.width() - doc.width * scale) * 0.5
-        ty = (self.height() - doc.height * scale) * 0.5
+        ty = hdr_h + (avail_h - body_h_doc * scale) * 0.5 - body_top_doc * scale
         return (scale, tx, ty)
 
     def symbol_at_doc_point(self, dx: float, dy: float) -> Symbol | None:
@@ -302,11 +322,18 @@ class SchematicWidget(QWidget):
 
         scale, tx, ty = self._compute_transform()
         self._last_transform = (scale, tx, ty)
+        hdr_h = self._header_height()
         p.save()
+        if hdr_h > 0.0:
+            p.setClipRect(QRectF(0.0, hdr_h, float(self.width()), max(0.0, float(self.height()) - hdr_h)))
         p.translate(tx, ty)
         p.scale(scale, scale)
-        self._paint_doc(p, self._doc, show_hover=True)
+        self._paint_doc(p, self._doc, show_hover=True, draw_header=False)
         p.restore()
+
+        # Paint schematic title, subtitle & verification badge in readable clamped widget space
+        if hdr_h > 0.0:
+            self._paint_header_overlay(p, self._doc, scale)
 
         # Subtle interactive edit + zoom hint along bottom-right corner
         if any(s.editable for s in self._doc.symbols):
@@ -323,7 +350,58 @@ class SchematicWidget(QWidget):
             )
         p.end()
 
-    def _paint_doc(self, p: QPainter, doc: SchematicDocument, *, show_hover: bool = False) -> None:
+    def _paint_header_overlay(self, p: QPainter, doc: SchematicDocument, scale: float) -> None:
+        """Render title, subtitle & verify badge on dedicated full-width lines in Fit mode."""
+        pal = self._pal
+        lang = get_language()
+        w = max(120.0, float(self.width()))
+        full_w = max(80.0, w - 24.0)
+
+        title_pt = max(10.5, min(12.5, 12.0 * scale))
+        sub_pt = max(8.5, min(9.5, 9.0 * scale))
+        badge_pt = max(8.5, min(9.5, 8.8 * scale))
+
+        font_title = QFont("Helvetica")
+        font_title.setPointSizeF(title_pt)
+        font_title.setWeight(QFont.DemiBold)
+        font_sub = QFont("Helvetica")
+        font_sub.setPointSizeF(sub_pt)
+        font_badge = QFont("Menlo")
+        font_badge.setPointSizeF(badge_pt)
+        font_badge.setBold(True)
+
+        y_cur = 6.0
+        for a in doc.annotations:
+            if a.role == "title":
+                t_txt = localize_engineering_phrase(a.text, lang)
+                p.setFont(font_title)
+                p.setPen(QColor(pal["text"]))
+                elided_t = p.fontMetrics().elidedText(t_txt, Qt.ElideRight, int(full_w))
+                p.drawText(QRectF(12.0, y_cur, full_w, 20.0), Qt.AlignLeft | Qt.AlignVCenter, elided_t)
+                y_cur += 20.0
+            elif a.role == "subtitle":
+                s_txt = localize_engineering_phrase(a.text, lang)
+                p.setFont(font_sub)
+                p.setPen(QColor(pal["muted"]))
+                elided_s = p.fontMetrics().elidedText(s_txt, Qt.ElideRight, int(full_w))
+                p.drawText(QRectF(12.0, y_cur, full_w, 15.0), Qt.AlignLeft | Qt.AlignVCenter, elided_s)
+                y_cur += 15.0
+
+        if doc.badge:
+            badge_txt = localize_engineering_phrase(doc.badge, lang)
+            p.setFont(font_badge)
+            p.setPen(QColor(pal["q_color"]))
+            elided_b = p.fontMetrics().elidedText(badge_txt, Qt.ElideRight, int(full_w))
+            p.drawText(QRectF(12.0, y_cur, full_w, 16.0), Qt.AlignLeft | Qt.AlignVCenter, elided_b)
+
+    def _paint_doc(
+        self,
+        p: QPainter,
+        doc: SchematicDocument,
+        *,
+        show_hover: bool = False,
+        draw_header: bool = True,
+    ) -> None:
         pal = self._pal
         wire_pen = QPen(QColor(pal["wire_color"]), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         sym_pen = QPen(QColor(pal["sym_color"]), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
@@ -507,6 +585,8 @@ class SchematicWidget(QWidget):
         # Annotations
         lang = get_language()
         for a in doc.annotations:
+            if not draw_header and a.role in ("title", "subtitle"):
+                continue
             ann_txt = localize_engineering_phrase(a.text, lang) if a.role != "freq" else a.text
             if a.role == "title":
                 p.setPen(text_col); p.setFont(font_title)
@@ -520,7 +600,7 @@ class SchematicWidget(QWidget):
                 p.drawText(QRectF(a.x, a.y - 12, doc.width - 40, 18),
                            Qt.AlignLeft | Qt.AlignVCenter, ann_txt)
 
-        if doc.badge:
+        if draw_header and doc.badge:
             p.setPen(q_col); p.setFont(font_ref)
             p.drawText(QRectF(doc.width - 230, 8, 214, 22),
                        Qt.AlignRight | Qt.AlignVCenter, localize_engineering_phrase(doc.badge, lang))

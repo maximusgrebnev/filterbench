@@ -238,3 +238,65 @@ def test_independent_series_l_and_series_c_with_none_keeps_other_exact():
             exp_c, _ = nearest(orig.value, "E24")
             assert snapped.value == pytest.approx(exp_c, rel=1e-12)
 
+
+def test_cli_separate_lc_eseries_l_and_c_flags(capsys):
+    """CLI supports --lc-eseries-l and --lc-eseries-c independently and reproduces L=E24/C=E48."""
+    from filterbench.cli import main
+
+    rc = main([
+        "design", "--approx", "elliptic", "--type", "lowpass", "--order", "7",
+        "--cutoff", "58e6", "--rp", "0.08", "--rs", "50",
+        "--lc", "--r0", "50", "--lc-topology", "pi",
+        "--lc-eseries-l", "E24", "--lc-eseries-c", "E48",
+        "--no-plot-file",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "E-series rounding (L:E24/C:E48):" in out
+    assert "4.63 %" in out
+    assert "0.419 dB" in out
+
+    # Singly-terminated still refuses --lc-eseries-l / --lc-eseries-c
+    rc_st = main([
+        "design", "--approx", "butterworth", "--type", "lowpass", "--order", "3",
+        "--cutoff", "1000", "--lc", "--st", "load", "--lc-eseries-c", "E48",
+    ])
+    assert rc_st == 2
+    assert "--lc-eseries-c" in capsys.readouterr().err
+
+
+def test_balanced_eseries_describe_prints_on_series_rail_values():
+    """Balanced mode snaps & prints per-rail L/2 and 2*C values belonging strictly to E24 / E96."""
+    import math
+    from filterbench.lc_coupled import to_balanced_ladder
+    from filterbench.lc_elliptic import stopband_lc_ladder
+
+    lad = to_balanced_ladder(
+        stopband_lc_ladder(7, "elliptic", "lowpass", 50.0, 58e6, rp_db=0.08, rs_db=50.0, r_load=75.0),
+        True,
+    )
+    snapped, rep = round_ladder(lad, series_l="E24", series_c="E96")
+    desc = snapped.describe(approx="Elliptic")
+    rep_desc = rep.describe()
+
+    # Every series tank rail L must be an exact E24 value and rail C an exact E96 value
+    for el in snapped.elements:
+        if el.kind == "LpCp_series":
+            l_rail = 0.5 * el.value
+            c_rail = 2.0 * el.value2
+            l_near, l_dev = nearest(l_rail, "E24")
+            c_near, c_dev = nearest(c_rail, "E96")
+            assert abs(l_dev) < 1e-9
+            assert abs(c_dev) < 1e-9
+            f0_rail = 1.0 / (2.0 * math.pi * math.sqrt(l_rail * c_rail))
+            assert f0_rail == pytest.approx(el.resonates_at_hz, rel=1e-12)
+
+    # describe() and RoundingReport print physical per-rail values (91 nH, 68 nH, 78.7 pF),
+    # never off-series unsplit equivalents (182 nH, 136 nH, 39.35 pF)
+    assert "91 nH || 17.4 pF" in desc
+    assert "68 nH || 78.7 pF" in desc
+    assert "series resonator ×2 rails" in desc
+    assert "182 nH" not in desc and "136 nH" not in desc and "39.35 pF" not in desc
+    assert "(rail)" in rep_desc
+    assert "9.1e-08" in rep_desc and "7.87e-11" in rep_desc
+

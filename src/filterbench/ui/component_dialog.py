@@ -24,7 +24,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..eseries import nearest
-from ..presets import BUILTIN_PRESETS, PRESET_GROUPS, load_user_presets
+from ..presets import (
+    BUILTIN_PRESETS,
+    PRESET_GROUPS,
+    load_user_presets,
+    localize_preset_group,
+)
 from ..schematic import format_si
 from .controls import BlueCheckBox, CleanComboBox, ToggleSwitch, disable_wheel_scroll
 from .i18n import get_language, tr, tr_fmt
@@ -310,8 +315,9 @@ class SavePresetDialog(QDialog):
         form.addRow(tr("Preset Name"), self.ed_name)
 
         self.cb_group = CleanComboBox(self)
+        lang = get_language()
         for grp in PRESET_GROUPS:
-            self.cb_group.addItem(grp, grp)
+            self.cb_group.addItem(localize_preset_group(grp, lang), grp)
         idx = self.cb_group.findData(default_group)
         if idx >= 0:
             self.cb_group.setCurrentIndex(idx)
@@ -461,7 +467,7 @@ class ManagePresetsDialog(QDialog):
                 lbl_t.setWordWrap(True)
                 txt_col.addWidget(lbl_t)
 
-                sub_parts = [ex.get("group", "Custom User Presets")]
+                sub_parts = [localize_preset_group(ex.get("group", "Custom User Presets"), get_language())]
                 if ex.get("specs"):
                     sub_parts.append(ex["specs"])
                 lbl_d = QLabel(" · ".join(sub_parts), row_w)

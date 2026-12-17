@@ -178,26 +178,37 @@ def round_ladder(ladder, series: str | None = None, *,
                 rl_val, dev = _snap(0.5 * el.value, sl)
                 rc_val, dev2 = _snap(2.0 * el.value2, sc)
                 rounded, rounded2 = 2.0 * rl_val, 0.5 * rc_val
+                els.append(_dc_replace(el, value=rounded, value2=rounded2))
+                entries.append(ElementRounding(f"{el.kind}·L(rail)", 0.5 * el.value,
+                                               rl_val, dev))
+                entries.append(ElementRounding(f"{el.kind}·C(rail)", 2.0 * el.value2,
+                                               rc_val, dev2))
             else:
                 rounded, dev = _snap(el.value, sl)
                 rounded2, dev2 = _snap(el.value2, sc)
-            els.append(_dc_replace(el, value=rounded, value2=rounded2))
-            entries.append(ElementRounding(f"{el.kind}·L", el.value,
-                                           rounded, dev))
-            entries.append(ElementRounding(f"{el.kind}·C", el.value2,
-                                           rounded2, dev2))
+                els.append(_dc_replace(el, value=rounded, value2=rounded2))
+                entries.append(ElementRounding(f"{el.kind}·L", el.value,
+                                               rounded, dev))
+                entries.append(ElementRounding(f"{el.kind}·C", el.value2,
+                                               rounded2, dev2))
         else:
             ser = sl if el.kind.startswith("L_") else sc
             if is_bal and el.kind == "L_series":
                 rl_val, dev = _snap(0.5 * el.value, ser)
                 rounded = 2.0 * rl_val
+                els.append(_dc_replace(el, value=rounded))
+                entries.append(ElementRounding("L_series(rail)", 0.5 * el.value,
+                                               rl_val, dev))
             elif is_bal and el.kind == "C_series":
                 rc_val, dev = _snap(2.0 * el.value, ser)
                 rounded = 0.5 * rc_val
+                els.append(_dc_replace(el, value=rounded))
+                entries.append(ElementRounding("C_series(rail)", 2.0 * el.value,
+                                               rc_val, dev))
             else:
                 rounded, dev = _snap(el.value, ser)
-            els.append(_dc_replace(el, value=rounded))
-            entries.append(ElementRounding(el.kind, el.value, rounded, dev))
+                els.append(_dc_replace(el, value=rounded))
+                entries.append(ElementRounding(el.kind, el.value, rounded, dev))
     rounded_ladder = LCLadder(els, ladder.r_source, ladder.r_load,
                               ladder.cutoff_hz, ladder.order, ladder.response,
                               band=ladder.band, balanced=is_bal)

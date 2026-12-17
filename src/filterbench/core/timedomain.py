@@ -241,10 +241,11 @@ class RingingMetrics:
         tp_v, tp_u = _fmt_time_pair(self.peak_time_s)
         ts_v, ts_u = _fmt_time_pair(self.settling_time_s)
         dur_v, dur_u = _fmt_time_pair(self.ringing_duration_s)
+        band_pct = int(round(self.settle_band * 100))
         lines = [
             f"Filter Ringing (Impulse Response) — {self.severity}:",
             f"  main peak:          {self.peak_value:.4g} @ {tp_v:.4g} {tp_u}",
-            f"  post-ring 1st lobe: {self.ringing_ratio_pct:.2f}% of peak"
+            f"  post-ring (1st opposite-polarity lobe): {self.ringing_ratio_pct:.2f}% of peak"
             + (
                 f" ({self.first_undershoot:.4g} @ {_fmt_time_str(self.first_undershoot_time_s)})"
                 if (self.first_undershoot is not None and self.first_undershoot_time_s is not None)
@@ -253,7 +254,7 @@ class RingingMetrics:
         ]
         if self.pre_ringing_pct >= 0.1 and self.pre_ringing_time_s is not None:
             lines.append(
-                f"  pre-ringing lobe:   {self.pre_ringing_pct:.2f}% of peak"
+                f"  pre-ring (1st opposite-polarity lobe):  {self.pre_ringing_pct:.2f}% of peak"
                 f" ({self.pre_ringing_value:.4g} @ {_fmt_time_str(self.pre_ringing_time_s)})"
             )
         if self.ringing_freq_hz is not None and self.ringing_period_s is not None:
@@ -261,9 +262,13 @@ class RingingMetrics:
             lines.append(
                 f"  ringing frequency:  {fv:.4g} {fu} (period {_fmt_time_str(self.ringing_period_s)})"
             )
+        if self.ringing_ratio_pct < self.settle_band * 100.0 or self.ringing_cycles <= 0.0:
+            cyc_str = f"within ±{band_pct}% threshold"
+        else:
+            cyc_str = f"~{self.ringing_cycles:.1f} cycles"
         lines.extend([
-            f"  ringing decay ({int(round(self.settle_band * 100))}%): settled @ {ts_v:.4g} {ts_u}"
-            f" (duration {dur_v:.4g} {dur_u}, ~{self.ringing_cycles:.1f} cycles)",
+            f"  ringing decay ({band_pct}%): settled @ {ts_v:.4g} {ts_u}"
+            f" (duration {dur_v:.4g} {dur_u}, {cyc_str})",
             f"  ringing energy:     {self.ringing_energy_pct:.2f}% of impulse energy outside main lobe",
         ])
         return "\n".join(lines)
@@ -378,16 +383,19 @@ def analyze_ringing(imp: TimeResponse, *, settle_band: float = 0.02) -> RingingM
                 first_under_t = float(t[j_u])
                 ring_ratio = 100.0 * abs(first_under) / peak_abs
 
-    # Pre-ringing: largest lobe before the main lobe (Gibbs pre-ringing in FIR / BP).
+    # Pre-ringing: mirrored first opposite-sign lobe immediately preceding main peak
+    # (Gibbs pre-ringing in linear-phase FIR / oscillatory BP).
     pre_val: float | None = None
     pre_t: float | None = None
     pre_pct = 0.0
     if zc_before:
-        mask_pre = t <= zc_before[-1]
+        t_pre_end = zc_before[-1]
+        t_pre_start = zc_before[-2] if len(zc_before) >= 2 else float(t[0])
+        mask_pre = (t >= t_pre_start) & (t <= t_pre_end)
         if np.any(mask_pre):
-            sub_pre = np.where(mask_pre)[0]
-            j_p = int(sub_pre[np.argmax(abs_y[sub_pre])])
-            if abs_y[j_p] > noise_floor:
+            sub_pre = np.where(mask_pre)[0][::-1]  # scan outward from peak for exact mirror symmetry
+            j_p = int(sub_pre[np.argmin(yn[sub_pre])])
+            if yn[j_p] < -noise_floor:
                 pre_val = float(y[j_p])
                 pre_t = float(t[j_p])
                 pre_pct = 100.0 * abs(pre_val) / peak_abs
@@ -406,7 +414,15 @@ def analyze_ringing(imp: TimeResponse, *, settle_band: float = 0.02) -> RingingM
         ring_period = float(2.0 * (first_under_t - peak_t))
         ring_freq = 1.0 / ring_period
 
-    ring_cycles = 0.5 * len(sig_zc_after)
+    if (
+        ring_ratio >= settle_band * 100.0
+        and ring_period is not None
+        and ring_period > 0.0
+        and ring_dur > 0.0
+    ):
+        ring_cycles = float(ring_dur / ring_period)
+    else:
+        ring_cycles = 0.0
 
     # Fraction of impulse energy outside the main lobe.
     e_tot = float(np.sum(y * y))

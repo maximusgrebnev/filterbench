@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
-from PySide6.QtCore import QEvent, QLocale, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QLocale, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -32,8 +32,10 @@ from PySide6.QtGui import (
     QPainter,
     QStandardItem,
     QStandardItemModel,
+    QValidator,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
     QButtonGroup,
@@ -104,6 +106,8 @@ from ..presets import (
     delete_user_preset,
     grouped_presets,
     is_builtin_preset,
+    localize_preset,
+    localize_preset_group,
     save_user_preset,
 )
 from ..project import (
@@ -216,8 +220,10 @@ HELP: dict[str, str] = {
         "<b>Response type</b>: Low-Pass, High-Pass, Band-Pass, or Band-Stop."
     ),
     "order": (
-        "<b>Order N</b>: prototype order (1..64). Check <b>Auto</b> to compute "
-        "the minimum order meeting Rp, Rs, and f_stop."
+        "<b>Order N</b>: prototype order (1..64), automatically filtered to valid "
+        "orders for the active topology (e.g. odd N = 3..11 for Elliptic / "
+        "Chebyshev-II passive LC; switch Topology to Active Op-Amp for even or "
+        "higher N). Check <b>Auto</b> to compute the minimum order meeting Rp, Rs, and f_stop."
     ),
     "asym": (
         "<b>Asymmetrical Band-Pass</b>: independent LP (order N) · HP "
@@ -792,6 +798,7 @@ def _default_spice_name(
 _PRESET_ROLE_IS_USER = Qt.UserRole + 1
 _PRESET_ROLE_LABEL = Qt.UserRole + 2
 _PRESET_ROLE_IS_ITEM = Qt.UserRole + 3
+_PRESET_ROLE_IS_LAST = Qt.UserRole + 4
 
 
 def _parse_notch_freqs(text: str) -> list[float]:
@@ -900,6 +907,213 @@ def available_analog_topologies(
     ]
 
 
+@dataclass(frozen=True)
+class OrderConstraint:
+    """Valid integer range and parity rule for a spinbox (Filter Order N or FIR Taps)."""
+
+    minimum: int = 1
+    maximum: int = 64
+    parity: str | None = None  # None ("any") | "odd" | "even"
+    hint_en: str = ""
+    hint_ru: str = ""
+
+    def allows(self, value: int) -> bool:
+        if value < self.minimum or value > self.maximum:
+            return False
+        if self.parity == "odd":
+            return value % 2 == 1
+        if self.parity == "even":
+            return value % 2 == 0
+        return True
+
+    def nearest(self, value: int, *, prefer_up: bool = True) -> int:
+        clamped = max(self.minimum, min(self.maximum, int(value)))
+        if self.allows(clamped):
+            return clamped
+        up = clamped + 1
+        down = clamped - 1
+        up_ok = self.allows(up)
+        down_ok = self.allows(down)
+        if prefer_up:
+            if up_ok:
+                return up
+            if down_ok:
+                return down
+        else:
+            if down_ok:
+                return down
+            if up_ok:
+                return up
+        # Fallback scan (defensive if min/max itself has opposite parity)
+        for delta in range(1, max(1, self.maximum - self.minimum + 2)):
+            for cand in ((clamped + delta, clamped - delta) if prefer_up else (clamped - delta, clamped + delta)):
+                if self.allows(cand):
+                    return cand
+        return self.minimum
+
+    def ceil_valid(self, value: int) -> int | None:
+        """Smallest allowed integer >= ``value``, or ``None`` if above ``maximum``."""
+        start = max(self.minimum, int(value))
+        for cand in range(start, self.maximum + 1):
+            if self.allows(cand):
+                return cand
+        return None
+
+    def next_valid(self, current: int, direction: int) -> int | None:
+        """Next strictly greater (direction > 0) or smaller (direction < 0) allowed integer."""
+        if direction > 0:
+            start = max(self.minimum, int(current) + 1)
+            for cand in range(start, self.maximum + 1):
+                if self.allows(cand):
+                    return cand
+            return None
+        if direction < 0:
+            start = min(self.maximum, int(current) - 1)
+            for cand in range(start, self.minimum - 1, -1):
+                if self.allows(cand):
+                    return cand
+            return None
+        return current if self.allows(current) else None
+
+    def step(self, current: int, steps: int) -> int:
+        """Advance ``steps`` valid increments from ``current``."""
+        if steps == 0:
+            return self.nearest(current)
+        direction = 1 if steps > 0 else -1
+        val = int(current)
+        for _ in range(abs(steps)):
+            nxt = self.next_valid(val, direction)
+            if nxt is None:
+                return self.nearest(val, prefer_up=(direction > 0))
+            val = nxt
+        return val
+
+    def hint(self, language: str = "en") -> str:
+        return self.hint_ru if language == "ru" else self.hint_en
+
+
+def allowed_order_constraint(
+    domain: str,
+    approx: Approximation,
+    ftype: FilterType,
+    analog_mode: str | None,
+    *,
+    asymmetric: bool = False,
+) -> OrderConstraint:
+    """Return the realizable Order (N) constraint for the active spec & topology."""
+    if domain != "analog" or asymmetric or analog_mode == "active" or not analog_mode:
+        return OrderConstraint(1, 64)
+
+    mode = str(analog_mode)
+    if mode in ("lc_pi", "lc_t"):
+        if approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
+            return OrderConstraint(
+                3,
+                11,
+                parity="odd",
+                hint_en="Odd N = 3..11 for passive LC (switch Topology to Active Op-Amp for even or higher N)",
+                hint_ru="Нечётный N = 3..11 для пассивного LC (для чётных или больших N выберите «Активный каскад на ОУ»)",
+            )
+        if approx is Approximation.BESSEL:
+            return OrderConstraint(
+                1,
+                11,
+                hint_en="N = 1..11 for doubly-terminated Bessel LC (switch to Active Op-Amp or Singly-Term LC for higher N)",
+                hint_ru="N = 1..11 для классического LC Бесселя (для больших N выберите ОУ или односторонний LC)",
+            )
+        if approx is Approximation.GAUSSIAN:
+            return OrderConstraint(
+                1,
+                10,
+                hint_en="N = 1..10 for doubly-terminated Gaussian LC (switch to Active Op-Amp or Singly-Term LC for higher N)",
+                hint_ru="N = 1..10 для классического LC Гаусса (для больших N выберите ОУ или односторонний LC)",
+            )
+        if approx is Approximation.LEGENDRE:
+            return OrderConstraint(
+                1,
+                14,
+                hint_en="N = 1..14 for doubly-terminated Legendre LC (switch to Active Op-Amp or Singly-Term LC for higher N)",
+                hint_ru="N = 1..14 для классического LC Лежандра (для больших N выберите ОУ или односторонний LC)",
+            )
+        return OrderConstraint(1, 64)
+
+    if mode in ("lc_coupled_shunt_c", "lc_coupled_series_c", "lc_equal_l"):
+        if approx is Approximation.BESSEL:
+            return OrderConstraint(
+                2,
+                11,
+                hint_en="N = 2..11 for coupled / equal-L Bessel bandpass",
+                hint_ru="N = 2..11 для ПФ Бесселя со связ. резонаторами / равными L",
+            )
+        if approx is Approximation.GAUSSIAN:
+            return OrderConstraint(
+                2,
+                10,
+                hint_en="N = 2..10 for coupled / equal-L Gaussian bandpass",
+                hint_ru="N = 2..10 для ПФ Гаусса со связ. резонаторами / равными L",
+            )
+        if approx is Approximation.LEGENDRE:
+            return OrderConstraint(
+                2,
+                14,
+                hint_en="N = 2..14 for coupled / equal-L Legendre bandpass",
+                hint_ru="N = 2..14 для ПФ Лежандра со связ. резонаторами / равными L",
+            )
+        return OrderConstraint(
+            2,
+            64,
+            hint_en="N ≥ 2 required for coupled-resonator / equal-L bandpass",
+            hint_ru="Для связанных резонаторов / равных L требуется N ≥ 2",
+        )
+
+    if mode.startswith("st_"):
+        if approx is Approximation.CHEBYSHEV1:
+            return OrderConstraint(
+                1,
+                33,
+                parity="odd",
+                hint_en="Odd N = 1..33 for singly-terminated Chebyshev I (DC theorem; use classical LC or Active for even N)",
+                hint_ru="Нечётный N = 1..33 для одностороннего LC Чебышёва I (теорема по DC; для чётных N выберите LC или ОУ)",
+            )
+        if approx is Approximation.BESSEL:
+            return OrderConstraint(
+                1,
+                26,
+                hint_en="N = 1..26 for singly-terminated Bessel LC",
+                hint_ru="N = 1..26 для одностороннего LC Бесселя",
+            )
+        if approx is Approximation.GAUSSIAN:
+            return OrderConstraint(
+                1,
+                25,
+                hint_en="N = 1..25 for singly-terminated Gaussian LC",
+                hint_ru="N = 1..25 для одностороннего LC Гаусса",
+            )
+        if approx is Approximation.LEGENDRE:
+            return OrderConstraint(
+                1,
+                25,
+                hint_en="N = 1..25 for singly-terminated Legendre LC",
+                hint_ru="N = 1..25 для одностороннего LC Лежандра",
+            )
+        return OrderConstraint(1, 64)
+
+    return OrderConstraint(1, 64)
+
+
+def allowed_fir_taps_constraint(ftype: FilterType) -> OrderConstraint:
+    """Return the realizable FIR tap-count constraint for ``ftype``."""
+    if ftype in (FilterType.HIGHPASS, FilterType.BANDSTOP):
+        return OrderConstraint(
+            3,
+            2001,
+            parity="odd",
+            hint_en="Odd tap count (3..2001) required for Highpass / Bandstop FIR",
+            hint_ru="Для ФВЧ и РФ FIR требуется нечётное число отводов (3..2001)",
+        )
+    return OrderConstraint(3, 2001)
+
+
 class _PresetItemDelegate(QStyledItemDelegate):
     """Aligns all preset names vertically in the popup and shifts custom ★ to the right."""
 
@@ -913,6 +1127,7 @@ class _PresetItemDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         is_item = bool(index.data(_PRESET_ROLE_IS_ITEM))
         is_user = bool(index.data(_PRESET_ROLE_IS_USER))
+        is_last = bool(index.data(_PRESET_ROLE_IS_LAST))
         if not is_item:
             super().paint(painter, option, index)
             return
@@ -921,14 +1136,30 @@ class _PresetItemDelegate(QStyledItemDelegate):
         self.initStyleOption(opt, index)
         clean_label = str(index.data(_PRESET_ROLE_LABEL) or opt.text)
         # Render every preset item (built-in AND custom) at the exact same popup indent
-        opt.text = f"  {clean_label}"
+        opt.text = f"   {clean_label}"
         style = opt.widget.style() if opt.widget is not None else QApplication.style()
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+
+        selected = bool(opt.state & (QStyle.State_Selected | QStyle.State_MouseOver))
+        if is_last:
+            # Subtle checkmark in the reserved left gutter for the last applied preset
+            painter.save()
+            chk_color = (
+                QColor("#FFFFFF")
+                if selected
+                else QColor(self._pal.get("accent", "#0A84FF"))
+            )
+            chk_font = QFont(opt.font)
+            chk_font.setBold(True)
+            painter.setPen(chk_color)
+            painter.setFont(chk_font)
+            chk_rect = opt.rect.adjusted(6, 0, 0, 0)
+            painter.drawText(chk_rect, Qt.AlignLeft | Qt.AlignVCenter, "✓")
+            painter.restore()
 
         if is_user:
             # Paint the favorite star cleanly shifted to the right edge of the row
             painter.save()
-            selected = bool(opt.state & (QStyle.State_Selected | QStyle.State_MouseOver))
             star_color = (
                 QColor("#FFFFFF")
                 if selected
@@ -959,8 +1190,68 @@ class _AutoPopupComboBox(CleanComboBox):
         return max(self.width(), max_w + 56)
 
 
+class _PresetComboBox(_AutoPopupComboBox):
+    """Preset combobox that positions the popup cursor & scroll directly on the last applied preset."""
+
+    def __init__(self, parent: QWidget | None = None, *, min_chars: int = 24):
+        super().__init__(parent, min_chars=min_chars)
+        self._last_applied_key: str | None = None
+
+    def last_applied_key(self) -> str | None:
+        return self._last_applied_key
+
+    def set_last_applied_key(self, key: str | None) -> None:
+        self._last_applied_key = str(key) if key else None
+        model = self.model()
+        if model is None:
+            return
+        for row in range(model.rowCount()):
+            idx = model.index(row, self.modelColumn(), self.rootModelIndex())
+            row_key = idx.data(Qt.UserRole)
+            is_last = bool(self._last_applied_key and row_key == self._last_applied_key)
+            model.setData(idx, is_last, _PRESET_ROLE_IS_LAST)
+
+    def _target_popup_row(self) -> int:
+        cur = self.currentIndex()
+        if cur > 0 and self.itemData(cur) is not None:
+            return cur
+        if self._last_applied_key is not None:
+            idx = self.findData(self._last_applied_key)
+            if idx >= 0:
+                return idx
+        return cur
+
+    def _focus_popup_on_target(self) -> None:
+        view = self.view()
+        model = self.model()
+        if view is None or model is None:
+            return
+        row = self._target_popup_row()
+        if row < 0 or row >= model.rowCount():
+            return
+        midx = model.index(row, self.modelColumn(), self.rootModelIndex())
+        if not midx.isValid():
+            return
+        view.setCurrentIndex(midx)
+        sel = view.selectionModel()
+        if sel is not None:
+            sel.setCurrentIndex(
+                midx,
+                QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,
+            )
+        view.scrollTo(midx, QAbstractItemView.PositionAtCenter)
+
+    def showPopup(self) -> None:
+        super().showPopup()
+        self._focus_popup_on_target()
+        QTimer.singleShot(
+            0,
+            lambda: self._focus_popup_on_target() if self.view().isVisible() else None,
+        )
+
+
 class _CleanDoubleSpinBox(QDoubleSpinBox):
-    """QDoubleSpinBox with C-locale decimals, trimmed trailing zeros, and scroll-wheel guard."""
+    """QDoubleSpinBox with dot/comma decimal input, trimmed trailing zeros, and scroll-wheel guard."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -969,14 +1260,128 @@ class _CleanDoubleSpinBox(QDoubleSpinBox):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setMinimumWidth(78)
 
+    def commit_pending_edit(self) -> None:
+        """Commit/snap uncommitted typed text without overriding programmatic ``setValue``."""
+        le = self.lineEdit()
+        if le is not None and le.text().strip() != str(self.value()):
+            self.interpretText()
+
     def wheelEvent(self, event) -> None:
         event.ignore()
+
+    def validate(self, text: str, pos: int):
+        # Accept both '.' and ',' decimal separators (e.g. RU/EU keyboard layouts)
+        return super().validate(text.replace(",", "."), pos)
+
+    def valueFromText(self, text: str) -> float:
+        return super().valueFromText(text.replace(",", "."))
 
     def textFromValue(self, value: float) -> str:
         text = f"{value:.{self.decimals()}f}"
         if "." in text:
             text = text.rstrip("0").rstrip(".")
         return text
+
+
+class _FilteredIntSpinBox(QSpinBox):
+    """QSpinBox enforcing dynamic range & parity constraints on stepping and user editing."""
+
+    valueSnapped = Signal(int, int)
+
+    def __init__(self, parent: QWidget | None = None):
+        self._constraint: OrderConstraint = OrderConstraint(1, 64)
+        super().__init__(parent)
+        self.setLocale(QLocale.c())
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(78)
+        self.setRange(1, 64)
+
+    def constraint(self) -> OrderConstraint:
+        return self._constraint
+
+    def set_constraint(
+        self,
+        constraint: OrderConstraint,
+        *,
+        snap_current: bool = True,
+    ) -> tuple[int, int] | None:
+        """Apply ``constraint``; returns ``(old, new)`` if the current value was adjusted."""
+        self._constraint = constraint
+        old_val = int(self.value())
+        step = 2 if constraint.parity in ("odd", "even") else 1
+        self.blockSignals(True)
+        try:
+            self.setRange(constraint.minimum, constraint.maximum)
+            self.setSingleStep(step)
+            if snap_current:
+                target = constraint.nearest(old_val)
+            else:
+                target = max(constraint.minimum, min(constraint.maximum, old_val))
+            if self.value() != target:
+                self.setValue(target)
+        finally:
+            self.blockSignals(False)
+        return (old_val, target) if target != old_val else None
+
+    def _active_int_for_step(self) -> int:
+        le = self.lineEdit()
+        if le is not None:
+            txt = le.text().strip()
+            if txt.isdigit():
+                return int(txt)
+        return int(self.value())
+
+    def stepBy(self, steps: int) -> None:
+        if steps == 0:
+            return
+        cur = self._active_int_for_step()
+        nxt = self._constraint.step(cur, steps)
+        self.setValue(nxt)
+        le = self.lineEdit()
+        if le is not None:
+            le.setText(str(nxt))
+            le.selectAll()
+
+    def stepEnabled(self):
+        cur = self._active_int_for_step()
+        flags = QAbstractSpinBox.StepNone
+        if self._constraint.next_valid(cur, +1) is not None:
+            flags |= QAbstractSpinBox.StepUpEnabled
+        if self._constraint.next_valid(cur, -1) is not None:
+            flags |= QAbstractSpinBox.StepDownEnabled
+        return flags
+
+    def validate(self, text: str, pos: int):
+        s = text.strip()
+        if s == "":
+            return (QValidator.Intermediate, text, pos)
+        if not s.isdigit():
+            return (QValidator.Invalid, text, pos)
+        val = int(s)
+        if self._constraint.allows(val):
+            return (QValidator.Acceptable, text, pos)
+        max_digits = max(2, len(str(self._constraint.maximum)))
+        if len(s) <= max_digits:
+            return (QValidator.Intermediate, text, pos)
+        return (QValidator.Invalid, text, pos)
+
+    def fixup(self, text: str) -> str:
+        s = text.strip()
+        raw = int(s) if s.isdigit() else int(self.value())
+        snapped = self._constraint.nearest(raw)
+        if snapped != raw:
+            self.valueSnapped.emit(raw, snapped)
+        return str(snapped)
+
+    def commit_pending_edit(self) -> None:
+        """Commit/snap uncommitted typed text without overriding programmatic ``setValue``."""
+        le = self.lineEdit()
+        if le is not None and le.text().strip() != str(self.value()):
+            self.interpretText()
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
 
 FREQ_UNITS: tuple[tuple[str, float], ...] = (
@@ -1742,7 +2147,7 @@ class FilterBenchWindow(QMainWindow):
 
         # Grouped Scheme / Presets selector + Add / Remove Custom Preset buttons
         hlay.addSpacing(2)
-        self.cb_preset = _AutoPopupComboBox(header, min_chars=24)
+        self.cb_preset = _PresetComboBox(header, min_chars=24)
         self.cb_preset.setMinimumWidth(245)
         self.cb_preset.setMaximumWidth(295)
         self.cb_preset.setFixedHeight(26)
@@ -1932,10 +2337,7 @@ class FilterBenchWindow(QMainWindow):
         oh = QHBoxLayout(ord_row)
         oh.setContentsMargins(0, 0, 0, 0)
         oh.setSpacing(8)
-        self.sp_order = QSpinBox()
-        self.sp_order.setLocale(QLocale.c())
-        self.sp_order.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.sp_order.setMinimumWidth(78)
+        self.sp_order = _FilteredIntSpinBox()
         self.sp_order.setRange(1, 64)
         self.sp_order.setValue(4)
         self.ck_auto_order = ToggleSwitch("Auto", palette=self._pal, compact=True)
@@ -2002,7 +2404,7 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.cb_analog_mode, "analog_mode")
 
         self.sp_r0 = _UnitSpinBox(
-            OHM_UNITS, min_base=0.01, max_base=1e7, default_base=50.0, decimals=6
+            OHM_UNITS, min_base=1e-4, max_base=1e7, default_base=50.0, decimals=6
         )
         self._r0_row = self.sp_r0
         form_an.addRow("Source R_S", self.sp_r0)
@@ -2011,22 +2413,18 @@ class FilterBenchWindow(QMainWindow):
         rl_box = QWidget()
         rl_box.setObjectName("RowWrap")
         rl_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        rll = QHBoxLayout(rl_box)
+        rll = QVBoxLayout(rl_box)
         rll.setContentsMargins(0, 0, 0, 0)
-        rll.setSpacing(6)
+        rll.setSpacing(5)
         self.ck_rl_follow = ToggleSwitch("= R_S", palette=self._pal, compact=True)
         self._themed_toggles.append(self.ck_rl_follow)
         self.ck_rl_follow.setChecked(True)
         self.sp_rl = _UnitSpinBox(
-            OHM_UNITS, min_base=0.01, max_base=1e7, default_base=50.0, decimals=6
+            OHM_UNITS, min_base=1e-4, max_base=1e7, default_base=50.0, decimals=6
         )
-        self.sp_rl.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self.sp_rl.spin.setStyleSheet("padding: 3px 6px;")
-        self.sp_rl.spin.setMinimumWidth(52)
-        self.sp_rl.unit_combo.setFixedWidth(64)
         self.sp_rl.setEnabled(False)
-        rll.addWidget(self.ck_rl_follow)
-        rll.addWidget(self.sp_rl, 1)
+        rll.addWidget(self.ck_rl_follow, 0, Qt.AlignLeft)
+        rll.addWidget(self.sp_rl)
         self._rl_row = rl_box
         form_an.addRow("Load R_L", rl_box)
         self._register_help(self.ck_rl_follow, "r_load")
@@ -2294,11 +2692,8 @@ class FilterBenchWindow(QMainWindow):
             self.cb_method.addItem(m, m)
         self._add_row(form_dig, "method", "Transform", self.cb_method)
 
-        self.sp_taps = QSpinBox()
-        self.sp_taps.setLocale(QLocale.c())
-        self.sp_taps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.sp_taps.setMinimumWidth(78)
-        self.sp_taps.setRange(3, 2001)
+        self.sp_taps = _FilteredIntSpinBox()
+        self.sp_taps.set_constraint(OrderConstraint(3, 2001), snap_current=False)
         self.sp_taps.setValue(65)
         self._add_row(form_dig, "taps", "FIR Taps", self.sp_taps)
 
@@ -2400,10 +2795,6 @@ class FilterBenchWindow(QMainWindow):
         lbl_circ = QLabel("CIRCUIT", self.circuit_panel)
         lbl_circ.setObjectName("PaneTitle")
         top_bar.addWidget(lbl_circ)
-
-        self.lbl_verify = QLabel("Ready", self.circuit_panel)
-        self.lbl_verify.setObjectName("VerifyBadge")
-        top_bar.addWidget(self.lbl_verify)
         top_bar.addStretch(1)
 
         # Schematic-only controls (hidden automatically when BOM or Logs tab is active)
@@ -2457,6 +2848,17 @@ class FilterBenchWindow(QMainWindow):
         self.btn_max_circuit.clicked.connect(lambda: self._toggle_panel_maximize("circuit_only"))
         top_bar.addWidget(self.btn_max_circuit)
         tlay.addLayout(top_bar)
+
+        # Full-width Verification Status Pill (spans one crisp line without narrow multi-line wrapping)
+        verify_row = QHBoxLayout()
+        verify_row.setContentsMargins(2, 0, 2, 0)
+        verify_row.setSpacing(6)
+        self.lbl_verify = QLabel("Ready", self.circuit_panel)
+        self.lbl_verify.setObjectName("VerifyBadge")
+        self.lbl_verify.setWordWrap(True)
+        self.lbl_verify.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        verify_row.addWidget(self.lbl_verify, 1)
+        tlay.addLayout(verify_row)
 
         # Shared LC Realization Variant Switcher (visible on Schematic & BOM tabs)
         self.bom_variant_bar = QWidget(self.circuit_panel)
@@ -2581,6 +2983,7 @@ class FilterBenchWindow(QMainWindow):
         btn_copy_cli.setObjectName("ToolButton")
         btn_copy_cli.setFixedHeight(24)
         btn_copy_cli.clicked.connect(self._copy_cli_command)
+        self.btn_copy_cli = btn_copy_cli
         cli_row.addWidget(btn_copy_cli)
         log_lay.addLayout(cli_row)
 
@@ -2595,6 +2998,7 @@ class FilterBenchWindow(QMainWindow):
         btn_copy_log.setObjectName("ToolButton")
         btn_copy_log.setFixedHeight(24)
         btn_copy_log.clicked.connect(self._copy_logs)
+        self.btn_copy_log = btn_copy_log
         log_bar.addWidget(btn_copy_log)
 
         btn_save_log = QPushButton("Save Log…", self.logs_tab)
@@ -2635,7 +3039,8 @@ class FilterBenchWindow(QMainWindow):
         btn_copy_tf = QPushButton("Copy TF", self.tf_tab)
         btn_copy_tf.setObjectName("ToolButton")
         btn_copy_tf.setFixedHeight(24)
-        btn_copy_tf.clicked.connect(lambda: QApplication.clipboard().setText(self.tf_view.toPlainText()))
+        btn_copy_tf.clicked.connect(self._copy_tf)
+        self.btn_copy_tf = btn_copy_tf
         tf_bar.addWidget(btn_copy_tf)
         tf_lay.addLayout(tf_bar)
 
@@ -2870,6 +3275,15 @@ class FilterBenchWindow(QMainWindow):
 
         bv_lay.addWidget(bode_seg)
         bv_lay.addStretch(1)
+        self.ck_clip_gd = BlueCheckBox("Clip GD", palette=self._pal)
+        self.ck_clip_gd.setChecked(True)
+        self.ck_clip_gd.setToolTip(
+            "Clip deep negative finite-Q group-delay spikes at transmission zeros so the passband stays readable "
+            "(uncheck to inspect full negative spikes)"
+        )
+        self._themed_toggles.append(self.ck_clip_gd)
+        self.ck_clip_gd.toggled.connect(self._on_overlay_toggled)
+        bv_lay.addWidget(self.ck_clip_gd)
         bode_lay.addWidget(bode_bar)
         bode_lay.addWidget(self.canvases["bode"], 1)
 
@@ -3000,6 +3414,8 @@ class FilterBenchWindow(QMainWindow):
         self.cb_analog_mode.currentIndexChanged.connect(self._sync_visibility)
         self.ck_auto_order.toggled.connect(self._sync_visibility)
         self.sp_order.valueChanged.connect(self._sync_visibility)
+        self.sp_order.valueSnapped.connect(self._on_order_snapped)
+        self.sp_taps.valueSnapped.connect(self._on_taps_snapped)
         self.ck_asym.toggled.connect(self._sync_visibility)
         self.ck_ql.toggled.connect(lambda on: self.sp_ql.setEnabled(on))
         self.ck_qc.toggled.connect(lambda on: self.sp_qc.setEnabled(on))
@@ -3646,8 +4062,29 @@ class FilterBenchWindow(QMainWindow):
                         apply_fix=lambda: self.ed_notches.setText(""),
                     )
 
-        # 6. Even-order Chebyshev-I classical LC unequal termination realizability bound
+        # 6. Analog topology order constraint safety net (e.g. programmatic setValue)
         mode = self.cb_analog_mode.currentData()
+        if (
+            domain == "analog"
+            and not self.ck_auto_order.isChecked()
+            and not ((ftype is FilterType.BANDPASS) and self.ck_asym.isChecked())
+        ):
+            ord_c = allowed_order_constraint(domain, approx, ftype, mode, asymmetric=False)
+            cur_n = int(self.sp_order.value())
+            if not ord_c.allows(cur_n):
+                rec_n = ord_c.nearest(cur_n)
+                lang = self._language
+                hint = ord_c.hint(lang) or f"N = {ord_c.minimum}..{ord_c.maximum}"
+                return _ParamIssue(
+                    field_key="order",
+                    field_label=tr("Order (N)", lang),
+                    message=hint,
+                    recommendation=f"N={rec_n}",
+                    fix_label=tr_fmt("Use N={n}", lang, n=rec_n),
+                    apply_fix=lambda v=rec_n: self.sp_order.setValue(v),
+                )
+
+        # 7. Even-order Chebyshev-I classical LC unequal termination realizability bound
         if (
             domain == "analog"
             and mode in ("lc_pi", "lc_t")
@@ -3823,31 +4260,51 @@ class FilterBenchWindow(QMainWindow):
             )
             return
         badge = self.lbl_verify.text()
+        badge_pill = badge.split(" (", 1)[0]
+        if self._language == "ru":
+            badge_pill = badge_pill.replace(" проверено", "").replace(" проверен", "")
         if self._last_spec is not None:
-            _short_ap = {
-                Approximation.BUTTERWORTH: "BW",
-                Approximation.CHEBYSHEV1: "Cheb-I",
-                Approximation.CHEBYSHEV2: "Cheb-II",
-                Approximation.ELLIPTIC: "Elliptic",
-                Approximation.BESSEL: "Bessel",
-                Approximation.GAUSSIAN: "Gauss",
-                Approximation.LEGENDRE: "Legendre",
-            }
-            _short_ft = {
-                FilterType.LOWPASS: "LP",
-                FilterType.HIGHPASS: "HP",
-                FilterType.BANDPASS: "BP",
-                FilterType.BANDSTOP: "BS",
-            }
+            if self._language == "ru":
+                _short_ap = {
+                    Approximation.BUTTERWORTH: "Батт.",
+                    Approximation.CHEBYSHEV1: "Чеб. I",
+                    Approximation.CHEBYSHEV2: "Чеб. II",
+                    Approximation.ELLIPTIC: "Эллипт.",
+                    Approximation.BESSEL: "Бесс.",
+                    Approximation.GAUSSIAN: "Гаусс",
+                    Approximation.LEGENDRE: "Леж.",
+                }
+                _short_ft = {
+                    FilterType.LOWPASS: "ФНЧ",
+                    FilterType.HIGHPASS: "ФВЧ",
+                    FilterType.BANDPASS: "ПФ",
+                    FilterType.BANDSTOP: "РФ",
+                }
+            else:
+                _short_ap = {
+                    Approximation.BUTTERWORTH: "BW",
+                    Approximation.CHEBYSHEV1: "Cheb-I",
+                    Approximation.CHEBYSHEV2: "Cheb-II",
+                    Approximation.ELLIPTIC: "Elliptic",
+                    Approximation.BESSEL: "Bessel",
+                    Approximation.GAUSSIAN: "Gauss",
+                    Approximation.LEGENDRE: "Legendre",
+                }
+                _short_ft = {
+                    FilterType.LOWPASS: "LP",
+                    FilterType.HIGHPASS: "HP",
+                    FilterType.BANDPASS: "BP",
+                    FilterType.BANDSTOP: "BS",
+                }
             ap_s = _short_ap.get(self._last_spec.approx, self._last_spec.approx.value.title())
             ft_s = _short_ft.get(self._last_spec.ftype, self._last_spec.ftype.value.upper())
             fc = format_si(self._last_spec.cutoff_hz, "Hz", 3)
             tag = f"{ap_s} {ft_s} N={self._last_spec.order} · {fc}"
         elif self._last_dig is not None:
-            tag = self._last_dig.describe()[:38]
+            tag = self._last_dig.describe()[:32]
         else:
             tag = f"FilterBench v{__version__}"
-        self.lbl_activity.setText(f"{tag} · {badge}")
+        self.lbl_activity.setText(f"{tag} · {badge_pill}")
 
     # ------------------------------------------------------------------
     # IDE Sidebar Toggles & Interactive Context Help
@@ -3924,8 +4381,10 @@ class FilterBenchWindow(QMainWindow):
             hdr_font.setBold(True)
             hdr_color = QColor(self._pal["accent"])
 
+            lang = self._language
             for grp_name, items in grouped_presets(self._user_presets_path):
-                hdr = QStandardItem(f"── {grp_name} ──")
+                grp_disp = localize_preset_group(grp_name, lang)
+                hdr = QStandardItem(f"── {grp_disp} ──")
                 hdr.setFlags(Qt.NoItemFlags)
                 hdr.setFont(hdr_font)
                 hdr.setForeground(hdr_color)
@@ -3933,8 +4392,9 @@ class FilterBenchWindow(QMainWindow):
                 model.appendRow(hdr)
                 for ex in items:
                     self._presets_by_key[ex["key"]] = ex
+                    ex_loc = localize_preset(ex, lang)
                     is_user = bool(ex.get("is_user"))
-                    clean_label = str(ex.get("preset_label", ex["title"]))
+                    clean_label = str(ex_loc.get("preset_label", ex_loc["title"]))
                     # Keep closed combobox text flush-left (zero wasted indent);
                     # _PresetItemDelegate applies uniform left indent + right-aligned ★ in the popup.
                     display_text = f"{clean_label} ★" if is_user else clean_label
@@ -3947,12 +4407,13 @@ class FilterBenchWindow(QMainWindow):
                         "Custom user preset — click − to remove"
                         if is_user
                         else "Built-in preset (protected)",
-                        self._language,
+                        lang,
                     )
-                    it.setToolTip(f"{ex.get('title', '')} ({role_note})")
+                    it.setToolTip(f"{ex_loc.get('title', '')} ({role_note})")
                     model.appendRow(it)
 
             self.cb_preset.setModel(model)
+            self.cb_preset.set_last_applied_key(self.cb_preset.last_applied_key())
             if select_key is not None:
                 idx = self.cb_preset.findData(select_key)
                 self.cb_preset.setCurrentIndex(max(0, idx))
@@ -4017,6 +4478,7 @@ class FilterBenchWindow(QMainWindow):
             cli=cli,
             path=self._user_presets_path,
         )
+        self.cb_preset.set_last_applied_key(entry["key"])
         self._populate_presets_combo(select_key=entry["key"])
         if self._docs_dialog is not None:
             self._docs_dialog.refresh_examples()
@@ -4056,6 +4518,8 @@ class FilterBenchWindow(QMainWindow):
             return False
         cur_key = self.cb_preset.currentData()
         keep_key = None if cur_key == key else cur_key
+        if self.cb_preset.last_applied_key() == key:
+            self.cb_preset.set_last_applied_key(None)
         self._populate_presets_combo(select_key=keep_key)
         if self._docs_dialog is not None:
             self._docs_dialog.refresh_examples()
@@ -4598,10 +5062,18 @@ class FilterBenchWindow(QMainWindow):
                     parts += ["--lc-swap-end-lc"]
             elif mode == "lc_equal_l":
                 parts += ["--lc-coupled", "equal-l"]
-            elif mode == "lc_pi":
-                parts += ["--lc-topology", "pi"]
-            elif mode == "lc_t":
-                parts += ["--lc-topology", "t"]
+            elif mode in ("lc_pi", "lc_t"):
+                eff_topo = "t" if mode == "lc_t" else "pi"
+                # Even-N unequal-termination ladders force series-first when R_S < R_L
+                # and shunt-first when R_S > R_L for passive realizability.
+                if (
+                    r_l_cli is not None
+                    and abs(r_l_cli - self.sp_r0.value()) > 1e-9 * max(self.sp_r0.value(), r_l_cli)
+                    and not self.ck_auto_order.isChecked()
+                    and self.sp_order.value() % 2 == 0
+                ):
+                    eff_topo = "t" if r_l_cli > self.sp_r0.value() else "pi"
+                parts += ["--lc-topology", eff_topo]
             if self.ck_balanced.isChecked():
                 parts += ["--lc-balanced"]
             if self.ck_ql.isChecked():
@@ -4623,8 +5095,11 @@ class FilterBenchWindow(QMainWindow):
             ser_c = self.cb_eseries_c.currentData()
             if ser_l is not None and ser_l == ser_c:
                 parts += ["--lc-eseries", str(ser_l)]
-            elif ser_l is not None or ser_c is not None:
-                parts += ["--lc-eseries", str(ser_l or ser_c)]
+            else:
+                if ser_l is not None:
+                    parts += ["--lc-eseries-l", str(ser_l)]
+                if ser_c is not None:
+                    parts += ["--lc-eseries-c", str(ser_c)]
         return " ".join(parts)
 
     def _append_log(self, category: str, summary: str, details: str | None = None) -> None:
@@ -4650,11 +5125,21 @@ class FilterBenchWindow(QMainWindow):
 
     def _copy_cli_command(self) -> None:
         QApplication.clipboard().setText(self.cli_cmd_edit.text())
-        self.statusBar().showMessage(tr("Copied CLI command to clipboard.", self._language))
+        msg = tr("Copied CLI command to clipboard.", self._language)
+        self.statusBar().showMessage(msg)
+        self.show_toast(msg.rstrip("."))
 
     def _copy_logs(self) -> None:
         QApplication.clipboard().setText(self.log_view.toPlainText())
-        self.statusBar().showMessage(tr("Copied App Logs to clipboard.", self._language))
+        msg = tr("Copied App Logs to clipboard.", self._language)
+        self.statusBar().showMessage(msg)
+        self.show_toast(msg.rstrip("."))
+
+    def _copy_tf(self) -> None:
+        QApplication.clipboard().setText(self.tf_view.toPlainText())
+        msg = tr("Copied Transfer Function to clipboard.", self._language)
+        self.statusBar().showMessage(msg)
+        self.show_toast(msg.rstrip("."))
 
     def _current_export_stem(self, suffix: str = "") -> str:
         """Build a descriptive filename stem for the active design."""
@@ -4907,6 +5392,12 @@ class FilterBenchWindow(QMainWindow):
             self.ck_auto_order.setChecked(bool(p["auto_order"]))
         if "asymmetric" in p:
             self.ck_asym.setChecked(bool(p["asymmetric"]))
+        self._refresh_topology_options(preferred_mode=p.get("analog_mode"))
+        if "analog_mode" in p:
+            idx = self.cb_analog_mode.findData(p["analog_mode"])
+            if idx >= 0:
+                self.cb_analog_mode.setCurrentIndex(idx)
+        self._sync_order_constraints(notify=False, snap_current=False)
         if "order" in p:
             self.sp_order.setValue(int(p["order"]))
         if "order_hi" in p:
@@ -4921,11 +5412,6 @@ class FilterBenchWindow(QMainWindow):
             self.sp_rs.setValue(float(p["rs_db"]))
         if "fstop_hz" in p:
             self.sp_fstop.setValue(float(p["fstop_hz"]))
-        self._refresh_topology_options(preferred_mode=p.get("analog_mode"))
-        if "analog_mode" in p:
-            idx = self.cb_analog_mode.findData(p["analog_mode"])
-            if idx >= 0:
-                self.cb_analog_mode.setCurrentIndex(idx)
         if "r0" in p:
             self.sp_r0.setValue(float(p["r0"]))
         r0_cur = float(self.sp_r0.value())
@@ -5028,6 +5514,7 @@ class FilterBenchWindow(QMainWindow):
 
             self.cb_preset.blockSignals(True)
             self.cb_preset.setCurrentIndex(0)
+            self.cb_preset.set_last_applied_key(None)
             self.cb_preset.blockSignals(False)
             self._update_preset_actions()
 
@@ -5315,6 +5802,7 @@ class FilterBenchWindow(QMainWindow):
             id(self.btn_apply_fix),
             id(self.btn_max_circuit),
             id(self.btn_max_charts),
+            id(self.btn_var_base),
         }
         icon_only_texts = {"", "▶", "+", "−", "×", "⤢", "↙", "SVG"}
         for btn in self.findChildren(QPushButton):
@@ -5434,6 +5922,7 @@ class FilterBenchWindow(QMainWindow):
 
         # Dynamic controls (preserving current selections & keeping presets/units/E-series EN)
         self._refresh_topology_options()
+        self._sync_order_constraints(notify=False, snap_current=False)
         cur_pre = self.cb_preset.currentData()
         self._populate_presets_combo(select_key=cur_pre)
         self.bom_table.setHorizontalHeaderLabels([tr(h, lang) for h in _BOM_HEADERS_EN])
@@ -5653,6 +6142,7 @@ class FilterBenchWindow(QMainWindow):
             idx = self.cb_preset.findData(key)
             if idx >= 0:
                 self.cb_preset.setCurrentIndex(idx)
+            self.cb_preset.set_last_applied_key(str(key))
             self.cb_preset.blockSignals(False)
             self._update_preset_actions()
             self._sync_visibility()
@@ -5727,6 +6217,97 @@ class FilterBenchWindow(QMainWindow):
             finally:
                 self.cb_analog_mode.blockSignals(False)
 
+    def _on_order_snapped(self, requested: int, snapped: int) -> None:
+        if self._loading_state or not self.isVisible():
+            return
+        lang = self._language
+        hint = self.sp_order.constraint().hint(lang)
+        if hint:
+            msg = tr_fmt(
+                "Order adjusted {old} → {new} · {hint}",
+                lang,
+                old=requested,
+                new=snapped,
+                hint=hint,
+            )
+        else:
+            msg = tr_fmt("Order adjusted {old} → {new}", lang, old=requested, new=snapped)
+        self.show_toast(msg, kind="info", duration_ms=3600)
+
+    def _on_taps_snapped(self, requested: int, snapped: int) -> None:
+        if self._loading_state or not self.isVisible():
+            return
+        lang = self._language
+        hint = self.sp_taps.constraint().hint(lang)
+        if hint:
+            msg = tr_fmt(
+                "FIR taps adjusted {old} → {new} · {hint}",
+                lang,
+                old=requested,
+                new=snapped,
+                hint=hint,
+            )
+        else:
+            msg = tr_fmt("FIR taps adjusted {old} → {new}", lang, old=requested, new=snapped)
+        self.show_toast(msg, kind="info", duration_ms=3400)
+
+    def _sync_order_constraints(
+        self,
+        *,
+        notify: bool = False,
+        snap_current: bool = True,
+    ) -> None:
+        """Apply realizable range & parity filters to ``sp_order`` and ``sp_taps``."""
+        domain = str(self.cb_domain.currentData() or "analog")
+        approx = self._current_approx()
+        ftype = self._current_ftype()
+        asym = (ftype is FilterType.BANDPASS) and self.ck_asym.isChecked()
+        auto = (not asym) and self.ck_auto_order.isChecked()
+        mode = self.cb_analog_mode.currentData() if domain == "analog" else None
+        lang = self._language
+        help_map = HELP_RU if lang == "ru" else HELP
+
+        ord_c = allowed_order_constraint(domain, approx, ftype, mode, asymmetric=asym)
+        snapped_ord = self.sp_order.set_constraint(
+            ord_c,
+            snap_current=snap_current and (domain != "fir"),
+        )
+        base_ord_tip = help_map.get("order", HELP.get("order", ""))
+        ord_hint = ord_c.hint(lang)
+        if ord_hint:
+            self.sp_order.setToolTip(f"{base_ord_tip}<br><br><i>{html.escape(ord_hint)}</i>")
+        else:
+            self.sp_order.setToolTip(base_ord_tip)
+        if (
+            notify
+            and snapped_ord is not None
+            and domain != "fir"
+            and not auto
+            and not self._loading_state
+            and self.isVisible()
+        ):
+            self._on_order_snapped(snapped_ord[0], snapped_ord[1])
+
+        tap_c = allowed_fir_taps_constraint(ftype)
+        snapped_taps = self.sp_taps.set_constraint(
+            tap_c,
+            snap_current=snap_current and (domain == "fir"),
+        )
+        base_tap_tip = help_map.get("taps", HELP.get("taps", ""))
+        tap_hint = tap_c.hint(lang)
+        if tap_hint:
+            self.sp_taps.setToolTip(f"{base_tap_tip}<br><br><i>{html.escape(tap_hint)}</i>")
+        else:
+            self.sp_taps.setToolTip(base_tap_tip)
+        if (
+            notify
+            and snapped_taps is not None
+            and domain == "fir"
+            and not self._loading_state
+            and self.isVisible()
+        ):
+            self._on_taps_snapped(snapped_taps[0], snapped_taps[1])
+
     def _sync_visibility(self) -> None:
         domain = self.cb_domain.currentData()
         approx = self._current_approx()
@@ -5772,6 +6353,8 @@ class FilterBenchWindow(QMainWindow):
         self.gb_analog.setVisible(is_analog)
         if is_analog:
             self._refresh_topology_options()
+        self._sync_order_constraints(notify=not self._loading_state, snap_current=not self._loading_state)
+        if is_analog:
             mode = self.cb_analog_mode.currentData()
             is_active = mode == "active"
             is_st = isinstance(mode, str) and mode.startswith("st_")
@@ -5920,6 +6503,11 @@ class FilterBenchWindow(QMainWindow):
         ]
         if self._last_lc_real is not None:
             q_tags = []
+            has_ind = any(el.kind.startswith("L") for el in self._last_lc_real.elements)
+            has_cap = any(
+                el.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+                for el in self._last_lc_real.elements
+            )
             if abs(self._last_lc_real.r_source - self._last_lc_real.r_load) > 1e-6 * max(
                 self._last_lc_real.r_source, self._last_lc_real.r_load
             ):
@@ -5929,20 +6517,20 @@ class FilterBenchWindow(QMainWindow):
                 )
             if getattr(self._last_lc_real, "balanced", False):
                 q_tags.append("Балансная" if is_ru else "Balanced")
-            if self.ck_ql.isChecked():
+            if self.ck_ql.isChecked() and has_ind:
                 q_tags.append(f"Q_L={self.sp_ql.value():g}")
-            if self.ck_qc.isChecked():
+            if self.ck_qc.isChecked() and has_cap:
                 q_tags.append(f"Q_C={self.sp_qc.value():g}")
             if self.ck_parasitics.isChecked():
-                if self.sp_dcr.value() > 0.0:
+                if has_ind and self.sp_dcr.value() > 0.0:
                     q_tags.append(f"DCR={format_si(self.sp_dcr.value(), 'Ω', 3)}")
-                if self.ck_srf.isChecked():
+                if has_ind and self.ck_srf.isChecked():
                     q_tags.append(f"SRF={format_si(self.sp_srf.value(), 'Hz', 3)}")
-                if self.ck_esl.isChecked() and self.sp_esl.value() > 0.0:
+                if has_cap and self.ck_esl.isChecked() and self.sp_esl.value() > 0.0:
                     q_tags.append(f"ESL={format_si(self.sp_esl.value(), 'H', 3)}")
-            if self.cb_eseries_l.currentData():
+            if has_ind and self.cb_eseries_l.currentData():
                 q_tags.append(f"L:{self.cb_eseries_l.currentData()}")
-            if self.cb_eseries_c.currentData():
+            if has_cap and self.cb_eseries_c.currentData():
                 q_tags.append(f"C:{self.cb_eseries_c.currentData()}")
             if q_tags:
                 pfx = "Реальные детали: " if is_ru else "Real-world: "
@@ -6066,7 +6654,7 @@ class FilterBenchWindow(QMainWindow):
                     extra_rep = "\n" + r_rep.describe()
                 else:
                     casc = casc_ideal
-                    badge = f"✓ Verified ({m['identity']:.1e})"
+                    badge = f"✓ Cascade Verified (identity: {m['identity']:.1e})"
                 self._last_cascade = casc
                 topo_lbl = ACTIVE_TOPOLOGY_LABELS.get(stage_topo, stage_topo)
                 doc = schematic_from_active_cascade(
@@ -6081,6 +6669,7 @@ class FilterBenchWindow(QMainWindow):
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
                 self.lbl_verify.setText(badge)
+                self.lbl_verify.setToolTip(badge)
                 return f"Verification: {badge}{extra_rep}\n{casc.describe()}"
             except (ActiveSynthesisError, ValueError, NotImplementedError) as exc:
                 self.schematic_view.set_document(None, empty_message=f"Active cascade unavailable: {exc}")
@@ -6110,12 +6699,17 @@ class FilterBenchWindow(QMainWindow):
                 else:
                     st = st_bandstop(spec.order, r0, spec.cutoff_hz, spec.cutoff2_hz, side, approx=approx, rp_db=rp)
                 self._last_st = st
-                badge = f"✓ ST-{side.title()} Verified"
+                st_err = st.verify()
+                if side == "current":
+                    badge = f"✓ ST-Current Verified (|Z_t|, {st_err:.1e} dB·Ω)"
+                else:
+                    badge = f"✓ ST-{side.title()} Verified (|H|, {st_err:.1e} dB)"
                 doc = schematic_from_st_ladder(st, badge=badge, sig=sig)
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
                 self.lbl_verify.setText(badge)
+                self.lbl_verify.setToolTip(badge)
                 return f"Verification: {badge}\n{st.describe()}"
             except (STSynthesisError, ValueError, NotImplementedError) as exc:
                 self.schematic_view.set_document(None, empty_message=f"Singly-terminated LC unavailable: {exc}")
@@ -6148,6 +6742,52 @@ class FilterBenchWindow(QMainWindow):
         approx_label = _approx_display.get(spec.approx, spec.approx.value.title())
         self._last_approx_label = approx_label
         is_balanced = bool(self.ck_balanced.isChecked())
+        def _lc_proto_err_db(ladder_obj) -> float:
+            """Max |ΔG_T| (dB) between lossless LC ladder and exact analog prototype."""
+            from ..lc import ladder_gt_db
+
+            if spec.is_band and spec.cutoff2_hz:
+                f_v = np.geomspace(spec.cutoff_hz / 6.0, spec.cutoff2_hz * 6.0, 260)
+            else:
+                f_v = np.geomspace(spec.cutoff_hz / 10.0, spec.cutoff_hz * 10.0, 260)
+            ref_db = analyze(proto, w=2.0 * math.pi * f_v).mag_db
+            got_db = ladder_gt_db(ladder_obj, f_v)
+            g0 = (
+                4.0 * ladder_obj.r_source * ladder_obj.r_load
+                / ((ladder_obj.r_source + ladder_obj.r_load) ** 2)
+            )
+            t_dc = 1.0
+            if spec.approx is Approximation.CHEBYSHEV1 and (spec.order or 0) % 2 == 0:
+                t_dc = 10.0 ** (-spec.rp_db / 10.0)
+            shift_db = 10.0 * math.log10(max(g0 / t_dc, 1e-30))
+            mask = np.isfinite(ref_db) & np.isfinite(got_db) & (ref_db > -100.0)
+            for el in ladder_obj.elements:
+                fz_e = getattr(el, "resonates_at_hz", None)
+                if fz_e and math.isfinite(fz_e) and fz_e > 0:
+                    mask &= np.abs(f_v - fz_e) > 3e-3 * fz_e
+            if spec.ftype is FilterType.BANDSTOP and spec.cutoff2_hz:
+                f0_bs = math.sqrt(spec.cutoff_hz * spec.cutoff2_hz)
+                mask &= np.abs(f_v - f0_bs) > 3e-3 * f0_bs
+            if not np.any(mask):
+                return 0.0
+            return float(np.max(np.abs(got_db[mask] - (ref_db[mask] + shift_db))))
+
+        def _with_post_mods_suffix(label: str, mods: list[str]) -> str:
+            """Annotate verification badge when finite Q, E-series, or parasitics follow ideal check."""
+            if not mods:
+                return label
+            if len(mods) == 1:
+                mod_str = mods[0]
+            elif len(mods) == 2:
+                mod_str = f"{mods[0]} & {mods[1]}"
+            else:
+                mod_str = f"{', '.join(mods[:-1])} & {mods[-1]}"
+            if "(" in label and ")" in label:
+                head, rest = label.split("(", 1)
+                inner, tail = rest.split(")", 1)
+                return f"{head}(ideal: {inner}, then {mod_str} applied){tail}"
+            return f"{label} (ideal, then {mod_str} applied)"
+
         try:
             lad = None
             ver_str = ""
@@ -6188,10 +6828,8 @@ class FilterBenchWindow(QMainWindow):
                         finally:
                             self.sp_coupled_l.blockSignals(False)
                     tag = "Coupled Shunt-C" if mode == "lc_coupled_shunt_c" else "Coupled Series-C"
-                    if res.max_error_db is not None and res.max_error_db < 1e-4:
-                        ver_str = f"✓ {tag} (L = {format_si(res.resonator_l_h, 'H', 4)} · {res.max_error_db:.1e} dB)"
-                    else:
-                        ver_str = f"✓ {tag} (L = {format_si(res.resonator_l_h, 'H', 4)})"
+                    err_c = res.max_error_db if res.max_error_db is not None else _lc_proto_err_db(lad)
+                    ver_str = f"✓ {tag} Verified ({err_c:.1e} dB)"
                     extra_notes.append(
                         f"{tag}: {spec.order} identical coils L = {format_si(res.resonator_l_h, 'H', 4)} "
                         f"(natural L = {format_si(res.natural_l_h, 'H', 4)}"
@@ -6207,11 +6845,8 @@ class FilterBenchWindow(QMainWindow):
                         r_load=r_load_req, cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
                         topology=topo, balanced=is_balanced,
                     )
-                    if spec.is_band:
-                        f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
-                        ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'butterworth', tol_db=1e-4):.1e} dB)"
-                    else:
-                        ver_str = f"✓ Darlington Verified ({format_si(r0, 'Ω', 3)}→{format_si(r_load_req, 'Ω', 3)})"
+                    err_d = _lc_proto_err_db(lad)
+                    ver_str = f"✓ Darlington Verified ({err_d:.1e} dB)"
                 elif spec.ftype is FilterType.LOWPASS:
                     lad = lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
@@ -6235,11 +6870,8 @@ class FilterBenchWindow(QMainWindow):
                         r_load=r_load_req, cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
                         rp_db=spec.rp_db, topology=topo, balanced=is_balanced,
                     )
-                    if spec.is_band:
-                        f_v = np.geomspace(spec.cutoff_hz / 10, spec.cutoff2_hz * 10, 400)
-                        ver_str = f"✓ ABCD Verified ({verify_band(lad, f_v, 'chebyshev1', spec.rp_db, tol_db=1e-4):.1e} dB)"
-                    else:
-                        ver_str = f"✓ Darlington Verified ({format_si(r0, 'Ω', 3)}→{format_si(r_load_req, 'Ω', 3)})"
+                    err_d = _lc_proto_err_db(lad)
+                    ver_str = f"✓ Darlington Verified ({err_d:.1e} dB)"
                 elif spec.ftype is FilterType.LOWPASS:
                     lad = chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo)
                     f_v = np.geomspace(spec.cutoff_hz / 20, spec.cutoff_hz * 20, 400)
@@ -6291,10 +6923,11 @@ class FilterBenchWindow(QMainWindow):
                         spec.cutoff_hz, spec.rp_db, spec.rs_db, topology=topo,
                         zero_order=z_ord, r_load=r_load_req,
                     )
+                    err_sb = _lc_proto_err_db(lad)
                     ver_str = (
-                        f"✓ ABCD Verified · seq{z_ord}"
+                        f"✓ ABCD Verified ({err_sb:.1e} dB) · seq{z_ord}"
                         if z_ord is not None
-                        else "✓ ABCD Verified"
+                        else f"✓ ABCD Verified ({err_sb:.1e} dB)"
                     )
             elif spec.approx in (Approximation.BESSEL, Approximation.GAUSSIAN, Approximation.LEGENDRE):
                 lad = allpole_lc_ladder(
@@ -6302,7 +6935,8 @@ class FilterBenchWindow(QMainWindow):
                     r_load=r_load_req, cutoff2_hz=spec.cutoff2_hz if spec.is_band else None,
                     topology=topo, balanced=is_balanced,
                 )
-                ver_str = f"✓ Darlington Verified ({approx_label})"
+                err_d = _lc_proto_err_db(lad)
+                ver_str = f"✓ Darlington Verified ({approx_label}, {err_d:.1e} dB)"
             else:
                 self.schematic_view.set_document(
                     None,
@@ -6315,6 +6949,28 @@ class FilterBenchWindow(QMainWindow):
                 self.lbl_verify.setText("Prototype Only")
                 return f"Doubly-terminated LC not implemented for {approx_label}; prototype analyzed."
 
+            # Explain forced port orientation for even-order ladders with unequal terminations
+            if (
+                unequal_req
+                and mode in ("lc_pi", "lc_t")
+                and (spec.order or 0) % 2 == 0
+                and lad is not None
+                and lad.elements
+            ):
+                first_is_shunt = "shunt" in lad.elements[0].kind
+                if r_load_req > r0 and not first_is_shunt and topo == "pi":
+                    extra_notes.append(
+                        f"Orientation note: even N={spec.order} with R_S < R_L "
+                        f"({format_si(r0, 'Ω', 3)} < {format_si(r_load_req, 'Ω', 3)}) "
+                        "forces series-first (T / L-section) for passive realizability"
+                    )
+                elif r_load_req < r0 and first_is_shunt and topo == "t":
+                    extra_notes.append(
+                        f"Orientation note: even N={spec.order} with R_S > R_L "
+                        f"({format_si(r0, 'Ω', 3)} > {format_si(r_load_req, 'Ω', 3)}) "
+                        "forces shunt-first (π / L-section) for passive realizability"
+                    )
+
             if is_balanced and not lad.balanced:
                 lad = to_balanced_ladder(lad, True)
             if is_balanced:
@@ -6323,43 +6979,97 @@ class FilterBenchWindow(QMainWindow):
             self._last_lc_ideal = lad
             real_lad = lad
 
+            has_ind = any(el.kind.startswith("L") for el in real_lad.elements)
+            has_cap = any(
+                el.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+                for el in real_lad.elements
+            )
+            post_mods: list[str] = []
+
             ser_l = self.cb_eseries_l.currentData()
             ser_c = self.cb_eseries_c.currentData()
-            if ser_l is not None or ser_c is not None:
+            eff_ser_l = ser_l if has_ind else None
+            eff_ser_c = ser_c if has_cap else None
+            if eff_ser_l is not None or eff_ser_c is not None:
                 real_lad, rep = round_ladder(
                     real_lad,
-                    series_l=ser_l or "exact",
-                    series_c=ser_c or "exact",
+                    series_l=eff_ser_l or "exact",
+                    series_c=eff_ser_c or "exact",
                 )
+                es_note_parts: list[str] = []
+                if has_ind:
+                    es_note_parts.append(f"L={eff_ser_l or 'Exact'}")
+                if has_cap:
+                    es_note_parts.append(f"C={eff_ser_c or 'Exact'}")
                 extra_notes.append(
-                    f"E-series snapping (L={ser_l or 'Exact'}, C={ser_c or 'Exact'}): "
+                    f"E-series snapping ({', '.join(es_note_parts)}): "
                     f"max Δ = {rep.max_abs_deviation_pct:.2f}%, "
                     f"passband Δ = {rep.passband_max_delta_db:.3f} dB"
                 )
+                if eff_ser_l is not None and eff_ser_c is not None and eff_ser_l == eff_ser_c:
+                    es_mod_lbl = f"E-series {eff_ser_l}"
+                else:
+                    mod_parts: list[str] = []
+                    if eff_ser_l is not None:
+                        mod_parts.append(f"L={eff_ser_l}")
+                    if eff_ser_c is not None:
+                        mod_parts.append(f"C={eff_ser_c}")
+                    es_mod_lbl = f"E-series {', '.join(mod_parts)}"
+            else:
+                es_mod_lbl = ""
 
             lossless_base = real_lad
             loss_cfg = self._current_parasitic_kwargs()
-            q_l = loss_cfg["q_coil"]
-            q_c = loss_cfg["q_cap"]
+            q_l = loss_cfg["q_coil"] if has_ind else None
+            q_c = loss_cfg["q_cap"] if has_cap else None
             if q_l is not None or q_c is not None:
                 model_lbl = "Constant-Q RF" if loss_cfg["q_const"] else "Fixed-f0 ESR"
                 real_lad = with_component_q(
                     real_lad, q_coil=q_l, q_cap=q_c,
                     freq_dependent=loss_cfg["q_const"],
                 )
-                extra_notes.append(f"Loss model: {model_lbl} (Q_L={q_l or 'inf'}, Q_C={q_c or 'inf'})")
+                q_parts: list[str] = []
+                if has_ind:
+                    q_parts.append(f"Q_L={q_l:g}" if q_l is not None else "Q_L=inf")
+                if has_cap:
+                    q_parts.append(f"Q_C={q_c:g}" if q_c is not None else "Q_C=inf")
+                extra_notes.append(f"Loss model: {model_lbl} ({', '.join(q_parts)})")
+                post_mods.append("Q")
+
+            if es_mod_lbl:
+                post_mods.append(es_mod_lbl)
 
             if self.ck_parasitics.isChecked():
-                dcr_v = float(loss_cfg["dcr_ohm"])
-                srf_v = loss_cfg["srf_hz"]
-                esl_v = float(loss_cfg["esl_h"])
+                dcr_v = float(loss_cfg["dcr_ohm"]) if has_ind else 0.0
+                srf_v = loss_cfg["srf_hz"] if has_ind else None
+                esl_v = float(loss_cfg["esl_h"]) if has_cap else 0.0
                 if dcr_v > 0.0 or srf_v is not None or esl_v > 0.0:
                     real_lad = with_parasitics(real_lad, dcr_ohm=dcr_v, srf_hz=srf_v, esl_h=esl_v)
-                    extra_notes.append(
-                        f"Parasitics: DCR={format_si(dcr_v, 'Ω', 3)}, "
-                        f"SRF={format_si(srf_v, 'Hz', 3) if srf_v else '∞'}, "
-                        f"ESL={format_si(esl_v, 'H', 3)}"
+                    par_parts: list[str] = []
+                    if has_ind:
+                        par_parts.append(f"DCR={format_si(dcr_v, 'Ω', 3)}")
+                        par_parts.append(f"SRF={format_si(srf_v, 'Hz', 3) if srf_v else '∞'}")
+                    if has_cap:
+                        par_parts.append(f"ESL={format_si(esl_v, 'H', 3)}")
+                    extra_notes.append("Parasitics: " + ", ".join(par_parts))
+                    has_tank = any(
+                        el.kind in ("LpCp_series", "LsCs_shunt")
+                        for el in real_lad.elements
                     )
+                    if has_tank and (esl_v > 0.0 or srf_v is not None):
+                        par_tag = (
+                            "ESL/SRF"
+                            if (esl_v > 0.0 and srf_v is not None)
+                            else ("ESL" if esl_v > 0.0 else "SRF")
+                        )
+                        extra_notes.append(
+                            f"Note: printed tank f0 values are bare 1/(2π√LC); "
+                            f"plotted fz notches include {par_tag} parasitics"
+                        )
+                    post_mods.append("parasitics")
+
+            if post_mods:
+                ver_str = _with_post_mods_suffix(ver_str, post_mods)
 
             src_mode = "snap" if (ser_l is not None or ser_c is not None) else ""
             base_meta = {
@@ -6380,7 +7090,7 @@ class FilterBenchWindow(QMainWindow):
                 "lossless_ladder": lossless_base,
                 "loss_cfg": dict(loss_cfg),
                 "meta": dict(base_meta),
-                "verify_label": "✓ ABCD Verified",
+                "verify_label": ver_str,
                 "tooltip": ver_str,
             }
             self._lc_variants["base"] = base_entry
@@ -6407,21 +7117,23 @@ class FilterBenchWindow(QMainWindow):
                 active_vlabel = str(active_entry["verify_label"])
                 active_tip = str(active_entry["tooltip"])
                 v_disp = "Discrete Fit" if self._active_lc_variant == "fit" else "LC Transformed"
+                base_en = self._base_variant_label("en")
                 extra_notes.append(
-                    f"Preserved stored {v_disp} BOM (use BOM panel to switch to ABCD Verified or Reset BOM)"
+                    f"Preserved stored {v_disp} BOM (use BOM panel to switch to {base_en} or Reset BOM)"
                 )
             else:
                 if (
                     (not same_structural_spec)
                     and ("fit" in self._lc_variants or "transform" in self._lc_variants)
                 ):
+                    base_en = self._base_variant_label("en")
                     extra_notes.append(
-                        "Synthesized new ABCD Verified baseline (previous Discrete Fit / LC Transformed BOMs remain stored until Reset BOM)"
+                        f"Synthesized new {base_en} baseline (previous Discrete Fit / LC Transformed BOMs remain stored until Reset BOM)"
                     )
                 self._active_lc_variant = "base"
                 active_lad = real_lad
                 active_meta = dict(base_meta)
-                active_vlabel = "✓ ABCD Verified"
+                active_vlabel = ver_str
                 active_tip = ver_str
 
             self._last_lc_real = active_lad
@@ -6465,6 +7177,9 @@ class FilterBenchWindow(QMainWindow):
 
     def on_design(self) -> None:
         """Synthesize the current specification and refresh schematic, logs & plots."""
+        # Commit/snap any in-progress typed text in filtered spinboxes (e.g. Ctrl+Return while focused)
+        self.sp_order.commit_pending_edit()
+        self.sp_taps.commit_pending_edit()
         domain = self.cb_domain.currentData()
         cli_cmd = self.build_cli_command()
         self.cli_cmd_edit.setText(cli_cmd)
@@ -6474,8 +7189,25 @@ class FilterBenchWindow(QMainWindow):
         try:
             if domain == "analog":
                 spec = self._build_spec()
+                auto_bump_note = ""
                 if spec.order is None:
-                    spec.order = auto_order(spec)
+                    raw_n = auto_order(spec)
+                    ord_c = allowed_order_constraint(
+                        "analog",
+                        spec.approx,
+                        spec.ftype,
+                        self.cb_analog_mode.currentData(),
+                        asymmetric=spec.asymmetric,
+                    )
+                    if not ord_c.allows(raw_n):
+                        bumped = ord_c.ceil_valid(raw_n)
+                        if bumped is not None:
+                            auto_bump_note = (
+                                f"Auto-order N={raw_n} → N={bumped} "
+                                f"({ord_c.hint('en')})\n"
+                            )
+                            raw_n = bumped
+                    spec.order = raw_n
                 proto = design_prototype(spec)
                 if self.cb_analog_mode.currentData() == "active":
                     notch_list = _parse_notch_freqs(self.ed_notches.text())
@@ -6501,7 +7233,7 @@ class FilterBenchWindow(QMainWindow):
                 self._append_log(
                     "SYNTH",
                     f"{spec.describe()} (realized order {len(proto.poles)})",
-                    details=f"$ {cli_cmd}\n{net_report}",
+                    details=f"$ {cli_cmd}\n{auto_bump_note}{net_report}",
                 )
 
             elif domain == "iir":
@@ -6867,6 +7599,8 @@ class FilterBenchWindow(QMainWindow):
                 overlay_s11_db=ov_s11,
                 overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
+                ftype=spec.ftype.value,
+                clip_negative_notch=self.ck_clip_gd.isChecked(),
             )
             smith_r0 = self._last_lc_real.r_source if self._last_lc_real is not None else self.sp_r0.value()
             smith_pfx = "Диаграмма Смита" if is_ru else "Smith Chart"
@@ -6995,6 +7729,8 @@ class FilterBenchWindow(QMainWindow):
                 overlay_s11_db=ov_s11,
                 overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
+                ftype=dig.ftype.value if dig.ftype else None,
+                clip_negative_notch=self.ck_clip_gd.isChecked(),
             )
             self.canvases["smith"].plot_smith(
                 None,
@@ -7210,6 +7946,20 @@ class FilterBenchWindow(QMainWindow):
         self._lc_has_manual_edit = False
         self._sync_bom_variant_ui()
 
+    def _base_variant_label(self, lang: str | None = None) -> str:
+        """Return localized segmented-button label matching the active baseline verifier."""
+        active_lang = self._language if lang is None else lang
+        base_ver = str(self._lc_variants.get("base", {}).get("verify_label") or "")
+        if "Darlington" in base_ver:
+            raw = "Darlington Verified"
+        elif "Norton" in base_ver:
+            raw = "Norton Verified"
+        elif "Coupled" in base_ver:
+            raw = "Coupled LC"
+        else:
+            raw = "ABCD Verified"
+        return tr(raw, active_lang)
+
     def _sync_bom_variant_ui(self) -> None:
         has_lc = self._last_lc_real is not None and ("base" in self._lc_variants)
         cur_w = self.circuit_tabs.currentWidget() if hasattr(self, "circuit_tabs") else None
@@ -7219,13 +7969,17 @@ class FilterBenchWindow(QMainWindow):
             return
         has_fit = "fit" in self._lc_variants
         has_xform = "transform" in self._lc_variants
+        lang = self._language
+        self.btn_var_base.setText(self._base_variant_label(lang))
         self.btn_var_base.setEnabled(True)
         self.btn_var_fit.setEnabled(has_fit)
         self.btn_var_xform.setEnabled(has_xform)
 
-        lang = self._language
+        base_tip = str(self._lc_variants["base"].get("tooltip") or "")
         self.btn_var_base.setToolTip(
-            str(self._lc_variants["base"].get("tooltip") or tr("Synthesized ABCD Verified LC ladder", lang))
+            localize_engineering_phrase(base_tip, lang)
+            if base_tip
+            else tr("Synthesized ABCD Verified LC ladder", lang)
         )
         self.btn_var_fit.setToolTip(
             str(self._lc_variants["fit"].get("tooltip") or tr("Stored Discrete Fit BOM", lang))
@@ -7306,7 +8060,7 @@ class FilterBenchWindow(QMainWindow):
         if show_toast_msg:
             lang = self._language
             names = {
-                "base": tr("ABCD Verified", lang),
+                "base": self._base_variant_label(lang),
                 "fit": tr("Discrete Fit", lang),
                 "transform": tr("LC Transformed", lang),
             }
@@ -7325,14 +8079,17 @@ class FilterBenchWindow(QMainWindow):
             stored.append(tr("Manual Edits", lang))
         if not stored:
             return False
+        base_lbl = self._base_variant_label(lang)
+        base_en = self._base_variant_label("en")
         if confirm:
             ans = QMessageBox.question(
                 self,
                 tr("Reset BOM", lang),
                 tr_fmt(
-                    "Reset stored BOM variants ({items}) and revert to the synthesized ABCD Verified circuit?",
+                    "Reset stored BOM variants ({items}) and revert to the synthesized {base} circuit?",
                     lang,
                     items=", ".join(stored),
+                    base=base_lbl,
                 ),
                 QMessageBox.Yes | QMessageBox.Cancel,
                 QMessageBox.Cancel,
@@ -7352,8 +8109,8 @@ class FilterBenchWindow(QMainWindow):
             self.on_design()
         self._mark_dirty()
         self._record_undo_step("Reset BOM")
-        self._append_log("BOM", f"Reset BOM ({', '.join(stored)}) → ABCD Verified")
-        self.show_toast(tr("BOM reset to ABCD Verified", lang))
+        self._append_log("BOM", f"Reset BOM ({', '.join(stored)}) → {base_en}")
+        self.show_toast(tr_fmt("BOM reset to {base}", lang, base=base_lbl))
         return True
 
     def apply_discrete_fit_ladder(
@@ -8045,10 +8802,19 @@ class FilterBenchWindow(QMainWindow):
                         format_si(rs_pdf, "Ω", 4),
                     ))
                 ideal_lbl = _k("Ideal (∞)", "Идеал (∞)")
+                has_ind = True if self._last_lc_real is None else any(
+                    el.kind.startswith("L") for el in self._last_lc_real.elements
+                )
+                has_cap = True if self._last_lc_real is None else any(
+                    el.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+                    for el in self._last_lc_real.elements
+                )
                 ql_txt = f"{self.sp_ql.value():g}" if self.ck_ql.isChecked() else ideal_lbl
                 qc_txt = f"{self.sp_qc.value():g}" if self.ck_qc.isChecked() else ideal_lbl
-                spec_rows.append((_k("Inductor Q_L", "Добротность Q_L"), ql_txt))
-                spec_rows.append((_k("Capacitor Q_C", "Добротность Q_C"), qc_txt))
+                if has_ind:
+                    spec_rows.append((_k("Inductor Q_L", "Добротность Q_L"), ql_txt))
+                if has_cap:
+                    spec_rows.append((_k("Capacitor Q_C", "Добротность Q_C"), qc_txt))
                 spec_rows.append((
                     _k("Loss Model", "Модель потерь"),
                     _k("Constant-Q RF", "Пост. Q (ВЧ)") if self.ck_q_const.isChecked() else _k("Fixed-f0 ESR", "Фикс. f0 ESR"),
@@ -8083,6 +8849,7 @@ class FilterBenchWindow(QMainWindow):
             r = self._last_ringing
             if is_ru:
                 sev_ru = {
+                    "None (Aperiodic)": "Нет (апериодический)",
                     "Minimal": "Минимальный",
                     "Low": "Низкий",
                     "Moderate": "Умеренный",

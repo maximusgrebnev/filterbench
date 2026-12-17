@@ -30,7 +30,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "ellip7_58m",
         "group": "Analog · Passive LC (LP / HP)",
         "preset_label": "Elliptic N=7 · 58 MHz LP",
-        "title": "7th-Order 58 MHz RF Elliptic Lowpass (Q_L=130, Q_C=300)",
+        "title": "7th-order elliptic RF lowpass, 58 MHz (Q_L=130, Q_C=300)",
         "badge": "RF Passive LC",
         "summary": (
             "50 Ω harmonic-suppression filter synthesized via exact algebraic Darlington/Fujisawa "
@@ -55,7 +55,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "bw5_1k",
         "group": "Analog · Passive LC (LP / HP)",
         "preset_label": "Butterworth N=5 · 1 kHz LP (E24)",
-        "title": "5th-Order 1 kHz Butterworth LC Lowpass (E24 Parts)",
+        "title": "5th-order Butterworth LC lowpass, 1 kHz (E24 parts)",
         "badge": "E-Series Snapping",
         "summary": (
             "Classic maximally-flat 5th-order LC lowpass snapped to off-the-shelf IEC 60063 E24 "
@@ -78,7 +78,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "cheb5_10m",
         "group": "Analog · Passive LC (LP / HP)",
         "preset_label": "Cheb-I N=5 · 10 MHz LP",
-        "title": "5th-Order 10 MHz HF Chebyshev-I Lowpass (Rp=0.1 dB)",
+        "title": "5th-order Chebyshev-I HF lowpass, 10 MHz (Rp=0.1 dB)",
         "badge": "HF Lowpass",
         "summary": (
             "Tight 0.1 dB equiripple HF lowpass filter (50 Ω, Q_L=120) for transmitter PA "
@@ -101,7 +101,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "ellip5_100m_hp",
         "group": "Analog · Passive LC (LP / HP)",
         "preset_label": "Elliptic N=5 · 100 MHz HP",
-        "title": "5th-Order 100 MHz VHF Elliptic Highpass (Q_L=100, Q_C=250)",
+        "title": "5th-order elliptic VHF highpass, 100 MHz (Q_L=100, Q_C=250)",
         "badge": "VHF Highpass",
         "summary": (
             "Steep 5th-order Elliptic highpass ladder blocking below-100 MHz interference "
@@ -125,7 +125,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "cheb2_7_145m",
         "group": "Analog · Passive LC (LP / HP)",
         "preset_label": "Cheb-II N=7 · 145 MHz VHF LP",
-        "title": "7th-Order 145 MHz VHF Chebyshev-II Lowpass (Rs=60 dB)",
+        "title": "7th-order Chebyshev-II VHF lowpass, 145 MHz (Rs=60 dB)",
         "badge": "VHF Lowpass",
         "summary": (
             "Maximally flat passband with 60 dB equiripple stopband notches synthesized via "
@@ -148,7 +148,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "st_bessel5_1m",
         "group": "Analog · Passive LC (LP / HP)",
         "preset_label": "Singly-Term Bessel N=5 · 1 MHz",
-        "title": "5th-Order 1 MHz Singly-Terminated Bessel LP (Load-Term)",
+        "title": "5th-order singly-terminated Bessel lowpass, 1 MHz (load-term)",
         "badge": "Singly-Term LC",
         "summary": (
             "Linear-phase pulse-shaping Bessel LC ladder driven by a low-impedance voltage source "
@@ -172,7 +172,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "cheb4_742k",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Cheb-I N=4 · 742 kHz IF BP",
-        "title": "4th-Order 742 kHz Chebyshev-I IF Bandpass (50 Ω)",
+        "title": "4th-order Chebyshev-I IF bandpass, 742 kHz (50 Ω)",
         "badge": "IF Bandpass",
         "summary": (
             "IF selectivity bandpass filter spanning 576 kHz to 956 kHz (380 kHz BW) with 0.2 dB "
@@ -196,7 +196,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "coupled_shunt_c_742k",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Cheb-I N=4 · 742 kHz Shunt-C BP",
-        "title": "4th-Order 742 kHz Chebyshev-I Coupled-Resonator Shunt-C BP",
+        "title": "4th-order Chebyshev-I coupled-resonator shunt-C bandpass, 742 kHz",
         "badge": "Coupled Shunt-C",
         "summary": (
             "Identical-inductor 4th-order Chebyshev-I bandpass (f0=742 kHz, BW=380 kHz, Rp=0.2 dB) "
@@ -220,7 +220,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "coupled_series_c_10m7",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Cheb-I N=3 · 10.7 MHz Series-C BP",
-        "title": "3rd-Order 10.7 MHz End-Coupled Series-C RF Bandpass",
+        "title": "3rd-order end-coupled series-C RF bandpass, 10.7 MHz",
         "badge": "Coupled Series-C",
         "summary": (
             "Top-capacitively coupled 10.7 MHz IF bandpass with three identical shunt coils "
@@ -245,7 +245,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "equal_l_bw3_10m7",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "BW N=3 · 10.7 MHz Equal-L BP",
-        "title": "3rd-Order 10.7 MHz Equal-Inductor Norton Bandpass (Balanced)",
+        "title": "3rd-order equal-inductor Norton bandpass, 10.7 MHz (balanced)",
         "badge": "Equal-L Norton",
         "summary": (
             "Exact Norton-transformed Butterworth bandpass where all three coils share one identical "
@@ -269,7 +269,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "bw3_10m7_bp",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Butterworth N=3 · 10.7 MHz BP",
-        "title": "3rd-Order 10.7 MHz FM IF Butterworth Bandpass",
+        "title": "3rd-order Butterworth FM IF bandpass, 10.7 MHz",
         "badge": "FM IF BP",
         "summary": (
             "Classic 10.7 MHz FM receiver intermediate-frequency bandpass (9.7–11.8 MHz) "
@@ -293,7 +293,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "ellip3_fm_bs",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Elliptic N=3 · 88–108 MHz FM BS",
-        "title": "3rd-Order 88–108 MHz FM Broadcast Trap (Elliptic Bandstop)",
+        "title": "3rd-order elliptic FM broadcast trap, 88–108 MHz (bandstop)",
         "badge": "FM Notch Trap",
         "summary": (
             "SDR front-end FM broadcast rejection trap suppressing 88–108 MHz stations by >40 dB "
@@ -317,7 +317,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "cheb3_60hz_bs",
         "group": "Analog · Passive LC (BP / BS)",
         "preset_label": "Cheb-I N=3 · 60 Hz Hum Trap",
-        "title": "3rd-Order 60 Hz Mains Hum Rejection Bandstop (600 Ω)",
+        "title": "3rd-order 60 Hz mains hum rejection bandstop (600 Ω)",
         "badge": "Audio Notch",
         "summary": (
             "600 Ω line-level passive bandstop filter rejecting 55–65 Hz power-line hum "
@@ -342,7 +342,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "active_asym",
         "group": "Analog · Active Op-Amp",
         "preset_label": "Active 3×5 Asym Cheb-II BP",
-        "title": "Active Op-Amp 3×5 Asymmetrical Chebyshev-II Bandpass",
+        "title": "Active op-amp 3×5 asymmetrical Chebyshev-II bandpass",
         "badge": "Active Op-Amp",
         "summary": (
             "Cascaded 3rd-order LP leg and 5th-order HP leg (realized order 8) for unequal upper "
@@ -364,7 +364,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "active_bessel4_20k",
         "group": "Analog · Active Op-Amp",
         "preset_label": "Active Bessel N=4 · 20 kHz Audio",
-        "title": "Active 4th-Order 20 kHz Audio Bessel Lowpass (Linear Phase)",
+        "title": "Active 4th-order Bessel audio lowpass, 20 kHz (linear phase)",
         "badge": "Audio DAC LP",
         "summary": (
             "Two-stage Sallen-Key Bessel reconstruction filter for audio DAC output with "
@@ -385,7 +385,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "active_ellip5_3k4",
         "group": "Analog · Active Op-Amp",
         "preset_label": "Active Elliptic N=5 · 3.4 kHz Voice",
-        "title": "Active 5th-Order 3.4 kHz Voice Anti-Aliasing Elliptic LP",
+        "title": "Active 5th-order elliptic voice anti-aliasing lowpass, 3.4 kHz",
         "badge": "Telecom AA",
         "summary": (
             "Brick-wall telephony anti-aliasing filter (0.2 dB passband ripple, 60 dB stopband) "
@@ -407,7 +407,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "active_leg6_1k",
         "group": "Analog · Active Op-Amp",
         "preset_label": "Active Legendre N=6 · 1 kHz LP",
-        "title": "Active 6th-Order 1 kHz Legendre (Optimum-L) Lowpass",
+        "title": "Active 6th-order Legendre (Optimum-L) lowpass, 1 kHz",
         "badge": "Optimum-L",
         "summary": (
             "Steepest monotonic all-pole roll-off without passband ripple (Papoulis Optimum-L), "
@@ -430,7 +430,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "iir_ellip_8k",
         "group": "Digital · IIR",
         "preset_label": "IIR Elliptic N=5 · 8 kHz LP",
-        "title": "Digital IIR 5th-Order Elliptic Audio Lowpass (fs=48 kHz)",
+        "title": "Digital IIR 5th-order elliptic audio lowpass, 8 kHz (fs=48 kHz)",
         "badge": "Digital IIR",
         "summary": (
             "Prewarped bilinear IIR filter with 8 kHz cutoff at 48 kHz sample rate (0.3 dB ripple, "
@@ -452,7 +452,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "iir_cheb4_voice_bp",
         "group": "Digital · IIR",
         "preset_label": "IIR Cheb-I N=4 · Voice BP",
-        "title": "Digital IIR 4th-Order 300–3400 Hz Speech Bandpass (16 kHz)",
+        "title": "Digital IIR 4th-order speech bandpass, 300–3400 Hz (fs=16 kHz)",
         "badge": "Speech DSP",
         "summary": (
             "Standard narrowband speech channel bandpass filter at 16 kHz sample rate using "
@@ -474,7 +474,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "iir_bw4_matchedz",
         "group": "Digital · IIR",
         "preset_label": "IIR Butterworth N=4 · Matched-Z",
-        "title": "Digital IIR 4th-Order 2 kHz Butterworth LP (Matched-Z)",
+        "title": "Digital IIR 4th-order Butterworth lowpass, 2 kHz (Matched-Z)",
         "badge": "Matched-Z IIR",
         "summary": (
             "Direct s-to-z pole/zero mapping (z = exp(sT)) with Nyquist-bounded gain anchor, "
@@ -497,7 +497,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "fir_kaiser_bp",
         "group": "Digital · FIR",
         "preset_label": "FIR Kaiser 99-Tap BP (3–9 kHz)",
-        "title": "Digital FIR Linear-Phase Kaiser Bandpass (99 Taps)",
+        "title": "Digital FIR linear-phase Kaiser bandpass, 3–9 kHz (99 taps)",
         "badge": "Digital FIR",
         "summary": (
             "Exact linear-phase Type-I windowed-sinc FIR bandpass filter (3–9 kHz at 48 kHz) "
@@ -518,7 +518,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "fir_blackman65_lp",
         "group": "Digital · FIR",
         "preset_label": "FIR Blackman 65-Tap · 4 kHz LP",
-        "title": "Digital FIR 65-Tap Blackman Lowpass (4 kHz, fs=48 kHz)",
+        "title": "Digital FIR Blackman lowpass, 4 kHz (65 taps, fs=48 kHz)",
         "badge": "Low-Sidelobe FIR",
         "summary": (
             "High-attenuation Blackman-windowed linear-phase lowpass filter (~74 dB stopband "
@@ -538,7 +538,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "key": "fir_hamming101_bs",
         "group": "Digital · FIR",
         "preset_label": "FIR Hamming 101-Tap · 4–6 kHz BS",
-        "title": "Digital FIR 101-Tap Hamming Bandstop Notch (4–6 kHz)",
+        "title": "Digital FIR Hamming bandstop notch, 4–6 kHz (101 taps)",
         "badge": "FIR Notch",
         "summary": (
             "Linear-phase Type-I odd-length FIR bandstop suppressing a 4–6 kHz interference "
@@ -559,6 +559,277 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
 
 
 BUILTIN_KEYS: frozenset[str] = frozenset(p["key"] for p in BUILTIN_PRESETS)
+
+PRESET_GROUPS_RU: dict[str, str] = {
+    "Analog · Passive LC (LP / HP)": "Аналог. · Пассивн. LC (ФНЧ / ФВЧ)",
+    "Analog · Passive LC (BP / BS)": "Аналог. · Пассивн. LC (ПФ / РФ)",
+    "Analog · Active Op-Amp": "Аналог. · Активные (ОУ)",
+    "Digital · IIR": "Цифровые · БИХ (IIR)",
+    "Digital · FIR": "Цифровые · КИХ (FIR)",
+    "Custom User Presets": "Пользовательские пресеты",
+}
+
+BUILTIN_PRESETS_RU: dict[str, dict[str, str]] = {
+    "ellip7_58m": {
+        "preset_label": "Эллипт. N=7 · 58 MHz ФНЧ",
+        "title": "Эллиптический ВЧ ФНЧ 7-го порядка, 58 MHz (Q_L=130, Q_C=300)",
+        "badge": "ВЧ пассивн. LC",
+        "summary": (
+            "50 Ω фильтр подавления гармоник, синтезированный точным алгебраическим методом "
+            "Дарлингтона/Фудзисавы. Показывает влияние конечных Q_L=130 и Q_C=300 на скругление "
+            "края полосы и заполнение нулей по сравнению с идеальным наложением S21/S11."
+        ),
+        "specs": "Эллиптический ФНЧ · N=7 · fc=58 MHz · Rp=0.08 dB · Rs=50 dB · R0=50 Ω · Мин. катушек (π) · Q_L=130, Q_C=300",
+    },
+    "bw5_1k": {
+        "preset_label": "Баттерворт N=5 · 1 kHz ФНЧ (E24)",
+        "title": "LC ФНЧ Баттерворта 5-го порядка, 1 kHz (ряд E24)",
+        "badge": "Подбор ряда E",
+        "summary": (
+            "Классический максимально-плоский LC ФНЧ 5-го порядка с округлением номиналов "
+            "катушек и конденсаторов к стандартному ряду IEC 60063 E24."
+        ),
+        "specs": "Баттерворт ФНЧ · N=5 · fc=1 kHz · R0=50 Ω · L: E24 · C: E24",
+    },
+    "cheb5_10m": {
+        "preset_label": "Чебышёв I N=5 · 10 MHz ФНЧ",
+        "title": "КВ ФНЧ Чебышёва I 5-го порядка, 10 MHz (Rp=0.1 dB)",
+        "badge": "КВ ФНЧ",
+        "summary": (
+            "КВ ФНЧ с малыми пульсациями 0.1 dB (50 Ω, Q_L=120) для подавления второй "
+            "гармоники передатчика с хорошим согласованием в полосе пропускания."
+        ),
+        "specs": "Чебышёв I ФНЧ · N=5 · fc=10 MHz · Rp=0.1 dB · R0=50 Ω · Q_L=120",
+    },
+    "ellip5_100m_hp": {
+        "preset_label": "Эллипт. N=5 · 100 MHz ФВЧ",
+        "title": "Эллиптический УКВ ФВЧ 5-го порядка, 100 MHz (Q_L=100, Q_C=250)",
+        "badge": "УКВ ФВЧ",
+        "summary": (
+            "Крутой эллиптический ФВЧ 5-го порядка для подавления помех ниже 100 MHz "
+            "с резонансными нулями передачи и реальными УКВ-потерями Q."
+        ),
+        "specs": "Эллиптический ФВЧ · N=5 · fc=100 MHz · Rp=0.1 dB · Rs=45 dB · R0=50 Ω · Q_L=100, Q_C=250",
+    },
+    "cheb2_7_145m": {
+        "preset_label": "Чебышёв II N=7 · 145 MHz ФНЧ",
+        "title": "УКВ ФНЧ Чебышёва II 7-го порядка, 145 MHz (Rs=60 dB)",
+        "badge": "УКВ ФНЧ",
+        "summary": (
+            "Максимально гладкая полоса пропускания и равноволновое заграждение 60 dB, "
+            "синтезированное методом Дарлингтона — без пульсаций в полосе пропускания."
+        ),
+        "specs": "Чебышёв II ФНЧ · N=7 · fc=145 MHz · Rs=60 dB · R0=50 Ω · Q_L=150, Q_C=300",
+    },
+    "st_bessel5_1m": {
+        "preset_label": "Однонагр. Бессель N=5 · 1 MHz",
+        "title": "Однонагруженный ФНЧ Бесселя 5-го порядка, 1 MHz (нагрузка)",
+        "badge": "Однонагр. LC",
+        "summary": (
+            "Линейно-фазовый импульсный LC-фильтр Бесселя от источника напряжения с нулевым "
+            "импедансом (R_S=0) на нагрузку 50 Ω, синтезированный цепной дробью Кауэра-I."
+        ),
+        "specs": "Бессель ФНЧ · N=5 · fc=1 MHz · Однонагр. (Нагрузка) · R_L=50 Ω",
+    },
+    "cheb4_742k": {
+        "preset_label": "Чебышёв I N=4 · 742 kHz ПФ",
+        "title": "Полосовой фильтр ПЧ Чебышёва I 4-го порядка, 742 kHz (50 Ω)",
+        "badge": "ПФ ПЧ",
+        "summary": (
+            "Полосовой фильтр ПЧ 576–956 kHz (полоса 380 kHz) с пульсациями 0.2 dB "
+            "и реалистичной добротностью катушек Q_L=150."
+        ),
+        "specs": "Чебышёв I ПФ · N=4 · f1=576 kHz · f2=956 kHz · Rp=0.2 dB · R0=50 Ω · Q_L=150",
+    },
+    "coupled_shunt_c_742k": {
+        "preset_label": "Чебышёв I N=4 · 742 kHz Шунт-C",
+        "title": "Полосовой фильтр Чебышёва I 4-го порядка со связью шунт-C, 742 kHz",
+        "badge": "Связь шунт-C",
+        "summary": (
+            "Полосовой фильтр 4-го порядка с одинаковыми катушками (f0=742 kHz, полоса 380 kHz, "
+            "Rp=0.2 dB) на последовательных контурах, связанных шунтовыми конденсаторами."
+        ),
+        "specs": "Чебышёв I ПФ (Шунт-C) · N=4 · 576–956 kHz · Rp=0.2 dB · R0=50 Ω",
+    },
+    "coupled_series_c_10m7": {
+        "preset_label": "Чебышёв I N=3 · 10.7 MHz Посл.-C",
+        "title": "ВЧ ПФ 3-го порядка с ёмкостной связью послед.-C, 10.7 MHz",
+        "badge": "Связь послед.-C",
+        "summary": (
+            "Полосовой фильтр ПЧ 10.7 MHz с верхней ёмкостной связью, тремя одинаковыми "
+            "шунтовыми катушками и входными/выходными ёмкостными инверторами (Q_L=150, Q_C=300)."
+        ),
+        "specs": "Чебышёв I ПФ (Послед.-C, вх/вых C) · N=3 · 10.2–11.2 MHz · Rp=0.2 dB · R0=50 Ω",
+    },
+    "equal_l_bw3_10m7": {
+        "preset_label": "Баттерв. N=3 · 10.7 MHz Равн. L",
+        "title": "Полосовой фильтр Нортона 3-го порядка с равными катушками, 10.7 MHz",
+        "badge": "Нортон (Равн. L)",
+        "summary": (
+            "Точный полосовой фильтр Баттерворта с преобразованием Нортона (все три катушки "
+            "одинаковые, |ΔG_T| < 1e-13 dB) в балансной дифференциальной реализации."
+        ),
+        "specs": "Баттерворт ПФ Равные катушки (Балансный) · N=3 · 9.7–11.8 MHz · R0=50 Ω",
+    },
+    "bw3_10m7_bp": {
+        "preset_label": "Баттерворт N=3 · 10.7 MHz ПФ",
+        "title": "Полосовой фильтр ПЧ ЧМ Баттерворта 3-го порядка, 10.7 MHz",
+        "badge": "ПФ ЧМ ПЧ",
+        "summary": (
+            "Классический фильтр ПЧ 10.7 MHz ЧМ-приёмника (9.7–11.8 MHz) "
+            "с последовательными и параллельными контурами при Q_L=180."
+        ),
+        "specs": "Баттерворт ПФ · N=3 · 9.7–11.8 MHz · R0=50 Ω · Q_L=180",
+    },
+    "ellip3_fm_bs": {
+        "preset_label": "Эллипт. N=3 · 88–108 MHz FM РФ",
+        "title": "Режекторный эллиптический FM-фильтр 3-го порядка, 88–108 MHz",
+        "badge": "Режектор FM",
+        "summary": (
+            "Режекторный фильтр вещательного FM-диапазона для входа SDR-приёмника: "
+            "подавляет станции 88–108 MHz более чем на 40 dB, пропуская КВ и авиадиапазон."
+        ),
+        "specs": "Эллиптический РФ · N=3 · 88–108 MHz · Rp=0.2 dB · Rs=40 dB · R0=50 Ω · Q_L=120, Q_C=300",
+    },
+    "cheb3_60hz_bs": {
+        "preset_label": "Чебышёв I N=3 · 60 Hz Режектор",
+        "title": "Режекторный фильтр сетевого фона 60 Hz 3-го порядка (600 Ω)",
+        "badge": "Аудио-режектор",
+        "summary": (
+            "Линейный пассивный режекторный фильтр 600 Ω для подавления сетевых наводок "
+            "55–65 Hz с крутыми скатами Чебышёва I (Rp=0.5 dB)."
+        ),
+        "specs": "Чебышёв I РФ · N=3 · 55–65 Hz · Rp=0.5 dB · R0=600 Ω",
+    },
+    "active_asym": {
+        "preset_label": "Активн. 3×5 Асим. Чебышёв II ПФ",
+        "title": "Активный асимметричный ПФ 3×5 Чебышёва II на ОУ",
+        "badge": "Активный ОУ",
+        "summary": (
+            "Каскад ФНЧ 3-го порядка и ФВЧ 5-го порядка (реализ. порядок 8) для разной "
+            "крутизны нижнего и верхнего скатов с верифицированным экспортом SPICE."
+        ),
+        "specs": "Чебышёв II асим. ПФ · N=3+5 (8) · 1–3 kHz · Rs=40 dB · Активный каскад (C=10 nF)",
+    },
+    "active_bessel4_20k": {
+        "preset_label": "Активн. Бессель N=4 · 20 kHz Аудио",
+        "title": "Активный аудио-ФНЧ Бесселя 4-го порядка, 20 kHz (лин. фаза)",
+        "badge": "Аудио ЦАП ФНЧ",
+        "summary": (
+            "Двухкаскадный фильтр Саллена–Ки Бесселя для восстановления сигнала ЦАП "
+            "с максимально плоским ГВЗ и почти нулевым выбросом ПХ."
+        ),
+        "specs": "Бессель ФНЧ · N=4 · fc=20 kHz · Каскад Саллена–Ки (C=2.2 nF)",
+    },
+    "active_ellip5_3k4": {
+        "preset_label": "Активн. Эллипт. N=5 · 3.4 kHz Речь",
+        "title": "Активный антиалиасинговый эллиптический ФНЧ 5-го порядка, 3.4 kHz",
+        "badge": "Телеком ФНЧ",
+        "summary": (
+            "Телефонический антиалиасинговый фильтр с крутым спадом (Rp=0.2 dB, Rs=60 dB), "
+            "объединяющий буферизованное RC-звено и активные режекторные биквады."
+        ),
+        "specs": "Эллиптический ФНЧ · N=5 · fc=3.4 kHz · Rp=0.2 dB · Rs=60 dB · Активный каскад (C=10 nF)",
+    },
+    "active_leg6_1k": {
+        "preset_label": "Активн. Лежандр N=6 · 1 kHz ФНЧ",
+        "title": "Активный ФНЧ Лежандра (Optimum-L) 6-го порядка, 1 kHz",
+        "badge": "Optimum-L",
+        "summary": (
+            "Самый крутой монотонный спад без пульсаций в полосе пропускания (Папулис Optimum-L), "
+            "реализованный тремя каскадами Саллена–Ки на ОУ."
+        ),
+        "specs": "Лежандр ФНЧ · N=6 · fc=1 kHz · Каскад Саллена–Ки (C=10 nF)",
+    },
+    "iir_ellip_8k": {
+        "preset_label": "IIR Эллипт. N=5 · 8 kHz ФНЧ",
+        "title": "Цифровой IIR эллиптический аудио-ФНЧ 5-го порядка, 8 kHz (fs=48 kHz)",
+        "badge": "Цифровой IIR",
+        "summary": (
+            "Билинейный БИХ-фильтр с предыскажением частоты среза 8 kHz при fs=48 kHz "
+            "(Rp=0.3 dB, Rs=60 dB). Изучите полюсы и нули внутри единичной окружности z-плоскости."
+        ),
+        "specs": "Цифровой IIR · Эллипт. ФНЧ · N=5 · fc=8 kHz · fs=48 kHz · Билинейн. · Rp=0.3 dB · Rs=60 dB",
+    },
+    "iir_cheb4_voice_bp": {
+        "preset_label": "IIR Чебышёв I N=4 · Речь ПФ",
+        "title": "Цифровой IIR речевой ПФ 4-го порядка, 300–3400 Hz (fs=16 kHz)",
+        "badge": "Речевой ЦОС",
+        "summary": (
+            "Стандартный узкополосный речевой полосовой фильтр на частоте дискретизации 16 kHz "
+            "с билинейным предыскажением и пульсациями 0.5 dB."
+        ),
+        "specs": "Цифровой IIR · Чебышёв I ПФ · N=4 · 300–3400 Hz · fs=16 kHz · Билинейн. · Rp=0.5 dB",
+    },
+    "iir_bw4_matchedz": {
+        "preset_label": "IIR Баттерворт N=4 · Matched-Z",
+        "title": "Цифровой IIR ФНЧ Баттерворта 4-го порядка, 2 kHz (Matched-Z)",
+        "badge": "Matched-Z IIR",
+        "summary": (
+            "Прямое отображение полюсов и нулей s→z (z = exp(sT)) с привязкой усиления, "
+            "позволяющее сравнить matched-z с билинейным преобразованием."
+        ),
+        "specs": "Цифровой IIR · Баттерворт ФНЧ · N=4 · fc=2 kHz · fs=48 kHz · Matched-Z",
+    },
+    "fir_kaiser_bp": {
+        "preset_label": "FIR Кайзер 99 отв. ПФ (3–9 kHz)",
+        "title": "Цифровой линейно-фазовый FIR ПФ Кайзера, 3–9 kHz (99 отводов)",
+        "badge": "Цифровой FIR",
+        "summary": (
+            "Линейно-фазовый КИХ-фильтр I типа (3–9 kHz при fs=48 kHz) с окном Кайзера "
+            "β=6.5 и строго постоянным ГВЗ 49 отсчётов."
+        ),
+        "specs": "Цифровой FIR · ПФ · 99 отводов · 3–9 kHz · fs=48 kHz · Кайзер β=6.5",
+    },
+    "fir_blackman65_lp": {
+        "preset_label": "FIR Блэкман 65 отв. · 4 kHz ФНЧ",
+        "title": "Цифровой FIR ФНЧ Блэкмана, 4 kHz (65 отводов, fs=48 kHz)",
+        "badge": "Низк. лепестки FIR",
+        "summary": (
+            "Линейно-фазовый ФНЧ с окном Блэкмана (подавление ~74 dB, постоянная задержка "
+            "32 отсчёта) для чистой децимации сигнала."
+        ),
+        "specs": "Цифровой FIR · ФНЧ · 65 отводов · fc=4 kHz · fs=48 kHz · Блэкман",
+    },
+    "fir_hamming101_bs": {
+        "preset_label": "FIR Хэмминг 101 отв. · 4–6 kHz РФ",
+        "title": "Цифровой режекторный FIR-фильтр Хэмминга, 4–6 kHz (101 отвод)",
+        "badge": "Режектор FIR",
+        "summary": (
+            "Линейно-фазовый режекторный КИХ-фильтр I типа, подавляющий помеху 4–6 kHz "
+            "без фазовых искажений в остальной части звукового спектра."
+        ),
+        "specs": "Цифровой FIR · РФ · 101 отвод · 4–6 kHz · fs=48 kHz · Хэмминг",
+    },
+}
+
+
+def localize_preset_group(group: str, lang: str = "en") -> str:
+    """Return localized display label for a canonical preset group name."""
+    if str(lang or "en").strip().lower() == "ru":
+        return PRESET_GROUPS_RU.get(group, group)
+    return group
+
+
+def localize_preset(preset: dict[str, Any], lang: str = "en") -> dict[str, Any]:
+    """Return a shallow copy of ``preset`` with localized display text for built-ins.
+
+    Custom user presets are preserved verbatim as entered by the user (only their
+    default category badge/group falls back cleanly).
+    """
+    if str(lang or "en").strip().lower() != "ru":
+        return preset
+    if preset.get("is_user"):
+        out = dict(preset)
+        if out.get("badge") == "User Preset":
+            out["badge"] = "Свой пресет"
+        return out
+    ru = BUILTIN_PRESETS_RU.get(str(preset.get("key", "")))
+    if not ru:
+        return preset
+    out = dict(preset)
+    out.update(ru)
+    return out
 
 
 def is_builtin_preset(key: str | None) -> bool:

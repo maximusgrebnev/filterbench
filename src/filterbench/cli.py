@@ -120,6 +120,14 @@ def _build_parser() -> argparse.ArgumentParser:
                     choices=["E6", "E12", "E24", "E48", "E96"],
                     help="round LC ladder elements to an IEC 60063 series "
                          "and report the re-verified degradation")
+    d.add_argument("--lc-eseries-l", default=None,
+                    choices=["E6", "E12", "E24", "E48", "E96"],
+                    help="round LC inductors to an IEC 60063 series "
+                         "(overrides --lc-eseries for L)")
+    d.add_argument("--lc-eseries-c", default=None,
+                    choices=["E6", "E12", "E24", "E48", "E96"],
+                    help="round LC capacitors to an IEC 60063 series "
+                         "(overrides --lc-eseries for C)")
     d.add_argument("--lc-mc", type=int, default=None, metavar="N",
                     help="run an N-sample element-tolerance Monte-Carlo on "
                          "the LC ladder")
@@ -363,11 +371,18 @@ def _print_finite_q(lad, spec: FilterSpec, q: float | None, f,
         ref = spec.cutoff_hz
         f_probe = ref
         edge = f"fc = {ref:g} Hz"
+    has_ind = any(el.kind.startswith("L") for el in lad.elements)
+    has_cap = any(
+        el.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt")
+        for el in lad.elements
+    )
     q_parts = []
-    if q is not None:
+    if q is not None and has_ind:
         q_parts.append(f"Q_L = {q:g}")
-    if q_cap is not None:
+    if q_cap is not None and has_cap:
         q_parts.append(f"Q_C = {q_cap:g}")
+    if not q_parts:
+        return
     mode_tag = "constant-Q RF model" if freq_dependent else f"at {ref:g} Hz"
     print(f"  finite-Q analysis ({', '.join(q_parts)}, {mode_tag}):")
     if not freq_dependent:
@@ -386,9 +401,24 @@ def _print_finite_q(lad, spec: FilterSpec, q: float | None, f,
           f"({'ok' if pmax <= 1.0 + 1e-9 else 'VIOLATED'})")
 
 
-def _print_eseries(lad, eseries: str) -> None:
+def _print_eseries(
+    lad,
+    eseries: str | None = None,
+    *,
+    series_l: str | None = None,
+    series_c: str | None = None,
+) -> None:
     from .eseries import round_ladder
-    rounded, report = round_ladder(lad, eseries)
+    eff_l = series_l or eseries
+    eff_c = series_c or eseries
+    if eff_l is not None and eff_l == eff_c:
+        rounded, report = round_ladder(lad, eff_l)
+    else:
+        rounded, report = round_ladder(
+            lad,
+            series_l=eff_l or "exact",
+            series_c=eff_c or "exact",
+        )
     print()
     print(report.describe())
 
@@ -436,7 +466,8 @@ def _print_exports(lad, spec: FilterSpec, s2p: str | None,
 
 def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
                  zero_order: tuple[int, ...] | None = None,
-                 r_load: float | None = None):
+                 r_load: float | None = None,
+                 balanced: bool = False):
     """Synthesize and print the odd-n (order 3 / 5 / 7 / 9 / 11) stopband-zero LC ladder
     (elliptic / Chebyshev-II — canonical Cauer resonant LC tank form),
     self-verified by ABCD re-analysis; or print the honest refusal.
@@ -458,6 +489,9 @@ def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
     except StopbandLCError as exc:
         print(f"  LC ladder: {exc}")
         return None
+    if balanced:
+        from .lc_coupled import to_balanced_ladder
+        lad = to_balanced_ladder(lad, True)
     print(lad.describe(approx=approx))
     tgt = stopband_target(spec.order, approx, spec.rp_db, spec.rs_db)
     wc = 2.0 * math.pi * spec.cutoff_hz
@@ -476,7 +510,8 @@ def _stopband_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
 
 
 def _stopband_band_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
-                      r_load: float | None = None):
+                      r_load: float | None = None,
+                      balanced: bool = False):
     """Synthesize and print the odd-n (order 3 / 5) elliptic / Chebyshev-II
     **band** ladder — the LP→BP/BS transform of the stopband-zero π/T
     ladder — self-verified by ABCD re-analysis against the defining band
@@ -500,6 +535,9 @@ def _stopband_band_lc(spec: FilterSpec, r0: float, *, topology: str = "pi",
     except StopbandLCError as exc:
         print(f"  LC ladder: {exc}")
         return None
+    if balanced:
+        from .lc_coupled import to_balanced_ladder
+        lad = to_balanced_ladder(lad, True)
     print(lad.describe(approx=approx))
     err = verify_stopband_band(lad, f, lib, spec.rp_db, spec.rs_db)
     edge_db = -spec.rp_db if spec.approx is Approximation.ELLIPTIC \
@@ -678,7 +716,9 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
               lc_norton: str | None = None,
               lc_pi_to_t: int | None = None,
               lc_t_to_pi: int | None = None,
-              r_load: float | None = None) -> None:
+              r_load: float | None = None,
+              eseries_l: str | None = None,
+              eseries_c: str | None = None) -> None:
     """Print a passive LC ladder (Butterworth / Chebyshev I / Bessel / Gaussian /
     Legendre / Elliptic / Chebyshev II, LP/HP/BP/BS, classical / coupled-resonator /
     equal-inductor / balanced differential), self-verified by ABCD re-analysis."""
@@ -803,12 +843,10 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             print(f"  verified: Darlington spectral factorization + Cauer-I {spec.approx.value} band ladder")
         else:
             sb_topo = topology if topology is not None else "pi"
-            result = _stopband_band_lc(spec, r0, topology=sb_topo, r_load=r_load)
+            result = _stopband_band_lc(spec, r0, topology=sb_topo, r_load=r_load, balanced=balanced)
             if result is None:
                 return
             lad, f = result
-            if balanced:
-                lad = to_balanced_ladder(lad, True)
     elif spec.approx is Approximation.CHEBYSHEV1:
         from .lc_chebyshev import (chebyshev_highpass, chebyshev_lowpass,
                                    verify_chebyshev)
@@ -879,12 +917,10 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         if zero_order_raw:
             z_ord = tuple(int(tok.strip()) for tok in zero_order_raw.split(",") if tok.strip())
         sb_topo = topology if topology is not None else "pi"
-        result = _stopband_lc(spec, r0, topology=sb_topo, zero_order=z_ord, r_load=r_load)
+        result = _stopband_lc(spec, r0, topology=sb_topo, zero_order=z_ord, r_load=r_load, balanced=balanced)
         if result is None:
             return
         lad, f = result
-        if balanced:
-            lad = to_balanced_ladder(lad, True)
 
     if sequence_zeros and spec.approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2):
         from .lc_tuning import sequence_zeros_analyze
@@ -929,13 +965,15 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             print(f"\n  Element split applied (index={parts[0]}, count={parts[1]}):")
             print(lad.describe())
 
+    eff_eseries_l = eseries_l or eseries
+    eff_eseries_c = eseries_c or eseries
     export_lad = lad
     if fit:
         from .lc_tuning import discrete_fit_optimize
         fit_rep = discrete_fit_optimize(
             lad,
-            series_l=eseries or "E12",
-            series_c=fit_c,
+            series_l=eff_eseries_l or "E12",
+            series_c=fit_c or eseries_c,
             q_coil=q, q_cap=q_cap, q_const=q_const,
             dcr_ohm=dcr_ohm, srf_hz=srf_hz, esl_h=esl_h,
         )
@@ -952,8 +990,8 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             export_lad = with_parasitics(export_lad, dcr_ohm=dcr_ohm, srf_hz=srf_hz, esl_h=esl_h)
             print(f"\n  parasitics applied: DCR={dcr_ohm:g} ohm, "
                   f"SRF={srf_hz if srf_hz is not None else 'inf'} Hz, ESL={esl_h:g} H")
-        if eseries is not None:
-            _print_eseries(lad, eseries)
+        if eff_eseries_l is not None or eff_eseries_c is not None:
+            _print_eseries(lad, series_l=eff_eseries_l, series_c=eff_eseries_c)
     if mc is not None:
         _print_mc(export_lad, spec, mc, mc_tol, mc_seed)
     if s2p is not None or spice is not None:
@@ -1031,6 +1069,8 @@ def cmd_design(args: argparse.Namespace) -> int:
             ("--lc-q-cap", args.lc_q_cap is not None),
             ("--lc-q-const", args.lc_q_const),
             ("--lc-eseries", args.lc_eseries is not None),
+            ("--lc-eseries-l", args.lc_eseries_l is not None),
+            ("--lc-eseries-c", args.lc_eseries_c is not None),
             ("--lc-mc", args.lc_mc is not None),
             ("--lc-s2p", args.lc_s2p is not None),
             ("--lc-spice", args.lc_spice is not None),
@@ -1056,6 +1096,8 @@ def cmd_design(args: argparse.Namespace) -> int:
             ("--lc-q", args.lc_q is not None),
             ("--lc-q-cap", args.lc_q_cap is not None),
             ("--lc-eseries", args.lc_eseries is not None),
+            ("--lc-eseries-l", args.lc_eseries_l is not None),
+            ("--lc-eseries-c", args.lc_eseries_c is not None),
             ("--lc-mc", args.lc_mc is not None),
             ("--lc-s2p", args.lc_s2p is not None),
             ("--lc-spice", args.lc_spice is not None),
@@ -1219,7 +1261,9 @@ def cmd_design(args: argparse.Namespace) -> int:
                       fit=args.lc_fit, fit_c=args.lc_fit_c,
                       lc_split=args.lc_split, lc_norton=args.lc_norton,
                       lc_pi_to_t=args.lc_pi_to_t, lc_t_to_pi=args.lc_t_to_pi,
-                      r_load=args.r_load)
+                      r_load=args.r_load,
+                      eseries_l=args.lc_eseries_l,
+                      eseries_c=args.lc_eseries_c)
         except (ValueError, RuntimeError, OSError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 2

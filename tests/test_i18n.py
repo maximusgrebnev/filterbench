@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from filterbench.presets import BUILTIN_PRESETS
+from filterbench.presets import BUILTIN_PRESETS, PRESET_GROUPS, localize_preset, localize_preset_group
 from filterbench.settings import AppSettings, load_settings, save_settings
 from filterbench.ui.component_dialog import ComponentEditDialog, ManagePresetsDialog, SavePresetDialog
 from filterbench.ui.docs_dialog import DocsDialog
@@ -106,13 +106,15 @@ def test_live_en_ru_switching_and_english_invariants(qt_app, tmp_path: Path):
         assert "Звон фильтра" in win.lbl_context_help.text()
         assert "КОНТЕКСТНАЯ СПРАВКА · Звон фильтра (ИХ)" == win.lbl_ctx_title.text()
 
-        # ---- STRICT ENGLISH INVARIANTS ----
-        # 1. Preset names stay in English verbatim
+        # ---- LOCALIZED BUILT-IN PRESETS & STRICT ENGLISH TECHNICAL INVARIANTS ----
+        # 1. Built-in presets & category headers translate cleanly to Russian (custom user presets stay as typed)
         preset_texts = [win.cb_preset.itemText(i) for i in range(win.cb_preset.count())]
         assert preset_texts[0] == "Пользовательский / Вручную"
+        for grp in PRESET_GROUPS[:-1]:
+            assert f"── {localize_preset_group(grp, 'ru')} ──" in preset_texts
         for builtin in BUILTIN_PRESETS[:5]:
-            expected_lbl = builtin.get("preset_label", builtin["title"])
-            assert expected_lbl in preset_texts, f"Preset name altered: {expected_lbl}"
+            ru_lbl = localize_preset(builtin, "ru")["preset_label"]
+            assert ru_lbl in preset_texts, f"Missing RU preset label: {ru_lbl}"
 
         # 2. SI units stay in English
         assert win.sp_cutoff.available_units() == ["mHz", "Hz", "kHz", "MHz", "GHz"]
@@ -140,6 +142,9 @@ def test_live_en_ru_switching_and_english_invariants(qt_app, tmp_path: Path):
         assert win.bom_table.horizontalHeaderItem(2).text() == "Value"
         assert win.lbl_ctx_title.text().startswith("CONTEXT HELP ·")
         assert win.cb_eseries_l.itemText(0) == "Exact (Ideal)"
+        en_preset_texts = [win.cb_preset.itemText(i) for i in range(win.cb_preset.count())]
+        for builtin in BUILTIN_PRESETS[:5]:
+            assert builtin["preset_label"] in en_preset_texts
     finally:
         set_language("en")
         win.close()
@@ -380,7 +385,9 @@ def test_gui_charts_and_summary_zone_live_i18n(qt_app, tmp_path):
         assert "Полярная" in win.canvases["polar"].axes["polar"].get_title()
         assert "Полюсы/нули s-плоскости" in win.canvases["pz"].axes["pz"].get_title()
         assert "Веществ." in win.canvases["pz"].axes["pz"].get_xlabel()
+        assert "рад/с" in win.canvases["pz"].axes["pz"].get_xlabel()
         assert "Мним." in win.canvases["pz"].axes["pz"].get_ylabel()
+        assert "рад/с" in win.canvases["pz"].axes["pz"].get_ylabel()
         assert win.canvases["time"].axes["step"].get_ylabel() == "Переходная х-ка"
         assert win.canvases["time"].axes["impulse"].get_ylabel() == "Импульс / Звон"
         assert win.canvases["time"].axes["impulse"].get_xlabel().startswith("Время (")

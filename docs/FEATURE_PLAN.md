@@ -47,9 +47,9 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ planned · ⛔ out of scope (
 | Chebyshev II | ✅ −Rs band-edge convention (scipy), finite jω zeros, verified |
 | Elliptic | ✅ −Rp passband edge, Landen/jac-sn port, scipy-verified |
 | Bessel | ✅ delay-normalized shape, −3 dB at cutoff (scipy `besselap(norm='mag')`), flat-delay tests |
-| Legendre | ✅ done (e60ec4f — Papoulis "L-optimal" / Monotonic Class L: Bond's integral construction, 17-digit n=3 anchor, L_n(1)=1 ⇒ −3 dB exactly at cutoff, monotone passband, steeper than Butterworth, less delay at the edge than Cheb I; LC ladder honestly refused — spectral factorization unverified) |
+| Legendre | ✅ done (e60ec4f — Papoulis "L-optimal" / Monotonic Class L: Bond's integral construction, 17-digit n=3 anchor, L_n(1)=1 ⇒ −3 dB exactly at cutoff, monotone passband, steeper than Butterworth, less delay at the edge than Cheb I; doubly-terminated Darlington LC ladders + singly-terminated Cauer-I ladders ≤ 25 verified) |
 | Inverse Legendre | ⬜ deferred — requires complex stopband zeros, unrealizable with ideal lossless L/C ladders (active/digital only).  Not shipped without verified synthesis |
-| Gaussian | ✅ done (e60ec4f — poles = LHP sqrt-roots of truncated Maclaurin e^{−x} ("1/√Maclaurin, LHP poles only"); \|H\|² = e^{−w²}+O(w^{2n+2}); −3 dB rescaled to cutoff (→√ln2); HF asymptote n! = Butterworth rate; gentlest roll-off; bounded step ring asserted honestly; LC ladder refused) |
+| Gaussian | ✅ done (e60ec4f — poles = LHP sqrt-roots of truncated Maclaurin e^{−x} ("1/√Maclaurin, LHP poles only"); \|H\|² = e^{−w²}+O(w^{2n+2}); −3 dB rescaled to cutoff (→√ln2); HF asymptote n! = Butterworth rate; gentlest roll-off; bounded step ring asserted honestly; doubly-terminated Darlington LC ladders + singly-terminated Cauer-I ladders ≤ 19 verified) |
 | Transitional / hourglass | ⬜ missing (deferred — niche) |
 | Linear-phase w/ equiripple group delay (delay filters) | ⬜ missing (Tier 2/3) |
 | Custom filters (user S-transform / mag-freq / G-values) | ⬜ missing (designer-facing; Tier 3+) |
@@ -71,9 +71,9 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ planned · ⛔ out of scope (
 | Transfer-function polynomial display (b/a, continuous & discrete) | ✅ done (d012568 — guarded b/a in `core/tf.py`; b/a ↔ zpk round-trip verified) |
 | Time-domain (step / impulse) response | ✅ done (d012568 — `core/timedomain.py`, step/impulse/DC gain, `plot_time_response`, `--time`; step final value = DC gain) |
 | Reflection coefficient / impedance / Smith / polar | ✅ done — S11 / image impedances for LC (ba78e53, ABCD→S11 into R0, unitarity <1e-9); Smith chart + polar display (55ea349 — `smith.py` transforms, `plot_smith_chart`, `plot_polar_response`, GUI Polar tab, `match --smith`) |
-| Cursor data readouts | 🟡 matplotlib toolbar zoom/pan only |
+| Cursor data readouts | ✅ live on-chart snap cursor tracking across Bode / Smith / Polar / P-Z / Time plots + derived special-point callouts (`fc`, notches, `S11 min`, `Peak τ`, ringing metrics) |
 | Transfer-function vectors export (CSV) | ✅ done (d012568 — `FrequencyResponse.to_csv`: f_hz, mag_db, phase_deg, group_delay) |
-| Schematic / circuit display | ⛔ not planned near-term (values in text form cover the verification use case) |
+| Schematic / circuit display | ✅ done — `schematic.py` UI-agnostic IR + interactive `SchematicWidget` (zoom/pan, click-to-edit values & Q synced with BOM, balanced differential & active cascades, vector SVG/PNG & printable multi-page PDF export) |
 | User data analysis | ⬜ planned (Tier 3) |
 
 ### 2.3 Passive LC synthesis & analysis
@@ -81,18 +81,18 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ planned · ⛔ out of scope (
 | Feature | Status |
 |---|---|
 | Butterworth LC ladder LP/HP, doubly terminated | ✅ closed-form g-values, denormalized, ABCD-verified to 1e-13 dB (N=1..8, R0 50–600 Ω, 100 Hz–2.4 GHz) |
-| Chebyshev / elliptic LC ladders | 🟡 Chebyshev-I ✅ (d64ac96 — Cauer spectral-factor extraction, both parities, LP/HP, ABCD-verified ~1e-13 dB; **636adc2 — restructured recursion-primary + artifact gate: no order wall, ships any N with ABCD gate ≤1e-8 dB at every order**).  Elliptic / Chebyshev-II **odd n realizable** (d631ed3 + 0a7c6f9 — corrected theorem: the old "not realizable" claim was an artifact of a wrong component census + optimizer stalls on near-degenerate quadratics + an ω-doubling verification bug; odd n admits a **square** system — k tuned resonators + k+1 pure arms, 3k+1 components — with exact closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃] syntheses, ABCD-verified ~1e-11, LP/HP, CLI-wired (classic resonant LC tank topology).  **Even n structurally impossible** (elliptic: S21(0) = 10^(−Rp/20) ∉ {0,1}; Cheb2: S21(∞) = 10^(−Rs/20) ∉ {0,1} — exact proofs, honest refusals).  **Order 5 realizable** (19c9fb0 — no compact closed form, but the square 5×5 system ships as a deterministic numeric solver: fixed-seed multi-start on the coefficient identity + polish + ABCD engine gate, π + T dual, engine errors 1e-7…1e-11, LP/HP, CLI-wired).  Remaining: n≥7 (full-budget probe floors at ~1e-5 — open question, not proof), band forms (LP→BP transform) |
-| Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I BP/BS, resonators at f0, ABCD-verified ≤1.2e-12 dB for n=1..6 × 3 ripples; even-order load theorem survives the mapping) |
+| Chebyshev / elliptic LC ladders | ✅ Chebyshev-I ✅ (d64ac96 + 636adc2 — recursion-primary + ABCD gate ≤1e-8 dB at arbitrary N, LP/HP/BP/BS, equal & unequal R_S≠R_L).  Elliptic / Chebyshev-II **odd orders N = 3..11** ✅ (exact algebraic Darlington / Fujisawa zero-shifting extraction: min-inductor π and min-capacitor T resonant-arm ladders, LP/HP + Foster-I BP/BS band forms, arbitrary tank zero-sequencing, and unequal R_S≠R_L, ABCD-verified).  **Even n structurally impossible** for doubly-terminated lossless ladders (elliptic: S21(0) = 10^(−Rp/20) ∉ {0,1}; Cheb2: S21(∞) = 10^(−Rs/20) ∉ {0,1} — exact proofs, honest refusals; supported via active op-amp cascades) |
+| Band LC ladders (LP→BP/BS element transforms) | ✅ done (19f0576 — `lc_band.py`: Butterworth + Chebyshev-I + Elliptic + Chebyshev-II + Bessel/Gaussian/Legendre BP/BS, resonators at f0, ABCD-verified) |
 | Singly-terminated / equally-terminated variants | ✅ done (9e0f0cb — `singly_terminated.py`: Cauer method I, load/source/current × Butterworth LP/HP/BP/BS; 956379b + 4f73573 — Chebyshev-I all responses, DC theorem refuses even N by name; **a5894fc — ceiling odd N ≤ 33 via sorted factor-tree spectral factor**, worst 2.2e-4 dB, N=35+ refused with measured numbers; **f5f9b76 — Bessel ≤ 21 / Gaussian ≤ 19 / Legendre ≤ 25**, all-pole families with P(0)=1 at every order (no parity constraint), measured ceilings with structural wall anatomy, worst fidelity Legendre 8.0e-8 dB).  Equally-terminated = current-driven mode ✅; other families ✅; complex terminations open |
 | Diplexers / triplexers | ⬜ missing (Tier 2/3) |
-| Coupled-resonator / tubular / cross-coupled / quadruplet / zigzag BP | ⬜ missing (Tier 3 — coupling-matrix synthesis) |
-| Finite-Q analysis (coil Q as series R) | ✅ done (ba78e53 — `LCElement.r_series` + `with_coil_q`; Q→∞ recovers the ideal ladder <1e-6 dB; passivity G_T+|S11|²≤1) |
+| Coupled-resonator / equal-inductor BP | ✅ done (`lc_coupled.py`: wideband shunt-C & series-C coupled-resonator BP via Orchard–Temes Darlington + Capacitive T-Norton, optional end-coupled target L selection, and equal-inductor Norton BP, ABCD-verified < 1e-12 dB; cross-coupled / quadruplet / zigzag remain Tier 3) |
+| Finite-Q analysis (coil Q_L & cap Q_C) | ✅ done (`LCElement.r_series` + `with_component_q`: Constant-Q RF and fixed-f0 ESR models for both coils and capacitors; Q→∞ recovers ideal ladder <1e-6 dB; passivity G_T+|S11|²≤1) |
 | Sensitivity & Monte-Carlo (element tolerance yield) | ✅ done (42967d2 — `montecarlo.py` central-difference sensitivity + full non-linear MC yield; zero-tol = nominal exactly) |
-| Part tolerances / E-series selection | ✅ done (f64ac54 — `eseries.py` IEC 60063 tables, `round_ladder` degradation report, fc-shift bisection) |
-| Element splitting/balancing, negative elements | 🟡 splitting ✅ (089b10f — `split_element`: n identical arms sharing the immittance, S-identical <1e-13; composites refused).  Balancing + negative-element *display* open — Norton absorbs negatives where realizable and refuses otherwise (089b10f) |
-| Norton / π / T / Kuroda / Richards / LC transforms | 🟡 Norton ✅ + π↔T ✅ + scaling ✅ (089b10f — `lc_transforms.py`: `norton_transform` both sides, `pi_to_t`/`t_to_pi` star-delta, `scale_impedance`/`scale_frequency`; ABCD theorem M'=[[A/n,nB],[C/n,nD]] ⇒ S11/S21/G_T pointwise identical, G3OTK published anchor exact; Kuroda/Richards **open** — need distributed TL resonators/90° segments, outside the lumped chain model) |
+| Part tolerances / E-series selection | ✅ done (f64ac54 — `eseries.py` IEC 60063 tables `E6`–`E96`, independent L/C snapping, `round_ladder` degradation report, plus Discrete Fit optimizer in `lc_tuning.py`) |
+| Element splitting/balancing, negative elements | ✅ splitting ✅ (`split_element` for both L and C, S-identical <1e-13) + balanced differential mode ✅ (`to_balanced_ladder`: splits series arms Z/2 across +/− rails).  Norton absorbs negative elements where realizable and refuses otherwise |
+| Norton / π / T / Kuroda / Richards / LC transforms | 🟡 Norton ✅ + π↔T ✅ + scaling ✅ + split ✅ (interactive GUI `LCTransformsDialog` + `lc_transforms.py`: `norton_transform` both sides, `pi_to_t`/`t_to_pi` star-delta, `scale_impedance`/`scale_frequency`; ABCD theorem exact; Kuroda/Richards **open** — distributed TL resonators) |
 | Complex terminations | ⬜ missing (Tier 2) |
-| Parasitic models (lead L, shunt C, node C) | 🟡 engine supports arbitrary RLC branches; no curated models yet |
+| Parasitic models (DCR, SRF, ESL) | ✅ done (`with_parasitics`: inductor DCR, coil SRF self-capacitance, capacitor ESL wired through ABCD engine, GUI, CLI, and SPICE/PDF reports) |
 | S-parameter / SPICE import-export, Touchstone | ✅ export + import — export (c4e8ec8 — `.s2p` column-major 2-port + SPICE netlist for LC ladders); import (656ef53 — v1 reader: RI/MA/DB × HZ/KHZ/MHZ/GHZ, spec-verified column-major 2-port order, honest refusal of v2 / ≥3-port / malformed; `filterbench s2p` inspect CLI) |
 | Proprietary vendor component libraries / 3D EM tool plugins | ⛔ out of scope (third-party ecosystems) |
 
@@ -182,19 +182,16 @@ defining property always (edge exactness, stability, symmetry, limits).
    closed-form π [C₁][tank][C₃] / T [L₁][slc][L₃], ABCD-verified ~1e-11,
    LP/HP, CLI resonant LC tank).  **Even n: structural impossibility
    proven** (elliptic DC 10^(−Rp/20) ∉ {0,1}; Cheb2 HF 10^(−Rs/20) ∉ {0,1}
-   — exact, not search residuals).  **Order 5 ✅** (19c9fb0 — square 5×5
-   system, no compact closed form; ships as a deterministic numeric solver:
-   fixed-seed multi-start + polish + ABCD engine gate, both tuning
-   assignments, π + T via the impedance dual, engine errors 1e-7…1e-11,
-   LP/HP, CLI-wired).  **Order ≥ 7: does not converge** within the
-   deterministic start budget (full-budget probe floors at ~1e-5, both
-   assignments, two seeds) — reported as an open question, never as a
-   proof.  **Band forms ✅** (57b1b9e + 0228f7a — `band_transform` accepts
+   — exact, not search residuals).  **Orders 5..11 ✅** (upgraded from numeric
+   multi-start to exact algebraic Darlington / Fujisawa zero-shifting extraction
+   in `lc_elliptic.py`: ships odd orders `N = 3..11`, both π & T duals,
+   arbitrary tank zero-sequencing, and unequal `R_S ≠ R_L`, ABCD-verified).
+   **Band forms ✅** (57b1b9e + 0228f7a — `band_transform` accepts
    resonant-arm prototypes: a tank/slc tuned to w_z becomes a Foster-I pair
    ringing at the band images w± of w_z (p1·p2 = w0², interlacing ⇒ passive);
    public `stopband_band_ladder` + `verify_stopband_band`, composition-
    verified ≤1.8e-10 dB, CLI-wired).  Remaining: Bridged-T (non-chain, out
-   of model), n≥7 (open question).
+   of model), orders N ≥ 13.
 10. **Band LC ladders** via LP→BP/BS element transformations.  → ✅
     (19f0576 — Butterworth / Chebyshev-I BP/BS, closed-form element maps,
     verify_band in the log domain; resonant-arm prototypes extended it to

@@ -21,7 +21,12 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..presets import BUILTIN_PRESETS, grouped_presets
+from ..presets import (
+    BUILTIN_PRESETS,
+    grouped_presets,
+    localize_preset,
+    localize_preset_group,
+)
 from .controls import CleanComboBox, disable_wheel_scroll
 from .i18n import (
     docs_batch_production_ru,
@@ -630,7 +635,7 @@ class DocsDialog(QDialog):
         self.cb_ex_filter = CleanComboBox(tab)
         self.cb_ex_filter.addItem(tr("All Categories", self._language), None)
         for grp, _items in grouped_presets(self._user_presets_path):
-            self.cb_ex_filter.addItem(grp, grp)
+            self.cb_ex_filter.addItem(localize_preset_group(grp, self._language), grp)
         self.cb_ex_filter.currentIndexChanged.connect(self._rebuild_example_cards)
         filter_row.addWidget(self.cb_ex_filter)
         filter_row.addStretch(1)
@@ -654,14 +659,16 @@ class DocsDialog(QDialog):
 
         self._example_buttons = {}
         self._delete_buttons = {}
+        lang = self._language
         for grp_name, items in grouped_presets(self._user_presets_path):
             if selected_group is not None and grp_name != selected_group:
                 continue
-            hdr = QLabel(grp_name.upper(), container)
+            hdr = QLabel(localize_preset_group(grp_name, lang).upper(), container)
             hdr.setObjectName("PaneTitle")
             vlay.addWidget(hdr)
 
             for ex in items:
+                ex_loc = localize_preset(ex, lang)
                 card = QFrame(container)
                 card.setObjectName("ExampleCard")
                 clay = QVBoxLayout(card)
@@ -669,22 +676,22 @@ class DocsDialog(QDialog):
                 clay.setSpacing(5)
 
                 head = QHBoxLayout()
-                lbl_t = QLabel(f"<b>{html.escape(ex['title'])}</b>", card)
+                lbl_t = QLabel(f"<b>{html.escape(ex_loc['title'])}</b>", card)
                 lbl_t.setWordWrap(True)
-                lbl_b = QLabel(ex.get("badge", "Preset"), card)
+                lbl_b = QLabel(ex_loc.get("badge", "Preset"), card)
                 lbl_b.setObjectName("BrandBadge")
                 head.addWidget(lbl_t, 1)
                 head.addWidget(lbl_b)
                 clay.addLayout(head)
 
-                if ex.get("summary"):
-                    lbl_s = QLabel(ex["summary"], card)
+                if ex_loc.get("summary"):
+                    lbl_s = QLabel(ex_loc["summary"], card)
                     lbl_s.setWordWrap(True)
                     clay.addWidget(lbl_s)
 
-                if ex.get("specs"):
-                    specs_lbl = tr("Specs:", self._language)
-                    lbl_sp = QLabel(f"<b>{html.escape(specs_lbl)}</b> {html.escape(ex['specs'])}", card)
+                if ex_loc.get("specs"):
+                    specs_lbl = tr("Specs:", lang)
+                    lbl_sp = QLabel(f"<b>{html.escape(specs_lbl)}</b> {html.escape(ex_loc['specs'])}", card)
                     lbl_sp.setObjectName("MutedLabel")
                     lbl_sp.setWordWrap(True)
                     clay.addWidget(lbl_sp)
@@ -732,7 +739,7 @@ class DocsDialog(QDialog):
         self.cb_ex_filter.clear()
         self.cb_ex_filter.addItem(tr("All Categories", self._language), None)
         for grp, _items in grouped_presets(self._user_presets_path):
-            self.cb_ex_filter.addItem(grp, grp)
+            self.cb_ex_filter.addItem(localize_preset_group(grp, self._language), grp)
         idx = self.cb_ex_filter.findData(cur)
         self.cb_ex_filter.setCurrentIndex(max(0, idx))
         self.cb_ex_filter.blockSignals(False)

@@ -236,6 +236,8 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Singly Terminated at Source", "Одност. нагрузка (вход)"),
     ("Singly Terminated (Current)", "Одност. нагрузка (ток)"),
     ("Singly Terminated", "Одност. нагрузка"),
+    ("Coupled Shunt-C Verified", "Связ. Шунт C проверено"),
+    ("Coupled Series-C Verified", "Связ. Послед. C проверено"),
     ("Coupled Shunt-C", "Связ. Шунт C"),
     ("Coupled Series-C", "Связ. Послед. C"),
     ("Equal Inductors", "Равные индуктивности"),
@@ -243,6 +245,17 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Active Cascade", "Активный каскад"),
     ("LC Ladder", "LC-цепь"),
     ("ABCD Verified", "ABCD проверено"),
+    ("Darlington Verified", "Дарлингтон проверено"),
+    ("Norton Verified", "Нортон проверено"),
+    ("Cascade Verified", "Каскад проверен"),
+    ("identity:", "тождество:"),
+    ("ST-Load Verified", "Однонагр. (нагр.) проверено"),
+    ("ST-Source Verified", "Однонагр. (ист.) проверено"),
+    ("ST-Current Verified", "Однонагр. (ток) проверено"),
+    ("ST Verified", "Однонагр. проверено"),
+    ("ideal, then Q applied", "идеал, затем учтены Q"),
+    ("then Q applied", "затем учтены Q"),
+    ("ideal:", "идеал:"),
     ("Discrete Fit", "Подбор E"),
     ("LC Transformed", "LC трансформ."),
     ("Manual Tune", "Ручная подстр."),
@@ -251,6 +264,8 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Constant-Q RF", "Пост. Q (ВЧ)"),
     ("Constant-Q", "Пост. Q"),
     ("Fixed-f0 ESR", "Фикс. f0 ESR"),
+    ("[Balanced Differential]", "[Симметричн. дифф.]"),
+    ("Balanced Differential (Z/2 per rail)", "Симметричн. дифф. (Z/2 на шину)"),
     ("Balanced", "Симметричн."),
     ("Topology:", "Топология:"),
     ("Prototype ", "Прототип "),
@@ -313,6 +328,9 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("of impulse energy outside main lobe", "энергии ИХ вне главного лепестка"),
     ("energy", "энергии"),
     ("Severity:", "Уровень:"),
+    ("None (Aperiodic)", "Нет (апериодический)"),
+    ("overshoot", "выброс"),
+    ("(none)", "(нет)"),
     ("Minimal", "Минимальный"),
     ("Moderate", "Умеренный"),
     ("Severe", "Сильный"),
@@ -352,6 +370,17 @@ def _localize_phrase(text: str, lang: str) -> str:
     for en, ru in _RU_PHRASE_REPLACEMENTS:
         if en in out:
             out = out.replace(en, ru)
+    if "then " in out and " applied" in out:
+        out = re.sub(
+            r"then (.+?) applied\b",
+            lambda m: (
+                "затем учтены "
+                + m.group(1)
+                .replace(" & ", " и ")
+                .replace("parasitics", "паразитные пар.")
+            ),
+            out,
+        )
     return out
 
 
@@ -390,6 +419,8 @@ def _localize_network_report(text: str, lang: str) -> str:
             (r"\bShunt C\b", "Паралл. C"),
             (r"\bSeries tank\b", "Послед. контур"),
             (r"\bShunt tank\b", "Паралл. контур"),
+            (r"\(series resonator ×2 rails,", "(послед. резонатор ×2 шины,"),
+            (r"\(series ×2 rails\)", "(послед. ×2 шины)"),
             (r"\(series resonator,", "(послед. резонатор,"),
             (r"\(shunt resonator,", "(паралл. резонатор,"),
             (r"\(series\)", "(послед.)"),
@@ -463,22 +494,52 @@ def _localize_logs(text: str, lang: str) -> str:
             ("Tolerance & Sensitivity Analysis", "Анализ допусков и чувствительности"),
             ("Verification:", "Верификация:"),
             ("Loss model:", "Модель потерь:"),
+            ("Parasitics:", "Паразитные параметры:"),
+            (
+                "Note: printed tank f0 values are bare 1/(2π√LC); plotted fz notches include ESL/SRF parasitics",
+                "Прим.: указанные f0 контуров — расчётные 1/(2π√LC); маркеры fz на графике учитывают паразитные ESL/SRF",
+            ),
+            (
+                "Note: printed tank f0 values are bare 1/(2π√LC); plotted fz notches include ESL parasitics",
+                "Прим.: указанные f0 контуров — расчётные 1/(2π√LC); маркеры fz на графике учитывают паразитную ESL",
+            ),
+            (
+                "Note: printed tank f0 values are bare 1/(2π√LC); plotted fz notches include SRF parasitics",
+                "Прим.: указанные f0 контуров — расчётные 1/(2π√LC); маркеры fz на графике учитывают паразитную SRF",
+            ),
+            ("Balanced Differential mode: series arms split Z/2 across + and − rails", "Симметричный дифф. режим: послед. ветви разделены Z/2 по шинам + и −"),
             ("main peak:", "главный пик:"),
-            ("post-ring 1st lobe:", "послезвон (1-й выброс):"),
-            ("pre-ring 1st lobe:", "предзвон (1-й выброс):"),
+            ("post-ring (1st opposite-polarity lobe):", "послезвон (1-й противофазный лепесток ИХ):"),
+            ("post-ring (1st impulse undershoot):", "послезвон (1-й противофазный лепесток ИХ):"),
+            ("post-ring 1st lobe:", "послезвон (1-й противофазный лепесток ИХ):"),
+            ("pre-ring (1st opposite-polarity lobe):", "предзвон (1-й противофазный лепесток ИХ):"),
+            ("pre-ringing lobe:", "предзвон (1-й противофазный лепесток ИХ):"),
+            ("pre-ring 1st lobe:", "предзвон (1-й лепесток ИХ):"),
             ("of peak", "от пика"),
             ("ringing frequency:", "частота звона:"),
             ("(period ", "(период "),
             ("ringing decay", "затухание звона"),
             ("(duration ", "(длит. "),
+            ("within ±1% threshold", "в пределах порога ±1%"),
+            ("within ±2% threshold", "в пределах порога ±2%"),
+            ("within ±5% threshold", "в пределах порога ±5%"),
             (" cycles)", " циклов)"),
-            ("first undershoot", "1-й выброс"),
+            ("first undershoot", "1-й противофазный лепесток ИХ"),
             ("pre-ringing", "предзвон"),
             ("settling", "установление"),
+            ("Orientation note:", "Прим. по топологии:"),
+            ("forces series-first (T / L-section)", "требует послед. элемент на входе (T / L-звено)"),
+            ("forces shunt-first (π / L-section)", "требует шунт. элемент на входе (π / L-звено)"),
+            ("for passive realizability", "для пассивной реализуемости"),
             ("default", "по умолчанию"),
         ):
             if en_s in ln:
                 ln = ln.replace(en_s, ru_s)
+        ln = re.sub(
+            r"\bPre\s+([0-9.]+%)\s*/\s*Post\s+([0-9.]+%)",
+            r"Предзвон \1 / Послезвон \2",
+            ln,
+        )
         ln = _localize_network_report(ln, lang)
         out_lines.append(ln)
     return "\n".join(out_lines)
@@ -602,7 +663,15 @@ def _time_scale_unit(t_max: float) -> tuple[float, str]:
     return 1e9, "ns"
 
 
-def _omega_scale_unit(max_omega: float) -> tuple[float, str]:
+def _omega_scale_unit(max_omega: float, lang: str = "en") -> tuple[float, str]:
+    if lang == "ru":
+        if max_omega >= 1e9:
+            return 1e9, "Град/с"
+        if max_omega >= 1e6:
+            return 1e6, "Мрад/с"
+        if max_omega >= 1e3:
+            return 1e3, "крад/с"
+        return 1.0, "рад/с"
     if max_omega >= 1e9:
         return 1e9, "Grad/s"
     if max_omega >= 1e6:
@@ -1196,47 +1265,92 @@ def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
     ax_mag.legend(loc=mag_leg_loc, fontsize=8, framealpha=0.92, edgecolor=_PRINT["hairline"])
     _style_print_ax(ax_mag)
 
-    # Derived synthesis special points on printable Bode Magnitude
+    # Derived synthesis special points on printable Bode Magnitude (curve-free placement)
+    use_log_pdf = bool(data.log_freq and len(x) > 0 and np.all(x > 0))
+    if use_log_pdf:
+        ax_mag.set_xscale("log")
+    if len(x) >= 2 and math.isfinite(x[0]) and math.isfinite(x[-1]) and x[-1] > x[0]:
+        ax_mag.set_xlim(float(x[0]), float(x[-1]))
+    from .plotting import FreeSpacePlacer
+
+    fig_w_in, fig_h_in = fig.get_size_inches()
+    pos_m = ax_mag.get_position()
+    placer_pdf = FreeSpacePlacer(
+        ax_mag.get_xlim(),
+        ax_mag.get_ylim(),
+        log_x=use_log_pdf,
+        ax_w_pt=max(180.0, float(pos_m.width) * float(fig_w_in) * 72.0),
+        ax_h_pt=max(80.0, float(pos_m.height) * float(fig_h_in) * 72.0),
+    )
+    placer_pdf.add_curve(x, data.s21_db, weight=1.0)
+    if data.s11_db is not None:
+        placer_pdf.add_curve(x, data.s11_db, weight=1.0)
+    if data.base_s21_db is not None:
+        placer_pdf.add_curve(x, data.base_s21_db, weight=0.45)
+    if data.base_s11_db is not None:
+        placer_pdf.add_curve(x, data.base_s11_db, weight=0.40)
+    placer_pdf.reserve_legend(mag_leg_loc, ax_mag.get_legend_handles_labels()[1], fontsize=8.0)
+    for fc_vl in (data.cutoff_hz, data.cutoff2_hz):
+        if fc_vl and fc_vl > 0:
+            placer_pdf.add_vline(fc_vl / f_div)
+
+    pdf_fc_pt = None
     if data.cutoff_hz and data.cutoff_hz > 0 and data.f_hz[0] <= data.cutoff_hz <= data.f_hz[-1]:
         y_fc = float(np.interp(data.cutoff_hz, data.f_hz, data.s21_db))
         x_fc = data.cutoff_hz / f_div
         if math.isfinite(y_fc):
-            # Pick horizontal side so callout stays well inside the axes borders
-            if data.log_freq and data.f_hz[0] > 0:
-                frac = (math.log10(data.cutoff_hz) - math.log10(data.f_hz[0])) / max(
-                    1e-9, math.log10(data.f_hz[-1]) - math.log10(data.f_hz[0])
-                )
-            else:
-                frac = (data.cutoff_hz - data.f_hz[0]) / max(1e-9, data.f_hz[-1] - data.f_hz[0])
-            fc_dx, fc_ha = (8, "left") if frac < 0.32 else (-8, "right")
-            ax_mag.plot([x_fc], [y_fc], marker="o", ms=5.0, mfc=_PRINT["s21"], mec="#FFFFFF", mew=0.9, zorder=6)
-            ax_mag.annotate(
-                f"fc: {x_fc:.3g} {f_unit} ({y_fc:.1f} dB)",
-                xy=(x_fc, y_fc), xytext=(fc_dx, -14), textcoords="offset points",
-                fontsize=7.2, fontweight="bold", ha=fc_ha, va="top", color=_PRINT["ink"],
-                bbox=dict(boxstyle="round,pad=0.25", facecolor="#FFFFFF", edgecolor=_PRINT["s21"], lw=0.7),
-            )
+            pdf_fc_pt = (x_fc, y_fc)
+            placer_pdf.add_marker(x_fc, y_fc)
+
+    pdf_notches: list[tuple[int, float, float]] = []
     if data.notch_freqs_hz:
+        y_lo_m, y_hi_m = ax_mag.get_ylim()
         for k, fz in enumerate(sorted({z for z in data.notch_freqs_hz if data.f_hz[0] <= z <= data.f_hz[-1]})[:3]):
             xz = fz / f_div
             win = np.abs(data.f_hz - fz) <= 0.06 * fz
             yz = float(np.min(data.s21_db[win])) if np.any(win) else float(np.interp(fz, data.f_hz, data.s21_db))
-            y_lo, y_hi = ax_mag.get_ylim()
-            yp = max(y_lo + 2.0, min(y_hi - 2.0, yz))
-            if data.log_freq and data.f_hz[0] > 0:
-                z_frac = (math.log10(fz) - math.log10(data.f_hz[0])) / max(
-                    1e-9, math.log10(data.f_hz[-1]) - math.log10(data.f_hz[0])
-                )
-            else:
-                z_frac = (fz - data.f_hz[0]) / max(1e-9, data.f_hz[-1] - data.f_hz[0])
-            nz_dx, nz_ha = (-6, "right") if z_frac > 0.78 else (5, "left")
-            ax_mag.plot([xz], [yp], marker="v", ms=5.0, mfc=_PRINT["freq_col"], mec="#FFFFFF", mew=0.8, zorder=6)
-            ax_mag.annotate(
-                f"fz{k + 1}: {xz:.3g} {f_unit}",
-                xy=(xz, yp), xytext=(nz_dx, 10 + (k % 2) * 12), textcoords="offset points",
-                fontsize=7.0, fontweight="bold", ha=nz_ha, va="bottom", color=_PRINT["ink"],
-                bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFFFFF", edgecolor=_PRINT["freq_col"], lw=0.7),
-            )
+            yp = max(y_lo_m + 2.0, min(y_hi_m - 2.0, yz))
+            pdf_notches.append((k, xz, yp))
+            placer_pdf.add_marker(xz, yp)
+
+    u_fc_pdf = placer_pdf.to_uv(pdf_fc_pt[0], pdf_fc_pt[1])[0] if pdf_fc_pt is not None else None
+    if pdf_fc_pt is not None:
+        x_fc, y_fc = pdf_fc_pt
+        fc_txt = f"fc: {x_fc:.3g} {f_unit} ({y_fc:.1f} dB)"
+        xy_fc, tc_fc = placer_pdf.allocate(
+            x_fc, y_fc, fc_txt, fontsize=7.2,
+            prefer_dx=(-0.75 if (u_fc_pdf or 0.5) >= 0.32 else 0.75),
+            prefer_dy=-0.35,
+        )
+        ax_mag.plot([x_fc], [y_fc], marker="o", ms=5.0, mfc=_PRINT["s21"], mec="#FFFFFF", mew=0.9, zorder=6)
+        ax_mag.annotate(
+            fc_txt,
+            xy=(x_fc, y_fc), xytext=xy_fc, textcoords=tc_fc,
+            fontsize=7.2, fontweight="bold", ha="center", va="center", color=_PRINT["ink"],
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="#FFFFFF", edgecolor=_PRINT["s21"], lw=0.7),
+            arrowprops=dict(arrowstyle="-", color=_PRINT["s21"], lw=0.7, alpha=0.8),
+        )
+    for k, xz, yp in pdf_notches:
+        u_z = placer_pdf.to_uv(xz, yp)[0]
+        nz_txt = f"fz{k + 1}: {xz:.3g} {f_unit}"
+        nz_pr = None
+        if u_fc_pdf is not None and u_z >= u_fc_pdf and u_fc_pdf < 0.78:
+            nz_pr = (min(0.80, u_fc_pdf + 0.01), 0.985)
+        elif u_fc_pdf is not None and u_z < u_fc_pdf and u_fc_pdf > 0.22:
+            nz_pr = (0.015, max(0.20, u_fc_pdf - 0.01))
+        xy_nz, tc_nz = placer_pdf.allocate(
+            xz, yp, nz_txt, fontsize=7.0,
+            prefer_dx=(0.45 if u_fc_pdf is None or u_z >= u_fc_pdf else -0.45),
+            prefer_dy=0.55, prefer_u_range=nz_pr,
+        )
+        ax_mag.plot([xz], [yp], marker="v", ms=5.0, mfc=_PRINT["freq_col"], mec="#FFFFFF", mew=0.8, zorder=6)
+        ax_mag.annotate(
+            nz_txt,
+            xy=(xz, yp), xytext=xy_nz, textcoords=tc_nz,
+            fontsize=7.0, fontweight="bold", ha="center", va="center", color=_PRINT["ink"],
+            bbox=dict(boxstyle="round,pad=0.22", facecolor="#FFFFFF", edgecolor=_PRINT["freq_col"], lw=0.7),
+            arrowprops=dict(arrowstyle="-", color=_PRINT["freq_col"], lw=0.7, alpha=0.8),
+        )
 
     if data.base_phase_deg is not None:
         ax_ph.plot(x, data.base_phase_deg, color=_PRINT["base"], lw=1.1, ls="--", label=_pt("base_phase", lang))
@@ -1246,20 +1360,36 @@ def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
     _style_print_ax(ax_ph)
 
     if data.group_delay_s is not None:
-        gd = np.asarray(data.group_delay_s, dtype=float)
-        finite = gd[np.isfinite(gd)]
-        lo = hi = None
-        if finite.size >= 4:
-            lo, hi = np.percentile(finite, [1, 99])
-            gd = np.clip(gd, lo, hi)
-        gd_mul, gd_unit = _delay_scale_unit(gd)
+        from .plotting import apply_group_delay_ylim, passband_freq_mask
+
+        gd_raw = np.asarray(data.group_delay_s, dtype=float)
+        pb_mask = passband_freq_mask(
+            data.f_hz, cutoff_hz=data.cutoff_hz, cutoff2_hz=data.cutoff2_hz, mag_db=data.s21_db
+        )
+        pb_gd = gd_raw[pb_mask]
+        pb_pos = pb_gd[np.isfinite(pb_gd) & (pb_gd >= 0.0)]
+        gd_mul, gd_unit = _delay_scale_unit(pb_pos if pb_pos.size >= 4 else gd_raw)
+        gd_scaled = gd_raw * gd_mul
         if data.base_gd_s is not None:
             bgd = np.asarray(data.base_gd_s, dtype=float)
-            if lo is not None and hi is not None:
-                bgd = np.clip(bgd, lo, hi)
             ax_gd.plot(x, bgd * gd_mul, color=_PRINT["base"], lw=1.1, ls="--", label=_pt("base_delay", lang))
-        ax_gd.plot(x, gd * gd_mul, color=_PRINT["gd"], lw=1.4, label=_pt("delay_ylabel", lang, unit=gd_unit))
+        ax_gd.plot(x, gd_scaled, color=_PRINT["gd"], lw=1.4, label=_pt("delay_ylabel", lang, unit=gd_unit))
         ax_gd.set_ylabel(_pt("delay_ylabel", lang, unit=gd_unit), fontsize=9)
+        fin_gd = gd_scaled[np.isfinite(gd_scaled)]
+        y_min_raw = float(np.min(fin_gd)) if fin_gd.size else 0.0
+        clip_note = (
+            f"↓ Обрезано на нулях (мин: {y_min_raw:.3g} {gd_unit})"
+            if lang == "ru"
+            else f"↓ Clipped at notches (min: {y_min_raw:.3g} {gd_unit})"
+        )
+        if data.log_freq and np.all(x > 0):
+            ax_gd.set_xscale("log")
+        apply_group_delay_ylim(
+            ax_gd, data.f_hz, gd_scaled, data.cutoff_hz,
+            fc2_hz=data.cutoff2_hz, mag_db=data.s21_db,
+            unit=gd_unit, note_text=clip_note, note_loc="bottom_notch",
+            note_bg="#FFFFFF", note_edge=_PRINT["gd"], note_fg=_PRINT["ink"],
+        )
     _style_print_ax(ax_gd)
 
     if data.log_freq and np.all(x > 0):
@@ -1360,7 +1490,7 @@ def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
                 mags.append(float(np.max(np.abs(zeros))))
             if rad:
                 mags.append(float(rad))
-            pz_scale, pz_unit = _omega_scale_unit(max(mags) if mags else 1.0)
+            pz_scale, pz_unit = _omega_scale_unit(max(mags) if mags else 1.0, lang=lang)
 
         p_s = poles / pz_scale
         z_s = zeros / pz_scale

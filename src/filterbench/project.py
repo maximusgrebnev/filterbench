@@ -219,9 +219,9 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
     approx_choices = tuple(a.value for a in Approximation)
     ftype_choices = tuple(f.value for f in FilterType)
 
-    r0_val = _as_finite_float(merged_p["r0"], "params.r0", lo=0.01, hi=1e7)
+    r0_val = _as_finite_float(merged_p["r0"], "params.r0", lo=1e-4, hi=1e7)
     if "r_load" in raw_params and raw_params["r_load"] is not None:
-        r_load_val = _as_finite_float(raw_params["r_load"], "params.r_load", lo=0.01, hi=1e7)
+        r_load_val = _as_finite_float(raw_params["r_load"], "params.r_load", lo=1e-4, hi=1e7)
     else:
         r_load_val = r0_val
     if "r_load_linked" in raw_params:

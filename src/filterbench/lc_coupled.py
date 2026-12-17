@@ -145,7 +145,8 @@ class CoupledResonatorResult:
         if self.swap_end_lc:
             extra.append("Swap-End-LC")
         if self.max_error_db is not None:
-            extra.append(f"exact |ΔG_T|={self.max_error_db:.2e} dB")
+            tag_err = "exact |ΔG_T|" if self.max_error_db < 1e-6 else "|ΔG_T|"
+            extra.append(f"{tag_err}={self.max_error_db:.2e} dB")
         suffix = f" [{', '.join(extra)}]" if extra else ""
         return self.ladder.describe(approx=f"{approx} {tag}{suffix}")
 
@@ -1402,6 +1403,11 @@ def coupled_shunt_c_bandpass(
         band=(f1, f2),
         balanced=bool(balanced),
     )
+    if max_err_out is None:
+        _, s21_chk = ladder_s_params(lad, wn_grid * f0)
+        got_db = 10.0 * np.log10(np.maximum(np.abs(s21_chk) ** 2, 1e-30))
+        tgt_db = 10.0 * np.log10(np.maximum(t_gt_grid, 1e-30))
+        max_err_out = float(np.max(np.abs(got_db - tgt_db)))
     return CoupledResonatorResult(
         ladder=lad,
         coupling_kind="shunt_c",
@@ -1801,6 +1807,11 @@ def coupled_series_c_bandpass(
         band=(f1, f2),
         balanced=bool(balanced),
     )
+    if max_err_out is None:
+        _, s21_chk = ladder_s_params(lad, wn_se_grid * f0)
+        got_db = 10.0 * np.log10(np.maximum(np.abs(s21_chk) ** 2, 1e-30))
+        tgt_db = 10.0 * np.log10(np.maximum(t_gt_se_grid, 1e-30))
+        max_err_out = float(np.max(np.abs(got_db - tgt_db)))
     return CoupledResonatorResult(
         ladder=lad,
         coupling_kind="series_c",

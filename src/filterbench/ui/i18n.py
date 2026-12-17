@@ -308,6 +308,9 @@ UI_RU: dict[str, str] = {
     "Click any component to edit value / Q · Scroll or +/− to zoom": "Кликните по элементу для правки / Q · Колесо или +/− для масштаба",
 
     "ABCD Verified": "ABCD",
+    "Darlington Verified": "Дарлингтон",
+    "Norton Verified": "Нортон",
+    "Coupled LC": "Связан. LC",
     "Discrete Fit": "Подбор E",
     "LC Transformed": "LC-трансф.",
     "Reset BOM": "Сброс BOM",
@@ -370,6 +373,8 @@ UI_RU: dict[str, str] = {
     "Clear Touchstone .s2p overlay": "Убрать наложение Touchstone .s2p",
     "Clear pinned Filter-vs-Filter comparison overlay": "Убрать закреплённую кривую сравнения",
     "Bode:": "Боде:",
+    "Clip GD": "Обрез. ГВЗ",
+    "Clip deep negative finite-Q group-delay spikes at transmission zeros so the passband stays readable (uncheck to inspect full negative spikes)": "Обрезать глубокие отрицательные выбросы ГВЗ на нулях передачи для читаемости полосы (снимите флажок, чтобы увидеть полный выброс)",
     "All": "Все",
     "Mag": "АЧХ",
     "Phase": "ФЧХ",
@@ -515,8 +520,10 @@ UI_RU: dict[str, str] = {
     "Select a custom user-saved preset first. Built-in presets are protected and cannot be removed.": "Сначала выберите пользовательский пресет. Встроенные пресеты защищены от удаления.",
     "Remove custom preset “{title}”?": "Удалить пользовательский пресет «{title}»?",
     "Built-in FilterBench presets are always kept. This only removes your saved custom preset.": "Встроенные пресеты FilterBench сохраняются. Будет удалён только ваш пользовательский пресет.",
+    "Reset stored BOM variants ({items}) and revert to the synthesized {base} circuit?": "Сбросить сохранённые варианты BOM ({items}) и вернуться к синтезированной схеме ({base})?",
     "Reset stored BOM variants ({items}) and revert to the synthesized ABCD Verified circuit?": "Сбросить сохранённые варианты BOM ({items}) и вернуться к синтезированной схеме ABCD?",
     "Manual Edits": "Ручные правки",
+    "BOM reset to {base}": "BOM сброшен к варианту: {base}",
     "BOM reset to ABCD Verified": "BOM сброшен к варианту ABCD",
     "BOM switched to {name}": "Выбран вариант BOM: {name}",
     "Open FilterBench Project": "Открыть проект FilterBench",
@@ -554,6 +561,7 @@ UI_RU: dict[str, str] = {
     "Copied BOM CSV to clipboard": "Таблица BOM (CSV) скопирована в буфер обмена",
     "Copied CLI command to clipboard.": "Команда CLI скопирована в буфер обмена.",
     "Copied App Logs to clipboard.": "Журнал скопирован в буфер обмена.",
+    "Copied Transfer Function to clipboard.": "Передаточная функция скопирована в буфер обмена.",
     "Project saved · {name}": "Проект сохранён · {name}",
     "PDF report exported · {name}": "Отчёт PDF сохранён · {name}",
     "Verified SPICE exported · {name}": "Верифиц. SPICE сохранён · {name}",
@@ -675,6 +683,11 @@ UI_RU: dict[str, str] = {
     "Primary": "Основной",
     "Secondary": "Доп. (контур)",
     "(none available for this topology)": "(недоступно для данной топологии)",
+    "Order adjusted {old} → {new} · {hint}": "Порядок скорректирован {old} → {new} · {hint}",
+    "Order adjusted {old} → {new}": "Порядок скорректирован {old} → {new}",
+    "FIR taps adjusted {old} → {new} · {hint}": "Отводы FIR скорректированы {old} → {new} · {hint}",
+    "FIR taps adjusted {old} → {new}": "Отводы FIR скорректированы {old} → {new}",
+    "Use N={n}": "Исп. N={n}",
 }
 
 
@@ -760,8 +773,11 @@ HELP_RU: dict[str, str] = {
         "или Режекторный (BS)."
     ),
     "order": (
-        "<b>Порядок N</b>: порядок прототипа (1..64). Включите <b>Авто</b> для расчёта "
-        "минимального порядка, удовлетворяющего Rp, Rs и f_stop."
+        "<b>Порядок N</b>: порядок прототипа (1..64), автоматически фильтруется под "
+        "допустимые значения активной топологии (например, нечётные N = 3..11 для "
+        "пассивных LC Эллиптический / Чебышёв II; для чётных и больших N выберите "
+        "«Активный каскад на ОУ»). Включите <b>Авто</b> для расчёта минимального "
+        "порядка, удовлетворяющего Rp, Rs и f_stop."
     ),
     "asym": (
         "<b>Асимметричный полосовой фильтр</b>: независимый каскад ФНЧ (порядок N) · ФВЧ "

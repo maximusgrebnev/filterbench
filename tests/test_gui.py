@@ -100,8 +100,12 @@ def test_fir_mode_and_kaiser_beta_visibility(win):
 def test_fir_even_taps_highpass_shows_error(win):
     _set_domain(win, "fir")
     win.cb_window.setCurrentIndex(win.cb_window.findData("hamming"))
+    # Switching LP(64) -> HP auto-snaps even taps to odd (65)
     win.sp_taps.setValue(64)
     win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.HIGHPASS))
+    assert win.sp_taps.value() == 65
+    # Programmatic even tap count after HP selection still hits the safe red error path
+    win.sp_taps.setValue(64)
     win.on_design()
     assert "red" in win.lbl_info.text()          # error path, no crash
     assert "odd number of taps" in win.lbl_info.text()
@@ -203,10 +207,14 @@ def test_bessel_auto_order_shows_error(win):
 
 def test_bessel_high_order_succeeds_cleanly(win):
     """Exact Bessel root finding lifts the old N>=27 root wall: N=30
-    synthesizes cleanly through the GUI with all 30 poles intact."""
+    synthesizes cleanly in Active Op-Amp mode with all 30 poles intact
+    (while doubly-terminated Bessel LC caps safely at N<=11)."""
     _set_domain(win, "analog")
     win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
     win.ck_auto_order.setChecked(False)
+    assert win.sp_order.maximum() == 11          # DT Bessel LC ceiling
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("active"))
+    assert win.sp_order.maximum() == 64
     win.sp_order.setValue(30)
     win.on_design()
     info = win.lbl_info.text()
@@ -2465,15 +2473,579 @@ def test_s11_deep_left_legend_and_callout_placement(win):
     assert leg_el._loc == 3
 
 
+def test_v3_consolidated_fixes_verify_badge_gd_ylim_ringing_and_topology(win):
+    """Verify single-source verify_label, finite-Q suffix, GD notch clipping, Bessel N=2 ringing, and even-N topology note."""
+    # 1. Bessel N=2 with R_S = 0.01 Ω, R_L = 8 Ω (Darlington unequal-R, even-N forced series-first)
+    win.cb_domain.setCurrentIndex(win.cb_domain.findData("analog"))
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BESSEL))
+    win.cb_type.setCurrentIndex(win.cb_type.findData(FilterType.LOWPASS))
+    win.sp_order.setValue(2)
+    win.sp_cutoff.setValue(1000.0)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.sp_r0.setValue(0.01)
+    win.ck_rl_follow.setChecked(False)
+    win.sp_rl.setValue(8.0)
+    win.ck_ql.setChecked(False)
+    win.ck_qc.setChecked(False)
+    win.on_design()
+
+    # Single-source verify_label: header, schematic doc, BOM switcher button, and logs all report Darlington
+    assert "Darlington Verified" in win.lbl_verify.text()
+    assert "dB)" in win.lbl_verify.text()
+    assert win.btn_var_base.text() == "Darlington Verified"
+    assert win._last_doc is not None and win._last_doc.badge == win.lbl_verify.text()
+    win.set_language("ru", persist=False)
+    assert win.btn_var_base.text() == "Дарлингтон"
+    win.set_language("en", persist=False)
+    assert win.btn_var_base.text() == "Darlington Verified"
+    logs = win.log_view.toPlainText()
+    assert f"Verification: {win.lbl_verify.text()}" in logs
+    # Even-N with R_S < R_L logs orientation note and CLI reflects realized --lc-topology t
+    assert "Orientation note:" in logs
+    assert "--lc-topology t" in win.build_cli_command()
+    # Bessel N=2 ringing: 1st opposite-polarity lobe < 2% -> prints "within ±2% threshold" instead of "~0.0 cycles"
+    assert "post-ring (1st opposite-polarity lobe):" in logs
+    assert "within ±2% threshold" in logs
+    assert "~0.0 cycles" not in logs
+
+    # Restore equal terminations & test Elliptic N=7 with finite Q_L/Q_C
+    win.ck_rl_follow.setChecked(True)
+    win._load_example("ellip7_58m")
+    # Finite Q shows residual + "ideal: ... dB, then Q applied" in header, schematic, and log
+    assert "ideal:" in win.lbl_verify.text() and "then Q applied" in win.lbl_verify.text()
+    assert win._last_doc.badge == win.lbl_verify.text()
+    # Group-delay ylim clips deep negative finite-Q transmission-zero spike so passband plateau stays readable
+    ax_gd = win.canvases["bode"].axes["gd"]
+    ylo, yhi = ax_gd.get_ylim()
+    assert yhi > 0.0 and ylo >= -0.25 * yhi
+    assert any("clipped" in t.get_text().lower() for t in ax_gd.texts)
+
+    # Singly-terminated LC reports ST residual with |H| in header, schematic, and log
+    win._load_example("st_bessel5_1m")
+    assert "ST-Load Verified (|H|," in win.lbl_verify.text()
+    assert "dB)" in win.lbl_verify.text()
+    assert win._last_doc.badge == win.lbl_verify.text()
 
 
+def test_load_rl_full_spinbox_and_decimal_input(win):
+    """Load R_L has full stepper buttons, full width matching Source R_S, and accepts both '.' and ',' decimals."""
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractSpinBox
+
+    win.cb_domain.setCurrentIndex(win.cb_domain.findData("analog"))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.ck_rl_follow.setChecked(False)
+    assert win.sp_rl.isEnabled()
+    assert win.sp_rl.spin.buttonSymbols() != QAbstractSpinBox.NoButtons
+    assert win.sp_rl.spin.decimals() == 6
+
+    # Type decimal with dot '.' directly into Load R_L in Ω
+    win.sp_rl.set_unit("Ω", preserve_value=False)
+    win.sp_rl.spin.selectAll()
+    QTest.keyClicks(win.sp_rl.spin, "12.345")
+    win.sp_rl.spin.interpretText()
+    assert win.sp_rl.value() == pytest.approx(12.345, rel=1e-6)
+
+    # Type small decimal with comma ',' (RU/EU keyboard) directly into Source R_S in Ω
+    win.sp_r0.set_unit("Ω", preserve_value=False)
+    win.sp_r0.spin.selectAll()
+    QTest.keyClicks(win.sp_r0.spin, "0,015")
+    win.sp_r0.spin.interpretText()
+    assert win.sp_r0.value() == pytest.approx(0.015, rel=1e-6)
+
+    # Restore equal terminations cleanly
+    win.sp_r0.setValue(50.0)
+    win.ck_rl_follow.setChecked(True)
 
 
+def test_filtered_order_and_taps_constraints(win, tmp_path):
+    """Order (N) and FIR Taps filter inapplicable values per active Topology / Response."""
+    from PySide6.QtWidgets import QAbstractSpinBox
+    from filterbench.project import load_project, save_project
+
+    # 1. Start on Butterworth LP N=4 (LC π), switch to Elliptic -> auto-snaps 4 -> 5 (odd 3..11)
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.sp_order.setValue(4)
+    assert win.sp_order.value() == 4
+
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    assert win.sp_order.value() == 5
+    assert win.sp_order.minimum() == 3
+    assert win.sp_order.maximum() == 11
+    assert win.sp_order.constraint().parity == "odd"
+
+    # Stepping down / up traverses strictly 3 <-> 5 <-> 7 <-> 9 <-> 11
+    win.sp_order.stepBy(-1)
+    assert win.sp_order.value() == 3
+    assert not (win.sp_order.stepEnabled() & QAbstractSpinBox.StepDownEnabled)
+    assert bool(win.sp_order.stepEnabled() & QAbstractSpinBox.StepUpEnabled)
+    seq = [win.sp_order.value()]
+    for _ in range(5):
+        win.sp_order.stepBy(+1)
+        seq.append(win.sp_order.value())
+    assert seq == [3, 5, 7, 9, 11, 11]
+    assert not (win.sp_order.stepEnabled() & QAbstractSpinBox.StepUpEnabled)
+
+    # Typing an inapplicable even order '4' snaps to '5' on commit & emits valueSnapped
+    snapped_events: list[tuple[int, int]] = []
+    win.sp_order.valueSnapped.connect(lambda a, b: snapped_events.append((a, b)))
+    win.sp_order.lineEdit().setText("4")
+    win.sp_order.commit_pending_edit()
+    assert win.sp_order.value() == 5
+    assert snapped_events and snapped_events[-1] == (4, 5)
+
+    # Typing multi-digit valid odd '11' works cleanly without premature rejection
+    win.sp_order.lineEdit().setText("11")
+    win.sp_order.commit_pending_edit()
+    assert win.sp_order.value() == 11
+
+    # 2. Switching Topology to Active Op-Amp unlocks full 1..64 range (including N=4)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("active"))
+    assert win.sp_order.minimum() == 1 and win.sp_order.maximum() == 64
+    assert win.sp_order.constraint().parity is None
+    win.sp_order.setValue(4)
+    win.on_design()
+    assert win._last_cascade is not None
+    assert "realized order: 4" in win.lbl_info.text()
+
+    # Project save/load round-trip preserves Active Elliptic N=4 without clamping to 5
+    proj_path = tmp_path / "ellip4_active.fbench.json"
+    save_project(win.export_project(), proj_path)
+    win._load_example("ellip7_58m")  # switch away to LC N=7
+    assert win.sp_order.value() == 7
+    assert win.open_project(proj_path)
+    assert win.cb_analog_mode.currentData() == "active"
+    assert win.sp_order.value() == 4
+
+    # Switching back from Active N=4 to LC π auto-snaps 4 -> 5
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    assert win.sp_order.value() == 5
+
+    # 3. Auto-order on Elliptic LC bumps an even auto-order (e.g. N=4) to odd N=5 so LC synthesizes
+    win.sp_cutoff.setValue(1000.0)
+    win.sp_rp.setValue(0.5)
+    win.sp_rs.setValue(40.0)
+    win.sp_fstop.setValue(2000.0)
+    win.ck_auto_order.setChecked(True)
+    win.on_design()
+    assert win._last_lc_real is not None
+    assert win._last_spec.order % 2 == 1 and win._last_spec.order >= 3
+    win.ck_auto_order.setChecked(False)
+
+    # 4. Singly-Terminated Chebyshev-I enforces odd 1..33
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.CHEBYSHEV1))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.sp_order.setValue(4)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("st_load"))
+    assert win.sp_order.value() == 5
+    assert win.sp_order.constraint().parity == "odd" and win.sp_order.maximum() == 33
+
+    # 5. Coupled-Resonator BP enforces N >= 2
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.BANDPASS))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.sp_order.setValue(1)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_coupled_shunt_c"))
+    assert win.sp_order.minimum() == 2 and win.sp_order.value() == 2
+
+    # 6. Digital IIR Elliptic allows even N=4 freely
+    _set_domain(win, "iir")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    assert win.sp_order.minimum() == 1 and win.sp_order.constraint().parity is None
+    win.sp_order.setValue(4)
+    assert win.sp_order.value() == 4
+
+    # 7. Digital FIR HP steps strictly across odd tap counts (63 <-> 65 <-> 67)
+    _set_domain(win, "fir")
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.HIGHPASS))
+    win.sp_taps.setValue(65)
+    win.sp_taps.stepBy(-1)
+    assert win.sp_taps.value() == 63
+    win.sp_taps.stepBy(+2)
+    assert win.sp_taps.value() == 67
+
+    # 8. RU language updates dynamic constraint tooltip cleanly
+    _set_domain(win, "analog")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.set_language("ru")
+    assert "Нечётный N = 3..11" in win.sp_order.toolTip()
+    win.set_language("en")
+    assert "Odd N = 3..11" in win.sp_order.toolTip()
 
 
+def test_ru_ringing_labels_and_present_element_q_only(win):
+    """RU [ЗВОН] translates overshoot / None (Aperiodic) / (none), and loss headers omit unused Q_L/Q_C."""
+    _set_domain(win, "analog")
+    win.set_language("ru")
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.cb_type.setCurrentIndex(list(FilterType).index(FilterType.LOWPASS))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.sp_order.setValue(1)
+    win.sp_cutoff.setValue(58e6)
+    win.ck_ql.setChecked(True)
+    win.sp_ql.setValue(130.0)
+    win.ck_qc.setChecked(True)
+    win.sp_qc.setValue(300.0)
+    win.on_design()
+
+    # 1st-order pi LP has only shunt C -> no Q_L in loss header, info banner, or PDF spec rows
+    log_txt = win.log_view.toPlainText()
+    assert "Модель потерь: Пост. Q (ВЧ) (Q_C=300)" in log_txt
+    assert "Q_L=130" not in log_txt
+    assert "Q_C=300" in win.lbl_info.text() and "Q_L=130" not in win.lbl_info.text()
+
+    # RU [ЗВОН] block has zero English ringing fragments
+    assert "[ЗВОН] 0% выброс" in log_txt
+    assert "Нет (апериодический)" in log_txt
+    assert "(нет)" in log_txt
+    assert "overshoot" not in log_txt
+    assert "None (Aperiodic)" not in log_txt
+    assert "(none)" not in log_txt
+
+    # PDF spec rows omit unused Inductor Q_L and translate None (Aperiodic)
+    pdf = win.build_pdf_report_data(language="ru")
+    spec_dict = dict(pdf.spec_summary)
+    assert "Добротность Q_C" in spec_dict and "Добротность Q_L" not in spec_dict
+    assert "Нет (апериодический)" in spec_dict.get("Звон фильтра", "")
+
+    # 1st-order T LP has only series L -> Q_L=130 only (no Q_C=300)
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_t"))
+    win.on_design()
+    log_tail = "\n".join(win.log_view.toPlainText().splitlines()[-12:])
+    assert "Модель потерь: Пост. Q (ВЧ) (Q_L=130)" in log_tail
+    assert "Q_C=300" not in log_tail
+
+    # 1st-order pi LP with only Q_L enabled (Q_C off) -> no Q applied at all
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    win.ck_qc.setChecked(False)
+    win.on_design()
+    assert "затем учтены Q" not in win.lbl_verify.text()
+
+    # Batch-sweep fixes: coupled series-c end-coupled + finite Q, lowercase проверено,
+    # sign-agnostic opposite-polarity lobe, and localized Предзвон / Послезвон in BP [ЗВОН]
+    n0 = len(win.log_view.toPlainText().splitlines())
+    win._load_example("coupled_shunt_c_742k")
+    log_sh = "\n".join(win.log_view.toPlainText().splitlines()[n0:])
+    assert "Связ. Шунт C проверено (" in log_sh
+    assert "Связ. Шунт C Проверено" not in log_sh
+
+    n1 = len(win.log_view.toPlainText().splitlines())
+    win._load_example("coupled_series_c_10m7")
+    log_se = "\n".join(win.log_view.toPlainText().splitlines()[n1:])
+    assert "Связ. Послед. C проверено (идеал:" in log_se
+    assert "dB, затем учтены Q)" in log_se
+    assert "(идеал: L =" not in log_se
+    assert "Связ. Послед. C Проверено" not in log_se
+    assert "1-й противофазный лепесток ИХ" in log_se
+    assert "1-й отриц. лепесток ИХ" not in log_se
+    if "предзвон (1-й противофазный лепесток ИХ):" in log_se:
+        assert "Предзвон " in log_se and "/ Послезвон " in log_se
+        assert "Pre " not in log_se and "/ Post " not in log_se
+
+    # Active cascade Verification prints explicit polynomial-identity metric label (EN & RU)
+    n2 = len(win.log_view.toPlainText().splitlines())
+    win._load_example("active_bessel4_20k")
+    log_act_ru = "\n".join(win.log_view.toPlainText().splitlines()[n2:])
+    assert "Верификация: ✓ Каскад проверен (тождество:" in log_act_ru
+    assert "✓ Каскад проверен (тождество:" in win.lbl_verify.text()
+
+    # 101-tap Hamming BS FIR reports symmetric pre-ring and post-ring percentages
+    n3 = len(win.log_view.toPlainText().splitlines())
+    win._load_example("fir_hamming101_bs")
+    log_fir_bs = "\n".join(win.log_view.toPlainText().splitlines()[n3:])
+    assert "Предзвон 7.2% / Послезвон 7.2%" in log_fir_bs
+
+    win.set_language("en")
+    win._load_example("active_bessel4_20k")
+    assert "✓ Cascade Verified (identity:" in win.lbl_verify.text()
 
 
+def test_preset_dropdown_cursor_and_copy_toasts(win, qapp):
+    """Preset dropdown places cursor on last applied preset; Copy Log / Copy CLI / Copy TF show toasts."""
+    from filterbench.ui import main_window as mw
+
+    win.show()
+    qapp.processEvents()
+
+    # 1. Applying a preset near the bottom sets last_applied_key & focuses popup cursor on it
+    win._load_example("fir_hamming101_bs")
+    idx_fir = win.cb_preset.findData("fir_hamming101_bs")
+    assert idx_fir > 0
+    assert win.cb_preset.last_applied_key() == "fir_hamming101_bs"
+    assert win.cb_preset.model().index(idx_fir, 0).data(mw._PRESET_ROLE_IS_LAST) is True
+
+    win.cb_preset.showPopup()
+    qapp.processEvents()
+    view = win.cb_preset.view()
+    assert view.currentIndex().row() == idx_fir
+    assert idx_fir in [i.row() for i in view.selectedIndexes()]
+    rect = view.visualRect(win.cb_preset.model().index(idx_fir, 0))
+    assert rect.bottom() <= view.viewport().height()
+    win.cb_preset.hidePopup()
+
+    # Even if closed combo reverts to Custom/Manual (e.g. Undo), popup cursor stays on last applied preset
+    win.cb_preset.blockSignals(True)
+    win.cb_preset.setCurrentIndex(0)
+    win.cb_preset.blockSignals(False)
+    win.cb_preset.showPopup()
+    qapp.processEvents()
+    assert view.currentIndex().row() == idx_fir
+    win.cb_preset.hidePopup()
+
+    # Starting a new project clears last_applied_key
+    win.new_project()
+    assert win.cb_preset.last_applied_key() is None
+
+    # 2. Copy Log, Copy CLI, and Copy TF show brief confirmation toasts in EN and RU
+    win.set_language("en")
+    win.btn_copy_log.click()
+    assert win.toast.isVisible() and "App Logs" in win.toast.message()
+    win.btn_copy_cli.click()
+    assert win.toast.isVisible() and "CLI command" in win.toast.message()
+    win.btn_copy_tf.click()
+    assert win.toast.isVisible() and "Transfer Function" in win.toast.message()
+
+    win.set_language("ru")
+    win.btn_copy_log.click()
+    assert win.toast.isVisible() and "Журнал скопирован" in win.toast.message()
+    win.btn_copy_cli.click()
+    assert win.toast.isVisible() and "Команда CLI скопирована" in win.toast.message()
+    win.btn_copy_tf.click()
+    assert win.toast.isVisible() and "Передаточная функция скопирована" in win.toast.message()
+
+    # 3. Separate L/C E-series emit --lc-eseries-l / --lc-eseries-c and annotate verification suffix
+    win._load_example("ellip7_58m")
+    win.cb_eseries_l.setCurrentIndex(win.cb_eseries_l.findData("E24"))
+    win.cb_eseries_c.setCurrentIndex(win.cb_eseries_c.findData("E48"))
+    n_es = len(win.log_view.toPlainText().splitlines())
+    win.on_design()
+    cli_es = win.build_cli_command()
+    assert "--lc-eseries-l E24" in cli_es and "--lc-eseries-c E48" in cli_es
+    assert "--lc-eseries E24" not in cli_es
+    log_es = "\n".join(win.log_view.toPlainText().splitlines()[n_es:])
+    assert "затем учтены Q и E-series L=E24, C=E48)" in log_es
+    win.set_language("en")
+    assert "then Q & E-series L=E24, C=E48 applied)" in win.lbl_verify.text()
+    # Identical L & C series stay compact (--lc-eseries E24)
+    win.cb_eseries_c.setCurrentIndex(win.cb_eseries_c.findData("E24"))
+    assert "--lc-eseries E24" in win.build_cli_command()
+    win.on_design()
+    assert "then Q & E-series E24 applied)" in win.lbl_verify.text()
+    # E-series only (Q off) still annotates E-series in verification badge
+    win.ck_ql.setChecked(False)
+    win.ck_qc.setChecked(False)
+    win.on_design()
+    assert "then E-series E24 applied)" in win.lbl_verify.text()
+
+    # 4. Balanced mode + E24/E96 + parasitics in RU: per-rail on-series values & localized Parasitics
+    win.set_language("ru")
+    win._load_example("ellip7_58m")
+    win.ck_rl_follow.setChecked(False)
+    win.sp_rl.setValue(75.0)
+    win.ck_balanced.setChecked(True)
+    win.sp_ql.setValue(118.0)
+    win.sp_qc.setValue(306.0)
+    win.ck_parasitics.setChecked(True)
+    win.sp_dcr.setValue(0.01)
+    win.ck_srf.setChecked(True)
+    win.sp_srf.setValue(500e6)
+    win.ck_esl.setChecked(True)
+    win.sp_esl.setValue(50e-12)
+    win.cb_eseries_l.setCurrentIndex(win.cb_eseries_l.findData("E24"))
+    win.cb_eseries_c.setCurrentIndex(win.cb_eseries_c.findData("E96"))
+    n_bal = len(win.log_view.toPlainText().splitlines())
+    win.on_design()
+    log_bal = "\n".join(win.log_view.toPlainText().splitlines()[n_bal:])
+    assert "Паразитные параметры: DCR=10 mΩ, SRF=500 MHz, ESL=50 pH" in log_bal
+    assert "Parasitics:" not in log_bal
+    assert "Симметричный дифф. режим:" in log_bal
+    assert "91 nH || 17.4 pF" in log_bal and "68 nH || 78.7 pF" in log_bal
+    assert "182 nH" not in log_bal and "136 nH" not in log_bal and "39.35 pF" not in log_bal
+    # ESL/SRF parasitic tank-shift note clarifies bare f0 vs plotted fz
+    assert "Прим.: указанные f0 контуров — расчётные 1/(2π√LC); маркеры fz на графике учитывают паразитные ESL/SRF" in log_bal
+
+    # Polar fc callout anchors inward with wrapped angle (never overlapping 0° rim label)
+    ax_pol = win.canvases["polar"].axes["polar"]
+    fc_ann = [t for t in ax_pol.texts if "fc:" in t.get_text()]
+    assert len(fc_ann) == 1
+    assert "∠-369°" not in fc_ann[0].get_text()
+    assert fc_ann[0].get_ha() == "right"
+
+    # P-Z map uses Russian рад/с (Мрад/с) with no rad/s leakage
+    ax_pz = win.canvases["pz"].axes["pz"]
+    assert "Мрад/с" in ax_pz.get_xlabel() and "Мрад/с" in ax_pz.get_ylabel()
+    assert "rad/s" not in ax_pz.get_xlabel() and "rad/s" not in ax_pz.get_ylabel()
+
+    win.set_language("en")
+    assert "Mrad/s" in win.canvases["pz"].axes["pz"].get_xlabel()
+    assert "Note: printed tank f0 values are bare 1/(2π√LC); plotted fz notches include ESL/SRF parasitics" in win.log_view.toPlainText()
 
 
+def test_free_space_placer_avoids_curves_vertical_jumps_and_other_plates():
+    """FreeSpacePlacer avoids curves, steep vertical jumps, and previously placed plates."""
+    import numpy as np
+    from filterbench.plotting import FreeSpacePlacer
+
+    # 1. Steep vertical jump right of anchor -> placer must move to free left side
+    placer = FreeSpacePlacer((5.0, 580.0), (-520.0, 20.0), log_x=True, ax_w_pt=520.0, ax_h_pt=240.0)
+    f = np.geomspace(5.0, 580.0, 400)
+    ph = np.where(f < 70.0, -30.0 - 450.0 * (f / 70.0) ** 2, -180.0)
+    placer.add_curve(f, ph, weight=1.0)
+    (u_c, v_c), tc = placer.allocate(58.0, -352.0, "φ(fc) = -352°")
+    assert tc == "axes fraction"
+    u_a, _ = placer.to_uv(58.0, -352.0)
+    assert u_c < u_a  # moved left into open space, clear of the 70 MHz vertical jump
+
+    # 2. Two closely spaced Smith markers surrounded by center loops -> non-overlapping boxes
+    sm = FreeSpacePlacer((-1.08, 1.08), (-1.08, 1.08), log_x=False, ax_w_pt=320.0, ax_h_pt=320.0)
+    th = np.linspace(0.0, 2.0 * np.pi, 200)
+    sm.add_curve(0.12 * np.cos(th), 0.12 * np.sin(th), weight=1.0)
+    sm.add_marker(0.0, 0.0)
+    sm.add_marker(0.05, 0.19)
+    sm.allocate(0.0, 0.0, "Best Match (VSWR 1.01)", prefer_dx=-0.45, prefer_dy=-0.55)
+    sm.allocate(0.05, 0.19, "fc (58 MHz)", prefer_dx=-0.45, prefer_dy=0.55)
+    assert len(sm.occupied) == 2
+    a0, b0, a1, b1 = sm.occupied[0]
+    c0, d0, c1, d1 = sm.occupied[1]
+    assert (a1 <= c0) or (c1 <= a0) or (b1 <= d0) or (d1 <= b0)
+
+
+def test_point_plates_free_space_zero_overlap_across_charts(win):
+    """Point plates on Bode, Smith, and Time charts avoid each other and plotted trace lines."""
+    import numpy as np
+    from matplotlib.text import Annotation
+
+    def _plate_bboxes(ax, renderer):
+        boxes = []
+        for t in ax.texts:
+            if not t.get_visible() or not t.get_text().strip():
+                continue
+            patch = t.get_bbox_patch()
+            if patch is None:
+                continue
+            bb = patch.get_window_extent(renderer)
+            if bb.width > 1.0 and bb.height > 1.0:
+                boxes.append((t.get_text(), bb))
+        return boxes
+
+    def _assert_no_box_overlaps(boxes, label):
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                t1, b1 = boxes[i]
+                t2, b2 = boxes[j]
+                ov_x = min(b1.x1, b2.x1) - max(b1.x0, b2.x0)
+                ov_y = min(b1.y1, b2.y1) - max(b1.y0, b2.y0)
+                assert not (ov_x > 1.0 and ov_y > 1.0), (
+                    f"{label}: overlapping boxes {t1!r} and {t2!r} (ov={ov_x:.1f}x{ov_y:.1f}px)"
+                )
+
+    def _assert_plates_clear_of_lines(ax, renderer, lines, label, *, exclude_substr=()):
+        for t in ax.texts:
+            if not isinstance(t, Annotation) or not t.get_visible() or not t.get_text().strip():
+                continue
+            if any(s in t.get_text() for s in exclude_substr):
+                continue
+            patch = t.get_bbox_patch()
+            if patch is None:
+                continue
+            bb = patch.get_window_extent(renderer)
+            for ln in lines:
+                xd = np.asarray(ln.get_xdata(), dtype=float)
+                yd = np.asarray(ln.get_ydata(), dtype=float)
+                if xd.size < 4:
+                    continue
+                fin = np.isfinite(xd) & np.isfinite(yd)
+                if ax.get_xscale() == "log":
+                    fin &= xd > 0.0
+                if not np.any(fin):
+                    continue
+                disp = ax.transData.transform(np.column_stack([xd[fin], yd[fin]]))
+                inside = (
+                    (disp[:, 0] > bb.x0 + 1.0) & (disp[:, 0] < bb.x1 - 1.0)
+                    & (disp[:, 1] > bb.y0 + 1.0) & (disp[:, 1] < bb.y1 - 1.0)
+                )
+                assert not np.any(inside), (
+                    f"{label}: plate {t.get_text()!r} overlaps line {ln.get_label()!r} ({int(np.sum(inside))} pts)"
+                )
+
+    win.set_language("en", persist=False)
+    win._load_example("ellip7_58m")
+    win.ck_balanced.setChecked(True)
+    win.ck_ql.setChecked(True)
+    win.sp_ql.setValue(130.0)
+    win.ck_qc.setChecked(True)
+    win.sp_qc.setValue(300.0)
+    win.ck_parasitics.setChecked(True)
+    win.sp_dcr.setValue(0.01)
+    win.ck_srf.setChecked(True)
+    win.sp_srf.setValue(500e6)
+    win.ck_esl.setChecked(True)
+    win.sp_esl.setValue(50e-12)
+    win.on_design()
+
+    # 1. Bode Mag: fc, S11 min, fz1..fz3 clear of each other and S21/S11 traces
+    win._set_bode_view("mag", mark_dirty=False)
+    cv_bode = win.canvases["bode"]
+    cv_bode.fig.set_size_inches(8.5, 4.5, forward=False)
+    cv_bode.draw()
+    r_b = cv_bode.fig.canvas.get_renderer()
+    ax_mag = cv_bode.axes["mag"]
+    mag_boxes = _plate_bboxes(ax_mag, r_b)
+    assert len(mag_boxes) >= 5
+    _assert_no_box_overlaps(mag_boxes, "Bode Mag")
+    primary_mag = [ln for ln in ax_mag.get_lines() if ln.get_label() in ("S21 (dB)", "S11 (dB)")]
+    _assert_plates_clear_of_lines(ax_mag, r_b, primary_mag, "Bode Mag")
+
+    # 2. Bode Phase: φ(fc) clear of phase trace & vertical phase jumps
+    win._set_bode_view("phase", mark_dirty=False)
+    cv_bode.fig.set_size_inches(8.5, 4.5, forward=False)
+    cv_bode.draw()
+    r_p = cv_bode.fig.canvas.get_renderer()
+    ax_ph = cv_bode.axes["phase"]
+    primary_ph = [ln for ln in ax_ph.get_lines() if "Phase (deg)" in ln.get_label()]
+    _assert_plates_clear_of_lines(ax_ph, r_p, primary_ph, "Bode Phase")
+
+    # 3. Bode Delay: Peak τ clear of delay curve; Clipped badge remains at bottom
+    win._set_bode_view("gd", mark_dirty=False)
+    cv_bode.fig.set_size_inches(8.5, 4.5, forward=False)
+    cv_bode.draw()
+    r_d = cv_bode.fig.canvas.get_renderer()
+    ax_gd = cv_bode.axes["gd"]
+    primary_gd = [ln for ln in ax_gd.get_lines() if "Group Delay" in ln.get_label()]
+    _assert_plates_clear_of_lines(ax_gd, r_d, primary_gd, "Bode Delay")
+    assert any("Clipped at notches" in t.get_text() for t in ax_gd.texts)
+
+    # 4. Smith Chart: Best Match & fc non-overlapping and clear of S11 flower loops
+    cv_sm = win.canvases["smith"]
+    cv_sm.fig.set_size_inches(8.5, 4.8, forward=False)
+    cv_sm.draw()
+    r_s = cv_sm.fig.canvas.get_renderer()
+    ax_sm = cv_sm.axes["smith"]
+    sm_boxes = _plate_bboxes(ax_sm, r_s)
+    assert len(sm_boxes) == 2
+    _assert_no_box_overlaps(sm_boxes, "Smith")
+    primary_sm = [ln for ln in ax_sm.get_lines() if ln.get_label() == "S11"]
+    _assert_plates_clear_of_lines(ax_sm, r_s, primary_sm, "Smith")
+
+    # 5. Time & Ringing: Step Peak & Impulse Peak / 1st Ring / summary cards clear of curves & each other
+    cv_tm = win.canvases["time"]
+    cv_tm.fig.set_size_inches(8.5, 4.8, forward=False)
+    cv_tm.draw()
+    r_t = cv_tm.fig.canvas.get_renderer()
+    ax_step = cv_tm.axes["step"]
+    ax_imp = cv_tm.axes["impulse"]
+    _assert_no_box_overlaps(_plate_bboxes(ax_step, r_t), "Time Step")
+    _assert_no_box_overlaps(_plate_bboxes(ax_imp, r_t), "Time Impulse")
+    _assert_plates_clear_of_lines(
+        ax_step, r_t, [ln for ln in ax_step.get_lines() if "Active Step" in ln.get_label()], "Time Step"
+    )
+    _assert_plates_clear_of_lines(
+        ax_imp, r_t, [ln for ln in ax_imp.get_lines() if "Impulse" in ln.get_label()], "Time Impulse"
+    )
 
 
