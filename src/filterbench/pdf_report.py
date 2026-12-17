@@ -451,6 +451,10 @@ def _localize_network_report(text: str, lang: str) -> str:
                 r"\1 одинак. катушки L = \2(естеств. L = \3)",
             ),
             (
+                r"Synthesized new (.+?) baseline \(previous Discrete Fit / LC Transformed BOMs remain stored until Reset BOM\)",
+                r"Синтезирован новый базовый вариант «\1» (предыдущие BOM «Подбор E» / «LC трансформ.» сохраняются до «Сброс BOM»)",
+            ),
+            (
                 r"Active E-series rounding \(([^)]+)\):",
                 r"Подбор ряда E для активн. схемы (\1):",
             ),
@@ -495,12 +499,14 @@ def _localize_network_report(text: str, lang: str) -> str:
                 "прим.: S-параметры / G_T не определены для однонагруженных цепей; проверяемая метрика —",
             ),
             (r"\(at cutoff\)", "(на частоте среза)"),
+            (r"\(bilinear, prewarped\)", "(билинейн., с преддыск.)"),
             (r"\(LP·HP cascade\)", "(каскад ФНЧ·ФВЧ)"),
             (r"\(band edge = -Rs point\)", "(граница полосы = точка −Rs)"),
             (r"\bdB/leg\b", "dB/звено"),
             (r"\(origin zero\)", "(ноль на DC)"),
             (r"\bprototype N=", "прототип N="),
             (r"\bE-series snapping\b", "Подбор ряда E"),
+            (r"\bE-series\b", "ряд E"),
             (r"\bmax Δ =", "макс. Δ ="),
             (r"\bpassband Δ =", "в полосе Δ ="),
             (r"\bstage (\d+):", r"каскад \1:"),
@@ -595,6 +601,11 @@ def _localize_logs(text: str, lang: str) -> str:
                 if _en_t and _ru_t and _en_t in ln:
                     ln = ln.replace(_en_t, _ru_t, 1)
                     break
+        ln = re.sub(
+            r"Synthesized new (.+?) baseline \(previous Discrete Fit / LC Transformed BOMs remain stored until Reset BOM\)",
+            r"Синтезирован новый базовый вариант «\1» (предыдущие BOM «Подбор E» / «LC трансформ.» сохраняются до «Сброс BOM»)",
+            ln,
+        )
         for en_s, ru_s in (
             ("Created new project workspace", "Создан новый проект"),
             ("Opened workspace", "Открыт проект"),

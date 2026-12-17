@@ -198,7 +198,7 @@ class LCElement:
         if self.q_cap is not None and self.q_freq_dependent:
             base += f", Q_C = {self.q_cap:g}"
         if self.dcr_ohm != 0.0:
-            base += f", DCR = {self.dcr_ohm * z_scale:,.4g} Ω"
+            base += f", DCR = {_si(self.dcr_ohm * z_scale, 'Ω')}"
         if self.srf_hz is not None:
             base += f", SRF = {_si(self.srf_hz, 'Hz')}"
         if self.esl_h != 0.0:

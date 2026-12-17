@@ -217,3 +217,32 @@ def test_discrete_fit_report_flags_s11_reflection_tradeoff():
     assert "reflection trade-off: +4.46 dB worse for S21 fit" in txt
     assert "Max Notch Freq Error: 1.25%  ->  0.10%" in txt
 
+
+def test_chebyshev2_passband_uses_minus3db_edge_not_stopband_edge():
+    """Chebyshev-II cutoff_hz is the -Rs stopband edge; Discrete Fit and E-series must
+    evaluate passband |S21| and |S11| inside the true -3 dB passband, not the -50 dB skirt."""
+    from filterbench.eseries import round_ladder
+    from filterbench.lc import with_parasitics
+    from filterbench.lc_coupled import to_balanced_ladder
+    from filterbench.lc_elliptic import stopband_lc_ladder
+    from filterbench.lc_tuning import discrete_fit_optimize
+
+    lad = stopband_lc_ladder(7, "chebyshev2", "lowpass", 50.0, 145e6, 0.5, 60.0, topology="pi")
+
+    # E-series passband report evaluates [0.2*f3dB .. f3dB] instead of probing up to the -60 dB edge
+    _, es_rep = round_ladder(lad, series_l="E12", series_c="E24")
+    assert es_rep.passband_region == "0.2f3dB..f3dB"
+    assert es_rep.passband_max_delta_db < 3.0
+
+    # Discrete Fit reports real passband return loss (< -6 dB, never -0.00 dB) and improves both S21 and S11
+    fit_rep = discrete_fit_optimize(lad, series_l="E12", series_c="E48")
+    assert fit_rep.before_worst_s11_db < -6.0
+    assert fit_rep.after_worst_s11_db < -6.0
+    assert fit_rep.after_pb_delta_db < fit_rep.before_pb_delta_db
+    assert fit_rep.after_cost < fit_rep.before_cost
+
+    # Balanced DCR uses SI engineering prefixes (0.0005 Ω -> 500 µΩ)
+    bal = with_parasitics(to_balanced_ladder(lad, True), dcr_ohm=0.001, srf_hz=500e6, esl_h=5e-12)
+    assert "DCR = 500 µΩ" in bal.describe()
+
+

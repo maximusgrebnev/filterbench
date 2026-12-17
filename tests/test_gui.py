@@ -2830,7 +2830,7 @@ def test_preset_dropdown_cursor_and_copy_toasts(win, qapp):
     assert "--lc-eseries-l E24" in cli_es and "--lc-eseries-c E48" in cli_es
     assert "--lc-eseries E24" not in cli_es
     log_es = "\n".join(win.log_view.toPlainText().splitlines()[n_es:])
-    assert "затем учтены Q и E-series L=E24, C=E48)" in log_es
+    assert "затем учтены Q и ряд E L=E24, C=E48)" in log_es
     win.set_language("en")
     assert "then Q & E-series L=E24, C=E48 applied)" in win.lbl_verify.text()
     # Identical L & C series stay compact (--lc-eseries E24)

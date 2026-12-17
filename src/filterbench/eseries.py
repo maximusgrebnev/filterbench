@@ -253,41 +253,67 @@ def _minus3db_point(ladder, fc: float, target: float) -> float:
 
 def _reverify(nominal, rounded, series, entries) -> RoundingReport:
     from .lc import ladder_gt_db
+    from .lc_tuning import _bisect_crossing, _is_chebyshev2, _lossless_ladder
 
     fc = nominal.cutoff_hz
+    cheb2 = _is_chebyshev2(nominal)
+    nom_ideal = _lossless_ladder(nominal) if cheb2 else nominal
+
     if nominal.is_band:
         if nominal.band is None:
             raise ValueError("band ladder is missing band=(f1, f2)")
         f1, f2 = nominal.band
+        f0 = math.sqrt(f1 * f2)
         if nominal.response == "bandpass":
-            f_pass = np.linspace(f1, f2, 400)
+            pb1, pb2 = f1, f2
+            if cheb2:
+                c1 = _bisect_crossing(nom_ideal, f1, f0)
+                c2 = _bisect_crossing(nom_ideal, f2, f0)
+                if c1 is not None and c2 is not None and c1 < c2:
+                    pb1, pb2 = c1, c2
+            f_pass = np.linspace(pb1, pb2, 400)
             f_stop = np.array([2.0 * f2])
+            region = (f"{pb1:g}..{pb2:g} Hz (-3dB)" if cheb2 else f"{f1:g}..{f2:g} Hz")
         else:
-            f_pass = np.concatenate((np.linspace(f1 / 10.0, f1, 200),
-                                     np.linspace(f2, f2 * 10.0, 200)))
+            pb1, pb2 = f1, f2
+            if cheb2:
+                c1 = _bisect_crossing(nom_ideal, f1, f1 / 32.0)
+                c2 = _bisect_crossing(nom_ideal, f2, f2 * 32.0)
+                if c1 is not None and c2 is not None:
+                    pb1, pb2 = c1, c2
+            f_pass = np.concatenate((np.linspace(pb1 / 10.0, pb1, 200),
+                                     np.linspace(pb2, pb2 * 10.0, 200)))
             f_stop = np.array([float(np.sqrt(fc * f2))])
+            region = "outside band (-3dB)" if cheb2 else "outside band"
         d_pass = ladder_gt_db(rounded, f_pass) - ladder_gt_db(nominal, f_pass)
         d_stop = float(ladder_gt_db(rounded, f_stop)[0]
                        - ladder_gt_db(nominal, f_stop)[0])
         fc_shift = float("nan")
-        region = (f"{f1:g}..{f2:g} Hz" if nominal.response == "bandpass"
-                  else "outside band")
     else:
+        pb_edge = fc
+        if cheb2:
+            c = (
+                _bisect_crossing(nom_ideal, fc, fc * 32.0)
+                if nominal.response == "highpass"
+                else _bisect_crossing(nom_ideal, fc, fc / 32.0)
+            )
+            if c is not None:
+                pb_edge = c
         if nominal.response == "highpass":
-            f_pass = np.geomspace(fc, 5.0 * fc, 400)
+            f_pass = np.geomspace(pb_edge, 5.0 * pb_edge, 400)
             f_stop = np.array([fc / 2.0])
-            region = "fc..5fc"
+            region = "f3dB..5f3dB" if cheb2 else "fc..5fc"
         else:
-            f_pass = np.geomspace(0.2 * fc, fc, 400)
+            f_pass = np.geomspace(0.2 * pb_edge, pb_edge, 400)
             f_stop = np.array([2.0 * fc])
-            region = "0.2fc..fc"
+            region = "0.2f3dB..f3dB" if cheb2 else "0.2fc..fc"
         d_pass = ladder_gt_db(rounded, f_pass) - ladder_gt_db(nominal, f_pass)
         d_stop = float(ladder_gt_db(rounded, f_stop)[0]
                        - ladder_gt_db(nominal, f_stop)[0])
 
         target = -3.0102999566398140
-        fc_realized = _minus3db_point(rounded, fc, target)
-        fc_nominal = _minus3db_point(nominal, fc, target)
+        fc_realized = _minus3db_point(rounded, pb_edge, target)
+        fc_nominal = _minus3db_point(nominal, pb_edge, target)
         if math.isfinite(fc_realized) and math.isfinite(fc_nominal):
             fc_shift = 100.0 * (fc_realized - fc_nominal) / fc_nominal
         else:

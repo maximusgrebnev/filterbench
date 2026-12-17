@@ -131,8 +131,8 @@ All transforms preserve $G_T(f)$ to `< 1e-10 dB` and propagate/scale parasitic f
 
 ### 3.3 E-Series, Discrete Fit & Monte Carlo (`eseries.py`, `lc_tuning.py`, `montecarlo.py`)
 
-- **IEC 60063 Tables:** `E6` ($\pm 20\%$), `E12` ($\pm 10\%$), `E24` ($\pm 5\%$), `E48` ($\pm 2\%$), `E96` ($\pm 1\%$), snapped logarithmically in decade space independently for L/C (or R/C in active circuits).
-- **Discrete Fit Optimizer (`discrete_fit_optimize`):** Locks inductors to E-series and runs bounded Nelder-Mead / coordinate polishing on capacitors minimizing weighted passband $|\Delta S_{21}|$, stopband notch error, and **worst-case passband $|S_{11}|$ excess** (guarding against return-loss degradation).
+- **IEC 60063 Tables:** `E6` ($\pm 20\%$), `E12` ($\pm 10\%$), `E24` ($\pm 5\%$), `E48` ($\pm 2\%$), `E96` ($\pm 1\%$), snapped logarithmically in decade space independently for L/C (or R/C in active circuits). For Chebyshev Type-II ladders, passband evaluation automatically locates the lossless $-3.01\text{ dB}$ edge(s) rather than probing up to the $-R_s$ stopband edge.
+- **Discrete Fit Optimizer (`discrete_fit_optimize`):** Locks inductors to E-series and runs bounded Nelder-Mead / coordinate polishing on capacitors minimizing weighted passband $|\Delta S_{21}|$, stopband notch error, and **worst-case passband $|S_{11}|$ excess** (guarding against return-loss degradation; Chebyshev-II evaluates over the true lossless $-3.01\text{ dB}$ passband).
 - **Sensitivity & Monte Carlo:** Central finite-difference sensitivity $\frac{\partial G_T}{\partial (\ln x_i)}$ (`dB / +1%`) and non-linear seeded trial sampling (Uniform $\pm\text{tol}$ or Gaussian $3\sigma = \text{tol}$).
 
 ---

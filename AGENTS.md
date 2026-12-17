@@ -30,7 +30,7 @@ For the full 6-layer mathematical, physical, CLI, GUI, and localization verifica
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/test_<module>.py -v
 
 # 6-layer CLI, SPICE MNA, digital, preset-parity & RU-leak audit tests
-QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/test_cli_audit.py -v
+QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/test_cli_audit.py tests/test_all_presets_workflow.py -v
 
 # Full verification suite (must be 100% green before finishing)
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
@@ -55,7 +55,7 @@ Whenever you modify a module, check its coupled modules and run its primary test
 | **RF Matching & Delay** | `matching.py`, `allpass.py`, `smith.py` | `test_matching.py`, `test_allpass.py`, `test_delayeq.py`, `test_smith.py`, `test_polar.py` | `|Z_in(f0) - R_S| < 1e-10`, all-pass `||H| - 1| < 1e-12`, `τ(ω0) = 4Q/ω0` |
 | **Exports, Imports & Reports** | `exports.py`, `spice_sim.py`, `ftr_import.py`, `project.py`, `pdf_report.py`, `schematic.py` | `test_exports.py`, `test_touchstone.py`, `test_spice_export.py`, `test_ftr_import.py`, `test_project.py`, `test_pdf_report.py`, `test_schematic.py` | Touchstone column-major `S11,S21,S12,S22`, strict schema validation, EN/RU PDF parity & log localization |
 | **CLI** | `cli.py` | `test_cli_audit.py`, `test_audit_regressions.py`, `test_track1_quickwins.py` | Unified LC pipeline, orphan/incompatible flag rejection (`rc = 2`), finite/domain input checks, zero `nan`/`inf` leaks |
-| **Desktop GUI & Presets** | `ui/main_window.py`, `plot_canvas.py`, `schematic_widget.py`, `tools_dialogs.py`, `docs_dialog.py`, `i18n.py`, `theme.py`, `presets.py`, `settings.py`, `runtime.py` | `test_gui.py`, `test_i18n.py`, `test_presets.py`, `test_settings.py`, `test_runtime_portable.py` | CLI ↔ GUI parity across all 34 presets, zero cross-preset state leakage, EN/RU coverage, clean offscreen rendering |
+| **Desktop GUI & Presets** | `ui/main_window.py`, `plot_canvas.py`, `schematic_widget.py`, `tools_dialogs.py`, `docs_dialog.py`, `i18n.py`, `theme.py`, `presets.py`, `settings.py`, `runtime.py` | `test_gui.py`, `test_i18n.py`, `test_presets.py`, `test_settings.py`, `test_runtime_portable.py`, `test_all_presets_workflow.py` | CLI ↔ GUI parity across all 34 presets, full RU bench workflow, zero cross-preset state leakage, clean offscreen rendering |
 
 ---
 
@@ -150,6 +150,7 @@ After touching any log string or UI message, run the RU leak scan (see [docs/VAL
 - **Early returns bypassing post-processing:** Never return early inside `cli.py` LC synthesis branches before parasitics, E-series, transforms, Monte Carlo, and exports run.
 - **Parasitic metadata drop in transforms:** Every LC transform (`norton_transform`, `pi_to_t`, `t_to_pi`, `split_element`, `scale_impedance`, `scale_frequency`, `to_balanced_ladder`) must copy/scale `dcr_ohm`, `srf_hz`, `esl_h`, `r_esr`, `r_series`, and `approx`.
 - **Broken documentation examples:** Always execute every new or edited CLI/Python snippet in `README.md`, `docs/*.md`, and `docs_dialog.py` (e.g., never pass an even-order Chebyshev-I ladder to `--lc-s2p` because `R_L ≠ R_S`).
+- **Chebyshev-II `cutoff_hz` is the $-R_s$ stopband edge, not the passband edge:** Any passband metric (`eseries._reverify`, `lc_tuning._passband_grid`) must locate the lossless $-3.01\text{ dB}$ passband edge(s) on Chebyshev-II ladders rather than probing up to `cutoff_hz`.
 
 ---
 

@@ -218,6 +218,8 @@ def test_ru_localization_covers_coupled_active_eseries_and_auto_order():
         "  max |Δ|H|| across feature band: 0.528 dB",
         "  max pole frequency shift: 3.63 %",
         "Auto-order N=6 → N=7 (Odd N = 3..11 for passive LC (switch Topology to Active Op-Amp for even or higher N))",
+        "Synthesized new ABCD Verified baseline (previous Discrete Fit / LC Transformed BOMs remain stored until Reset BOM)",
+        "Verification: ✓ ABCD Verified (ideal: 1.0e-10 dB, then Q, E-series L=E12, C=E24 & parasitics applied) · seq(1, 0, 2)",
     ])
     ru = localize_log_text(raw, "ru")
     assert "3 одинак. катушки L = 170.2 nH (естеств. L = 56.75 nH, реализуемо [57 nH .. 8.35 µH])" in ru
@@ -226,7 +228,9 @@ def test_ru_localization_covers_coupled_active_eseries_and_auto_order():
     assert "макс. |Δ|H|| в рабочей полосе: 0.528 dB" in ru
     assert "макс. сдвиг частоты полюса: 3.63 %" in ru
     assert "Авто-порядок N=6 → N=7 (для пассивн. LC нужен нечётный N = 3..11" in ru
-    for bad in ("identical", "realizable", "rounding", "deviation", "across", "shift", "Auto-order", "switch"):
+    assert "Синтезирован новый базовый вариант «ABCD проверено» (предыдущие BOM «Подбор E» / «LC трансформ.» сохраняются до «Сброс BOM»)" in ru
+    assert "ряд E L=E12, C=E24" in ru
+    for bad in ("identical", "realizable", "rounding", "deviation", "across", "shift", "Auto-order", "switch", "Synthesized", "baseline", "previous", "remain", "stored", "until", "E-series"):
         assert bad not in ru
 
 

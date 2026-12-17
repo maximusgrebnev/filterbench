@@ -112,30 +112,117 @@ def _component_spreads(lad: LCLadder) -> tuple[float, float]:
     return float(l_sp), float(c_sp)
 
 
+def _is_chebyshev2(lad: LCLadder) -> bool:
+    """True when *lad* is a Chebyshev Type-II filter (cutoff/band = -Rs stopband edge)."""
+    ap = (getattr(lad, "approx", None) or "").lower().replace("-", "").replace("_", "").replace(" ", "")
+    return ap in ("chebyshev2", "chebyshevii", "cheb2")
+
+
+def _lossless_ladder(lad: LCLadder) -> LCLadder:
+    """Return a lossless, parasitic-free copy of *lad* for nominal -3 dB edge location."""
+    els = [
+        _dc_replace(
+            el,
+            r_series=0.0,
+            r_esr=0.0,
+            q_coil=None,
+            q_cap=None,
+            q_freq_dependent=False,
+            dcr_ohm=0.0,
+            srf_hz=None,
+            esl_h=0.0,
+        )
+        for el in lad.elements
+    ]
+    return _dc_replace(lad, elements=els)
+
+
+def _bisect_crossing(lad: LCLadder, f_a: float, f_b: float, target_db: float = -3.010299956639814) -> float | None:
+    """Locate the crossing of *target_db* on ``[f_a, f_b]`` walking from ``f_a`` toward ``f_b``."""
+    grid = np.geomspace(f_a, f_b, 257) if (f_a > 0.0 and f_b > 0.0) else np.linspace(f_a, f_b, 257)
+    vals = ladder_gt_db(lad, grid)
+    lo = hi = None
+    g_lo = 0.0
+    for i in range(len(grid) - 1):
+        v0, v1 = float(vals[i]), float(vals[i + 1])
+        if not (math.isfinite(v0) and math.isfinite(v1)):
+            continue
+        if (v0 <= target_db <= v1) or (v1 <= target_db <= v0):
+            lo, hi = float(grid[i]), float(grid[i + 1])
+            g_lo = v0
+            break
+    if lo is None or hi is None:
+        return None
+    for _ in range(48):
+        mid = 0.5 * (lo + hi)
+        g_mid = float(ladder_gt_db(lad, np.array([mid]))[0])
+        if (g_lo <= target_db) == (g_mid <= target_db):
+            lo, g_lo = mid, g_mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def _passband_grid(lad: LCLadder, n_pts: int = 80) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(f_pass, f_edge)`` probes for passband return-loss and edge-loss evaluation."""
+    """Return ``(f_pass, f_edge)`` probes for passband return-loss and edge-loss evaluation.
+
+    For Chebyshev Type-II ladders, ``cutoff_hz`` / ``band`` is the ``-Rs`` stopband
+    edge rather than the passband edge; locates the true lossless ``-3.01 dB``
+    passband edge(s) so passband ``|S11|`` and ``|ΔS21|`` measure the actual
+    passband rather than the stopband skirt.
+    """
+    cheb2 = _is_chebyshev2(lad)
+    nom = _lossless_ladder(lad) if cheb2 else lad
+
     if lad.is_band and lad.band is not None:
         f1, f2 = lad.band
+        f0 = math.sqrt(f1 * f2)
         if lad.response == "bandpass":
-            bw = f2 - f1
-            lo = f1 + 0.03 * bw
-            hi = f2 - 0.03 * bw
+            pb1, pb2 = f1, f2
+            if cheb2:
+                c1 = _bisect_crossing(nom, f1, f0)
+                c2 = _bisect_crossing(nom, f2, f0)
+                if c1 is not None and c2 is not None and c1 < c2:
+                    pb1, pb2 = c1, c2
+            bw = pb2 - pb1
+            margin = 0.08 if cheb2 else 0.03
+            lo = pb1 + margin * bw
+            hi = pb2 - margin * bw
             f_pb = np.linspace(lo, hi, n_pts)
-            f_edge = np.array([f1, f2], dtype=float)
+            f_edge = np.array([pb1, pb2], dtype=float)
         else:
+            pb1, pb2 = f1, f2
+            if cheb2:
+                c1 = _bisect_crossing(nom, f1, f1 / 32.0)
+                c2 = _bisect_crossing(nom, f2, f2 * 32.0)
+                if c1 is not None and c2 is not None:
+                    pb1, pb2 = c1, c2
+            scale = 0.90 if cheb2 else 0.96
             f_pb = np.concatenate([
-                np.geomspace(f1 / 6.0, f1 * 0.96, n_pts // 2),
-                np.geomspace(f2 * 1.04, f2 * 6.0, n_pts // 2),
+                np.geomspace(pb1 / 6.0, pb1 * scale, n_pts // 2),
+                np.geomspace(pb2 / scale, pb2 * 6.0, n_pts // 2),
             ])
-            f_edge = np.array([f1, f2], dtype=float)
+            f_edge = np.array([pb1, pb2], dtype=float)
     elif lad.response == "highpass":
         fc = lad.cutoff_hz
-        f_pb = np.geomspace(fc * 1.03, fc * 8.0, n_pts)
-        f_edge = np.array([fc], dtype=float)
+        pb_edge = fc
+        if cheb2:
+            c = _bisect_crossing(nom, fc, fc * 32.0)
+            if c is not None:
+                pb_edge = c
+        mult = 1.12 if cheb2 else 1.03
+        f_pb = np.geomspace(pb_edge * mult, pb_edge * 8.0, n_pts)
+        f_edge = np.array([pb_edge], dtype=float)
     else:
         fc = lad.cutoff_hz
-        f_pb = np.geomspace(fc / 8.0, fc * 0.97, n_pts)
-        f_edge = np.array([fc], dtype=float)
+        pb_edge = fc
+        if cheb2:
+            c = _bisect_crossing(nom, fc, fc / 32.0)
+            if c is not None:
+                pb_edge = c
+        mult = 0.88 if cheb2 else 0.97
+        f_pb = np.geomspace(pb_edge / 8.0, pb_edge * mult, n_pts)
+        f_edge = np.array([pb_edge], dtype=float)
     return f_pb, f_edge
 
 
@@ -207,7 +294,7 @@ def sequence_zeros_analyze(
             eval_lad = with_parasitics(eval_lad, dcr_ohm=dcr_ohm, srf_hz=srf_hz, esl_h=esl_h)
 
         l_sp, c_sp = _component_spreads(lad)
-        f_pb, f_edge = _passband_grid(eval_lad, n_pts=64)
+        f_pb, f_edge = _passband_grid(lad, n_pts=64)
         s11_pb, _s21_pb = ladder_s_params(eval_lad, f_pb)
         gt_edge = ladder_gt_db(eval_lad, f_edge)
         edge_loss = float(-np.min(gt_edge))
@@ -416,7 +503,7 @@ def discrete_fit_optimize(
     slots = _cap_slots(locked_l_lad)
     if not slots:
         # Pure inductor ladder (degenerate) — nothing to optimize
-        f_pb, _ = _passband_grid(ref_eval, 64)
+        f_pb, _ = _passband_grid(ideal_ladder, 64)
         s11_n, s21_n = ladder_s_params(naive_eval, f_pb)
         s11_r, s21_r = ladder_s_params(ref_eval, f_pb)
         pb_d = float(np.max(np.abs(20 * np.log10(np.maximum(np.abs(s21_n), 1e-12)) - 20 * np.log10(np.maximum(np.abs(s21_r), 1e-12)))))
@@ -459,7 +546,7 @@ def discrete_fit_optimize(
     pre_lad = _dc_replace(locked_l_lad, elements=retuned_els)
 
     # Evaluation frequency grids (passband + cutoff edge + reference responses)
-    f_pb, f_edge = _passband_grid(ref_eval, n_pts=48)
+    f_pb, f_edge = _passband_grid(ideal_ladder, n_pts=48)
     f_eval = np.unique(np.concatenate([f_pb, f_edge]))
     s11_ref, s21_ref = ladder_s_params(ref_eval, f_eval)
     s21_ref_db = 20.0 * np.log10(np.maximum(np.abs(s21_ref), 1e-12))

@@ -160,6 +160,8 @@ All core cases are permanently pinned in `tests/test_cli_audit.py`.
    - Zero `RuntimeWarning`s and zero `nan`/`inf` tokens in stdout/stderr.
    - Key synthesis outputs (realized order, element count, passband/cutoff metrics) match the GUI state.
 
+Permanently enforced by `tests/test_cli_audit.py` and `tests/test_all_presets_workflow.py` (which also exercises Balanced + Parasitics + E-Series → Discrete Fit → LC Transform → Sequence Zeros across all 13 doubly-terminated LC presets and E-Series + SPICE MNA across all 7 active presets in RU mode).
+
 ---
 
 ### Layer 6 — Localization (EN/RU) & UI Visual Validation
@@ -207,7 +209,7 @@ Use this table to determine the **minimum required proof layers** for any PR or 
 | **Active op-amp / topology** | L1, L3 (3-leg verify + SPICE MNA disk round-trip + tamper), L4, L5 | `test_active_cascade.py`, `test_topology.py`, `test_spice_export.py`, `test_cli_audit.py` | Yes |
 | **Digital IIR / FIR** | L1, L2, L3 (SciPy + impulse/step exactness + `firwin`), L4 (Nyquist/beta), L5 | `test_digital.py`, `test_cli_audit.py` | Yes |
 | **CLI flags / parser / error handling** | L1 (coverage), L2 (pairwise), L4 (fuzz + orphans), L5 (CLI↔GUI parity) | `test_cli_audit.py`, `test_audit_regressions.py` | Yes |
-| **GUI widgets / presets / charts** | L5 (34-preset parity + state isolation), L6 (EN/RU leak + offscreen render) | `test_gui.py`, `test_presets.py`, `test_i18n.py`, `test_cli_audit.py` | Yes |
+| **GUI widgets / presets / charts** | L5 (34-preset parity + state isolation), L6 (EN/RU leak + offscreen render) | `test_gui.py`, `test_presets.py`, `test_i18n.py`, `test_cli_audit.py`, `test_all_presets_workflow.py` | Yes |
 | **Exports / Imports (`.s2p`, `.cir`, `.pdf`, `.ftr`, `.fbench.json`)** | L3 (round-trip + MNA + column-major), L4 (malformed inputs), L6 (PDF EN/RU) | `test_exports.py`, `test_touchstone.py`, `test_spice_export.py`, `test_pdf_report.py`, `test_ftr_import.py`, `test_project.py` | Yes |
 | **Docs & examples (`README.md`, `docs/*.md`, `docs_dialog.py`)** | Execute **every** new/modified CLI & Python snippet + verify links | Run all doc snippets (`rc == 0`) + `test_gui.py` | Recommended |
 | **Packaging / release version bump** | Version sync check (4 files) + portable runtime tests + smoke build | `test_runtime_portable.py` + `rg` version check across repo | Yes |
