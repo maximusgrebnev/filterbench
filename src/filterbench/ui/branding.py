@@ -9,6 +9,9 @@ anti-aliased QPainter monochrome 4-ribbon fallback if the PNG asset is absent.
 """
 from __future__ import annotations
 
+import struct
+import sys
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
@@ -135,9 +138,52 @@ def render_logo_pixmap(size: int = 128, *, dpr: float = 1.0) -> QPixmap:
     return _render_vector_fallback(size, dpr)
 
 
-def create_app_icon() -> QIcon:
-    """Create a multi-resolution monochrome QIcon scalable from 16 px to 1024 px Retina Dock."""
+def _load_ico_pixmaps() -> list[QPixmap]:
+    """Read PNG-encoded frames directly from ``filterbench_icon.ico`` (no qico plugin needed)."""
+    if not LOGO_ICO_PATH.is_file():
+        return []
+    try:
+        raw = LOGO_ICO_PATH.read_bytes()
+        if len(raw) < 6:
+            return []
+        reserved, ico_type, count = struct.unpack_from("<HHH", raw, 0)
+        if reserved != 0 or ico_type != 1 or count == 0:
+            return []
+        pixmaps: list[QPixmap] = []
+        for i in range(count):
+            entry_off = 6 + 16 * i
+            if entry_off + 16 > len(raw):
+                break
+            _w, _h, _cc, _r, _pl, _bpp, size, offset = struct.unpack_from("<BBBBHHII", raw, entry_off)
+            if offset + size > len(raw):
+                continue
+            chunk = raw[offset : offset + size]
+            if chunk[:8] != b"\x89PNG\r\n\x1a\n":
+                continue
+            img = QImage.fromData(chunk, "PNG")
+            if not img.isNull():
+                pixmaps.append(QPixmap.fromImage(img))
+        return pixmaps
+    except OSError:
+        return []
+
+
+def create_app_icon(*, platform: str | None = None) -> QIcon:
+    """Create a multi-resolution monochrome QIcon tailored to the host platform.
+
+    On Windows (``win32``), uses the full-bleed (~96% fill) multi-resolution
+    ``filterbench_icon.ico`` frames so the running taskbar icon matches pinned
+    Windows apps and the embedded ``.exe`` icon identically.  On macOS and
+    other desktops, scales the Apple-HIG padded master PNG across 16–1024 px.
+    """
+    plat = sys.platform if platform is None else platform
     icon = QIcon()
+    if plat == "win32":
+        ico_pms = _load_ico_pixmaps()
+        if ico_pms:
+            for pm in ico_pms:
+                icon.addPixmap(pm)
+            return icon
     for sz in APP_ICON_SIZES:
         icon.addPixmap(render_logo_pixmap(sz))
     return icon

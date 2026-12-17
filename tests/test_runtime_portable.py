@@ -29,15 +29,50 @@ def test_windows_ico_asset_is_valid_multiresolution():
     assert dims == [16, 24, 32, 48, 64, 128, 256]
 
     # Verify the Windows .exe .ico asset itself uses the monochrome icon (R ≈ G ≈ B)
+    # and fills >= 92% of the canvas so pinned Windows taskbar icons match native apps.
     from PySide6.QtGui import QImage
     off_256 = struct.unpack_from("<BBBBHHII", raw, 6 + 16 * 6)
     img = QImage.fromData(raw[off_256[7]: off_256[7] + off_256[6]], "PNG")
     assert not img.isNull() and img.width() == 256 and img.height() == 256
-    for y in range(0, 256, 4):
-        for x in range(0, 256, 4):
+    xs_vis: list[int] = []
+    ys_vis: list[int] = []
+    for y in range(256):
+        for x in range(256):
             c = img.pixelColor(x, y)
-            if c.alpha() >= 64:
+            if c.alpha() >= 128:
+                xs_vis.append(x)
+                ys_vis.append(y)
+            if (x % 4 == 0) and (y % 4 == 0) and c.alpha() >= 64:
                 assert max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) <= 10
+    fill_x = (max(xs_vis) - min(xs_vis) + 1) / 256.0
+    fill_y = (max(ys_vis) - min(ys_vis) + 1) / 256.0
+    assert fill_x >= 0.92 and fill_y >= 0.92
+
+    # 24x24 taskbar size also fills >= 90% (no macOS ~10% Dock padding shrinking it)
+    off_24 = struct.unpack_from("<BBBBHHII", raw, 6 + 16 * 1)
+    img24 = QImage.fromData(raw[off_24[7]: off_24[7] + off_24[6]], "PNG")
+    assert not img24.isNull() and img24.width() == 24 and img24.height() == 24
+    xs24 = [x for y in range(24) for x in range(24) if img24.pixelColor(x, y).alpha() >= 128]
+    assert (max(xs24) - min(xs24) + 1) / 24.0 >= 0.90
+
+
+def test_create_app_icon_uses_full_bleed_ico_on_windows_and_padded_png_on_macos():
+    """Windows runtime taskbar icon matches full-bleed .ico while macOS keeps HIG Dock padding."""
+    from PySide6.QtWidgets import QApplication
+    from filterbench.ui.branding import create_app_icon
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    def _fill_ratio(qicon, size: int) -> float:
+        img = qicon.pixmap(size, size).toImage()
+        xs = [x for y in range(img.height()) for x in range(img.width()) if img.pixelColor(x, y).alpha() >= 128]
+        return (max(xs) - min(xs) + 1) / float(img.width())
+
+    win_icon = create_app_icon(platform="win32")
+    mac_icon = create_app_icon(platform="darwin")
+    assert _fill_ratio(win_icon, 256) >= 0.92
+    assert 0.78 <= _fill_ratio(mac_icon, 256) <= 0.84
 
 
 def test_windows_version_info_matches_package_version():
