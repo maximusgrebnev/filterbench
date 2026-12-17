@@ -919,12 +919,12 @@ class STLadder:
     def describe(self) -> str:
         if self.side == "load":
             term = (f"R_S = 0 (shorted — ideal voltage source), "
-                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+                    f"R_L = {self.r0:g} Ω — singly terminated at the load")
         elif self.side == "current":
             term = (f"R_S = inf (open — ideal current source), "
-                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+                    f"R_L = {self.r0:g} Ω — singly terminated at the load")
         else:
-            term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
+            term = (f"R_S = {self.r0:g} Ω, R_L = inf (open load) — "
                     f"singly terminated at the source")
         family = _family_label(self.approx, self.rp_db)
         head = (f"{family} {self.response} LC ladder "
@@ -1230,12 +1230,12 @@ class STBandLadder:
     def describe(self) -> str:
         if self.side == "load":
             term = (f"R_S = 0 (shorted — ideal voltage source), "
-                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+                    f"R_L = {self.r0:g} Ω — singly terminated at the load")
         elif self.side == "current":
             term = (f"R_S = inf (open — ideal current source), "
-                    f"R_L = {self.r0:g} ohm — singly terminated at the load")
+                    f"R_L = {self.r0:g} Ω — singly terminated at the load")
         else:
-            term = (f"R_S = {self.r0:g} ohm, R_L = inf (open load) — "
+            term = (f"R_S = {self.r0:g} Ω, R_L = inf (open load) — "
                     f"singly terminated at the source")
         family = _family_label(self.approx, self.rp_db)
         head = (f"{family} {self.response} LC ladder "

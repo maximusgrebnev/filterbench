@@ -628,13 +628,15 @@ def test_context_help_and_integrated_docs_examples(win):
     win.btn_context_help.setChecked(True)
     assert not win.context_help_card.isHidden()
 
-    # Integrated tabbed documentation dialog has 7 tabs (incl. Tools & Tuning + Batch & Production)
+    # Integrated tabbed documentation dialog has 8 tabs (incl. Tools & Tuning, Batch & Production, Architecture)
     dlg = DocsDialog(win._pal, win)
-    assert dlg.doc_tabs.count() == 7
+    assert dlg.doc_tabs.count() == 8
     dlg.show_tab("tools")
     assert dlg.doc_tabs.currentIndex() == 3
     dlg.show_tab("batch")
     assert dlg.doc_tabs.currentIndex() == 6
+    dlg.show_tab("architecture")
+    assert dlg.doc_tabs.currentIndex() == 7
     dlg.example_requested.connect(win._load_example)
     dlg.show_tab("examples")
     dlg._example_buttons["cheb4_742k"].click()
@@ -2700,7 +2702,7 @@ def test_ru_ringing_labels_and_present_element_q_only(win):
     assert "Q_C=300" in win.lbl_info.text() and "Q_L=130" not in win.lbl_info.text()
 
     # RU [ЗВОН] block has zero English ringing fragments
-    assert "[ЗВОН] 0% выброс" in log_txt
+    assert "[ЗВОН] 0% 1-й лепесток" in log_txt
     assert "Нет (апериодический)" in log_txt
     assert "(нет)" in log_txt
     assert "overshoot" not in log_txt
@@ -3047,5 +3049,184 @@ def test_point_plates_free_space_zero_overlap_across_charts(win):
     _assert_plates_clear_of_lines(
         ax_imp, r_t, [ln for ln in ax_imp.get_lines() if "Impulse" in ln.get_label()], "Time Impulse"
     )
+
+
+def test_new_presets_pack_grid_accuracy_state_isolation_and_ru_i18n(win, capsys):
+    """Regression suite for the 13-case Validation Pack:
+    - dense anchor-aware analog sweep hits exact fc & deep user notches (50/150 Hz)
+    - preset switching resets optional fields (no leaked user notches)
+    - clean FIR activity pill & RU localization across logs and Match/AllPass dialogs
+    - clean CLI real-pole formatting at high order (N=15 Chebyshev-I).
+    """
+    import numpy as np
+    from filterbench.cli import main as cli_main
+    from filterbench.ui.i18n import set_language
+    from filterbench.ui.tools_dialogs import DelayEqualizerDialog, ImpedanceMatchDialog
+
+    # 1. CLI high-order real pole has no tiny imaginary noise
+    rc = cli_main([
+        "design", "--approx", "chebyshev1", "--type", "lowpass",
+        "--order", "15", "--cutoff", "1e7", "--rp", "0.5",
+        "--lc", "--st", "load", "--r0", "50",
+    ])
+    cli_out = capsys.readouterr().out
+    assert rc == 0
+    assert "-7.44882e+06\n" in cli_out
+    assert "e-08j" not in cli_out
+
+    try:
+        win.set_language("ru", persist=False)
+
+        # 2. Singly-terminated Cheb-I N=5 & N=15 exact fc=-0.5 dB on dense sweep + RU logs
+        for key, fc_hz, expected_db in (
+            ("st_cheb1_5_1m_cur", 1e6, -0.5),
+            ("st_bw4_10k_src", 1e4, -3.0103),
+            ("st_cheb1_15_10m_load", 1e7, -0.5),
+        ):
+            win.log_view.clear()
+            win._raw_log_blocks.clear()
+            win._load_example(key)
+            assert win.info_zone.property("state") != "error"
+            f_hz = win._last_resp.f_hz
+            mag_db = win._last_resp.mag_db
+            idx = int(np.argmin(np.abs(f_hz - fc_hz)))
+            assert abs(f_hz[idx] - fc_hz) <= 1e-6 * fc_hz
+            assert abs(mag_db[idx] - expected_db) < 0.015
+            log_txt = win.log_view.toPlainText()
+            assert "(однонагруж.)" in log_txt
+            assert "(singly-terminated)" not in log_txt
+
+        # 3. Active Butterworth + 50/150 Hz notches hits <-80 dB at both exact notch freqs
+        win._load_example("active_bw4_1k_mains_notch")
+        f_hz = win._last_resp.f_hz
+        mag_db = win._last_resp.mag_db
+        i50 = int(np.argmin(np.abs(f_hz - 50.0)))
+        i150 = int(np.argmin(np.abs(f_hz - 150.0)))
+        assert abs(f_hz[i50] - 50.0) < 1e-6 and mag_db[i50] < -80.0
+        assert abs(f_hz[i150] - 150.0) < 1e-6 and mag_db[i150] < -80.0
+        assert "каскад 1: режектор" in win.log_view.toPlainText()
+
+        # 4. Switching presets clears stale notch_hz so Gaussian N=5 stays notch-free
+        #    and uses aperiodic "0% 1st lobe" (RU "0% 1-й лепесток") wording
+        win._load_example("active_gauss5_10k")
+        assert win.ed_notches.text().strip() == ""
+        assert len(win._last_proto.poles) == 5
+        assert "0% 1-й лепесток" in win.log_view.toPlainText()
+        assert "выброс" not in win.log_view.toPlainText()
+
+        # 4b. Balanced Equal-Inductor Norton BP clarifies per-rail vs shunt coil values
+        win.log_view.clear()
+        win._raw_log_blocks.clear()
+        win._load_example("equal_l_bw3_10m7")
+        ru_eq_log = win.log_view.toPlainText()
+        assert "шунт. катушки 146 nH; по 73 nH на шину в послед. ветви (итого 146 nH)" in ru_eq_log
+        assert " Ω" in ru_eq_log and " ohm" not in ru_eq_log
+        win.set_language("en", persist=False)
+        en_eq_log = win.log_view.toPlainText()
+        assert "Equal-Inductor Norton BP: 146 nH shunt coils; 73 nH per rail in series arm (146 nH total)" in en_eq_log
+        assert " Ω" in en_eq_log and " ohm" not in en_eq_log
+        # Uncheck balanced -> single-ended banner reports "all 3 coils = 146 nH"
+        win.log_view.clear()
+        win._raw_log_blocks.clear()
+        win.ck_balanced.setChecked(False)
+        win.on_design()
+        assert "Equal-Inductor Norton BP: all 3 coils = 146 nH" in win.log_view.toPlainText()
+        win.set_language("ru", persist=False)
+
+        # 4c. Active asymmetrical Cheb-II BP RU log translates header tags & inverting gain mode
+        win.log_view.clear()
+        win._raw_log_blocks.clear()
+        win._load_example("active_asym")
+        asym_ru = win.log_view.toPlainText()
+        assert "(каскад ФНЧ·ФВЧ)" in asym_ru
+        assert "(граница полосы = точка −Rs)" in asym_ru
+        assert "— инвертирующий (" in asym_ru
+        assert "(LP·HP cascade)" not in asym_ru
+        assert "(band edge = -Rs point)" not in asym_ru
+        assert "— inverting (" not in asym_ru
+
+        # 5. FIR Kaiser 129-tap has clean non-truncated RU activity pill & log
+        win._load_example("fir_kaiser129_decim_lp")
+        assert "FIR ФНЧ 129 отв. · 5.5 kHz" in win.lbl_activity.text()
+        assert "windowed-sin" not in win.lbl_activity.text()
+        assert "задержка=64 отсч." in win.log_view.toPlainText()
+
+        # 6. RU ImpedanceMatchDialog & DelayEqualizerDialog
+        mdlg = ImpedanceMatchDialog(parent=win)
+        mdlg.sp_rs.setValue(50.0)
+        mdlg.sp_rl.setValue(12.5)
+        mdlg.ed_f0.set_hz(145e6)
+        mdlg.cb_topo.setCurrentIndex(mdlg.cb_topo.findData("pi_lp"))
+        mdlg.sp_q.setValue(3.0)
+        mdlg.synthesize()
+        assert "П/Т-звено требует Q > Q_min" in mdlg.lbl_qmin.text()
+        assert "Проверено Z_in(f0)" in mdlg.lbl_verify.text()
+        assert mdlg.tbl_parts.item(0, 1).text() == "Со стороны ист."
+        mdlg.close()
+
+        win._load_example("st_cheb1_5_1m_cur")
+        adlg = DelayEqualizerDialog(
+            proto=win._last_proto,
+            default_f1_hz=1e5,
+            default_f2_hz=8e5,
+            filter_title="Чебышёв I N=5",
+            parent=win,
+        )
+        assert "Выровнено" in adlg.lbl_status.text()
+        assert "2-го пор." in adlg.tbl_sec.item(0, 0).text()
+        adlg.close()
+
+        # 7. SRF below operating band warning + Elliptic approx preserved after split +
+        #    RU localization of [ПОДБОР], MFB refusal, and undo 'Parameter Change'
+        from filterbench.lc_transforms import split_element
+        from filterbench.pdf_report import localize_log_text
+
+        win.log_view.clear()
+        win._raw_log_blocks.clear()
+        win._load_example("ellip3_fm_bs")
+        win.ck_parasitics.setChecked(True)
+        win.ck_srf.setChecked(True)
+        win.sp_srf.setValue(5e6)
+        win.on_design()
+        srf_log = win.log_view.toPlainText()
+        assert "Предупреждение: SRF катушек (5 MHz) ниже рабочей границы (108 MHz)" in srf_log
+
+        win.log_view.clear()
+        win._raw_log_blocks.clear()
+        sp_lad = split_element(win._last_lc_real, 0, 2)
+        win.apply_lc_transform_ladder(sp_lad)
+        xf_log = win.log_view.toPlainText()
+        assert "Эллиптический РФ LC-цепь" in xf_log
+        assert "Баттерворт РФ LC-цепь" not in xf_log
+
+        ru_fit = localize_log_text(
+            "[FIT] Discrete Fit Optimizer (Lock L=E96, Optimize C=E6):\n"
+            "  Passband max |ΔS21| : 6.518 dB  ->  1.384 dB\n"
+            "  Worst Passband |S11|: -6.88 dB  ->  -2.42 dB  (reflection trade-off: +4.46 dB worse for S21 fit)\n"
+            "  Max Notch Freq Error: 2.10%  ->  0.15%\n"
+            "  Composite Fit Cost  : 8.832  ->  2.218",
+            "ru",
+        )
+        assert "Оптимизатор ряда E (фикс. L=E96, подбор C=E6):" in ru_fit
+        assert "Макс. |ΔS21| в полосе:" in ru_fit
+        assert "Худший |S11| в полосе:" in ru_fit
+        assert "компромисс по отражению: хуже на 4.46 dB ради АЧХ S21" in ru_fit
+        assert "Макс. ошибка частоты нуля:" in ru_fit
+        assert "Итоговая невязка" in ru_fit
+        assert "Worst" not in ru_fit and "Composite Fit Cost" not in ru_fit
+
+        ru_mfb = localize_log_text(
+            "MFB BP stage 3 (w0 = 6.72e+07 rad/s, Q = 5.1): R2 = 12.3 Ω outside the sane range [100, 1e+07] at cap = 1e-08 F — refused rather than shipped with absurd resistors; try a different --cap",
+            "ru",
+        )
+        assert "MFB BP каскад 3" in ru_mfb and "вне допустимого диапазона" in ru_mfb
+        assert "try a different --cap" not in ru_mfb
+
+        ru_undo = localize_log_text("[UNDO] Reverted 'Parameter Change'", "ru")
+        assert ru_undo == "[ОТМЕНА] Отменено 'Изменение параметров'"
+    finally:
+        set_language("en")
+        win.set_language("en", persist=False)
+
 
 

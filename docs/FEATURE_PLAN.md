@@ -55,11 +55,11 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ planned · ⛔ out of scope (
 | Custom filters (user S-transform / mag-freq / G-values) | ⬜ missing (designer-facing; Tier 3+) |
 | Raised cosine / root-raised cosine | ⬜ missing (Tier 3 — closed-form, cheap) |
 | Matched / delay FIR | ⬜ missing (Tier 3) |
-| Asymmetrical bandpass (direct characteristic eq.) | 🟡 LP·HP cascade ✅ (ef1f61f + 97bfcf6 — `--asym`: order = LP leg, `--order-hi` = HP leg, Butterworth/Cheb-I legs, digital + GUI with context help; auto-order and `--lc` honestly refuse).  `--components` ✅ since 94d7513 (the cascade engine's CR/SK-HP/MFB-BP assignment consumes the mixed origin-zero budget exactly).  Direct characteristic-equation synthesis + cheb2 / elliptic legs = remaining half |
+| Asymmetrical bandpass (direct characteristic eq.) | 🟡 LP·HP cascade ✅ (ef1f61f + 97bfcf6 + 1c763b3 — `--asym`: order = LP leg, `--order-hi` = HP leg across **all 7 approximations**, digital + GUI with context help + `--components` active cascades; auto-order and `--lc` honestly refuse).  Direct characteristic-equation synthesis = remaining half |
 | Multi-band | ⬜ planned (Tier 2) |
-| Auto order synthesis from Rp/Rs/fstop | ✅ done (d2887de — `auto_order` direct-verification search for Butterworth/cheb1/elliptic; Bessel & cheb2 honestly refused; GUI checkbox) |
+| Auto order synthesis from Rp/Rs/fstop | ✅ done (d2887de + e60ec4f — `auto_order` direct-verification search for Butterworth / Chebyshev I / Elliptic / Gaussian / Legendre; Bessel & Cheb-II honestly refused; GUI checkbox) |
 | User stopband / transmission-zero placement | ✅ (94d7513 — `--notch-hz F1,F2,...` + `--notch-q`: user jω zeros appended to the prototype as exact ±j·2πf transmission zeros hosted by SK pole pairs; the whole design — printout, TF, response, stages — reflects them) |
-| Source-resistor restrictions/compensation | 🟡 only via doubly-terminated LC assumption |
+| Source-resistor restrictions/compensation | ✅ equal & unequal $R_S \neq R_L$ doubly-terminated LC via Darlington + singly-terminated load/source/current modes (complex reactive terminations remain Tier 2) |
 
 ### 2.2 Analysis & visualization
 
@@ -119,7 +119,7 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ planned · ⛔ out of scope (
 
 | Feature | Status |
 |---|---|
-| IIR bilinear + prewarping | ✅ all 5 approximations, scipy-verified <1e-6 dB, exact digital band edges |
+| IIR bilinear + prewarping | ✅ all 7 approximations, scipy-verified <1e-6 dB (for SciPy-supported families) + identity-verified for Legendre/Gaussian, exact digital band edges |
 | FIR windowed-sinc (5 windows) | ✅ firwin-identical to 1e-14, all 4 responses, type-II rule enforced |
 | Impulse-invariant / matched-z / step-invariant | ✅ (308bdbf — `design_iir(spec, fs, method=...)`: sampled transforms refuse Nyquist edges and repeated poles by name; impulse h_d[n]=h_a(nT) pinned vs the residue sum, step ≡ ZOH pinned vs `cont2discrete`, matched-z maps every pole+zero and matches gain to the analog maximum at a disclosed anchor; own SOS sectionizer — scipy's zpk2sos/tf2sos return H(z)·z for degree-short numerators; exposed via CLI `iir --method` + GUI Transform selector, 729b165) |
 | Modified impulse/step-invariant (cascade-biquad form) | ⬜ planned (Tier 3 — out of current scope) |
@@ -965,3 +965,14 @@ Design notes worth keeping: (a) the experiment was the increment — four constr
 Design notes worth keeping: (a) the whole increment rode on one structural fact — Cauer method I never touches the *identity* of P, only its coefficients, so every side rule, duality, and band mapping carried over untouched; the new math was confined to pole-sourcing and the verification target; (b) caps must be measured against *where the algebra breaks*, and the break proven structural: the poles at Bessel n=23 / Gaussian n=21 / Legendre n=26 are exact (exact-Fraction cross-checks), so the walls are honest ceilings of this algorithm, not laziness — and the refusal text says so; (c) the root-product verification target is the same discipline as the LC-Chebyshev fix: never compare a construction against itself, compare it against ground truth that shares no arithmetic (here: the coefficient polynomial vs the root product — measured worst deviation Bessel 4.8e-12 / Gaussian 4.2e-13 / Legendre 6.9e-9 dB, the Legendre scale inherited from ~1e8 coefficients at n=25); (d) the CLI dispatch hoist was found by testing the *new* families against the *old* dispatch, not by reading it — per-branch capability checks rot silently, one top-level check is the family-agnostic fix; (e) np.roots' silent root loss (Bessel core, n≥27) is the mirror image of the np.poly lesson: when a library's numerical contract has a measured wall, the wall becomes a named refusal, not a quietly shorter filter.
 
 **Next:** complex terminations (rest of #16 — absorb reactive source/load into the end reactance), multi-band/diplexer proper (needs first-principles derivation of complementary reactance-compensation networks), modified impulse/step-invariant variants.
+
+---
+
+### 2026-12-16..18 — Workbench, Real-World LC Depth & 6-Layer Audit (`2377` tests green)
+
+| Area | What shipped | Verification anchor |
+|---|---|---|
+| **Coupled-Resonator & Equal-L BP + Balanced + Parasitics + Discrete Fit** | `lc_coupled.py` (shunt-C/series-C coupled-resonator BP, equal-inductor Norton BP), `lc_transforms.py` (`to_balanced_ladder`, parasitic-preserving Norton/π↔T/split/scale), `lc.py` (`with_parasitics` DCR/SRF/ESL, `LCLadder.approx` preservation), `lc_tuning.py` (Discrete Fit E-series optimizer with peak `|S11|` excess guard), unequal `R_S ≠ R_L` Darlington support in GUI & CLI | ABCD `< 1e-10 dB`, passive SPICE MNA cross-check `1.2e-11 .. 1.3e-9 dB`, passivity `≤ 1.0 + 1e-9`, float-ULP `r_source`/`r_load` Touchstone tolerance (`math.isclose(..., rel_tol=1e-9)`) |
+| **Active Practicality & Time-Domain Ringing** | Ascending-Q active stage ordering, `100 kΩ` practical divider scaling & `> 200 kΩ` bench note in `active_cascade.py`; ringing cycle-count consistency (`cycles == duration / T_ring`) & aperiodic `0% 1st lobe` wording in `core/timedomain.py` | Active MNA SPICE round-trip `1.3e-15 .. 1.8e-11` across all 5 topologies + user notches; `test_active_cascade.py`, `test_audit_regressions.py` |
+| **Bilingual EN/RU Workbench, Presets, Exports & Packaging** | Full EN/RU GUI, charts, logs, PDF reports (`pdf_report.py`), in-app handbook (`docs_dialog.py`), 34 grouped built-in presets (`presets.py`), `.ftr`/`.tfr` import (`ftr_import.py`), cross-platform Windows portable `.exe`/`.zip`, macOS `arm64`/`x86_64` `.dmg`, and Linux `.AppImage`/`.tar.gz` | 34/34 preset CLI ↔ GUI parity (`rc == 0`), 0 RU log leaks, EN/RU PDF tests (`test_i18n.py`, `test_presets.py`, `test_pdf_report.py`, `test_ftr_import.py`) |
+| **6-Layer CLI & Calculations Audit + Proof Docs** | Unified `--lc-coupled` post-processing pipeline in `cli.py`, upfront finite/orphan/mutual-exclusion CLI validation (`35/35` adversarial fuzz cases `rc = 2`), permanent regression suite (`tests/test_cli_audit.py`), plus [AGENTS.md](../AGENTS.md) and [docs/VALIDATION_AND_PROOF.md](VALIDATION_AND_PROOF.md) | **2,377 passed, 0 failed** (`QT_QPA_PLATFORM=offscreen pytest -q`); all doc CLI/API examples verified live |

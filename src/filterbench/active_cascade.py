@@ -170,6 +170,9 @@ __all__ = [
 # summer loads the op-amps, above ~10 Mohm noise/offset currents bite.
 _R_MIN = 100.0
 _R_MAX = 10e6
+_R_PRACTICAL_MAX = 100e3   # soft bench ceiling (noise / stray-C pickup)
+_R_PRACTICAL_MIN = 1e3     # soft floor for feedback-stage input/shunt legs
+_R_WARN_MAX = 200e3        # threshold above which describe() emits a PCB note
 
 
 class ActiveSynthesisError(ValueError):
@@ -390,36 +393,46 @@ def gain_stage(g: float, r_ref: float = 10e3) -> GainStage:
     if not (r_ref > 0 and math.isfinite(r_ref)):
         raise ValueError(f"r_ref must be positive and finite (got {r_ref})")
 
-    def _window(lo: float, hi: float, what: str):
-        """The feasible interval for one resistor; None if empty."""
+    def _window(lo: float, hi: float, what: str, *, target: float = r_ref):
+        """The feasible interval for one resistor; raises if empty."""
         if not (lo <= hi):
             raise ActiveSynthesisError(
                 f"gain stage G = {g:.6g} cannot be realized by a single "
-                f"op-amp with resistors in [{_R_MIN:g}, {_R_MAX:g}] ohm "
-                f"({what} window [{lo:.4g}, {hi:.4g}] ohm is empty) — a "
+                f"op-amp with resistors in [{_R_MIN:g}, {_R_MAX:g}] Ω "
+                f"({what} window [{lo:.4g}, {hi:.4g}] Ω is empty) — a "
                 "gain-scaling network is roadmap; refusing rather than "
                 "shipping absurd resistors")
-        return min(max(r_ref, lo), hi)
+        return min(max(target, lo), hi)
 
     if abs(g - 1.0) <= 1e-12:
         rg = min(max(r_ref, _R_MIN), _R_MAX)
         st = GainStage(mode="noninverting", g=1.0, Rg=rg, Rf=0.0)
     elif g < 0:
         a = abs(g)
-        # Rin in [_R_MIN, _R_MAX] and Rf = a·Rin in [_R_MIN, _R_MAX]
-        rin = _window(max(_R_MIN, _R_MIN / a), min(_R_MAX, _R_MAX / a),
-                      "inverting Rin")
+        # Rin in [_R_MIN, _R_MAX] and Rf = a·Rin in [_R_MIN, _R_MAX];
+        # keep Rf <= _R_PRACTICAL_MAX when Rin can stay >= _R_PRACTICAL_MIN.
+        lo = max(_R_MIN, _R_MIN / a)
+        hi = min(_R_MAX, _R_MAX / a)
+        pref_hi = min(hi, max(lo, _R_PRACTICAL_MIN, _R_PRACTICAL_MAX / a))
+        rin = _window(lo, hi, "inverting Rin", target=min(r_ref, pref_hi))
         st = GainStage(mode="inverting", g=g, Rin=rin, Rf=a * rin)
     elif g < 1.0:
-        # Rg2 in [_R_MIN, _R_MAX] and Rg1 = Rg2·(1-g)/g in [_R_MIN, _R_MAX]
-        rg2 = _window(max(_R_MIN, _R_MIN * g / (1.0 - g)),
-                      min(_R_MAX, _R_MAX * g / (1.0 - g)), "divider Rg2")
+        # Rg2 in [_R_MIN, _R_MAX] and Rg1 = Rg2·(1-g)/g in [_R_MIN, _R_MAX].
+        # The preceding stage sees R_load = Rg + Rg2, so scaling Rg2 down
+        # toward _R_MIN keeps series Rg <= 100 kΩ (low thermal noise & stray-C
+        # pickup) without loading the driving op-amp.
+        lo = max(_R_MIN, _R_MIN * g / (1.0 - g))
+        hi = min(_R_MAX, _R_MAX * g / (1.0 - g))
+        pref_hi = min(hi, max(lo, _R_PRACTICAL_MAX * g / (1.0 - g)))
+        rg2 = _window(lo, hi, "divider Rg2", target=min(r_ref, pref_hi))
         st = GainStage(mode="divider", g=g,
                        Rg=rg2 * (1.0 - g) / g, Rg2=rg2)
     else:
         # Rg in [_R_MIN, _R_MAX] and Rf = (g-1)·Rg in [_R_MIN, _R_MAX]
-        rg = _window(max(_R_MIN, _R_MIN / (g - 1.0)),
-                     min(_R_MAX, _R_MAX / (g - 1.0)), "noninverting Rg")
+        lo = max(_R_MIN, _R_MIN / (g - 1.0))
+        hi = min(_R_MAX, _R_MAX / (g - 1.0))
+        pref_hi = min(hi, max(lo, _R_PRACTICAL_MIN, _R_PRACTICAL_MAX / (g - 1.0)))
+        rg = _window(lo, hi, "noninverting Rg", target=min(r_ref, pref_hi))
         st = GainStage(mode="noninverting", g=g, Rg=rg, Rf=(g - 1.0) * rg)
 
     # belt-and-braces: every placed resistor inside the sane range
@@ -731,33 +744,33 @@ class ActiveCascade:
                 lines.append(
                     f"    stage {i}: notch   poles w0 = {_hz(st.omega0)} Hz, "
                     f"Q = {st.q:.4g}; zeros ±j·{_hz(st.zero_omega)} Hz — "
-                    f"SK R = {lp.R1:,.6g} ohm, C = {lp.C1 * 1e9:g} nF, "
+                    f"SK R = {lp.R1:,.6g} Ω, C = {lp.C1 * 1e9:g} nF, "
                     f"K = {lp.K:.4g}; summer Rf = {st.Rf:,.6g}, "
-                    f"Ra = {st.Ra:,.6g}, Rb = {st.Rb:,.6g} ohm (3 op-amps)")
+                    f"Ra = {st.Ra:,.6g}, Rb = {st.Rb:,.6g} Ω (3 op-amps)")
             elif isinstance(st, SallenKeyLP):
                 lines.append(
                     f"    stage {i}: Sallen-Key LP   w0 = {_hz(st.omega0)} Hz, "
                     f"Q = {st.q:.4g}, K = {st.K:.4g}, "
-                    f"R1 = R2 = {st.R1:,.6g} ohm, "
+                    f"R1 = R2 = {st.R1:,.6g} Ω, "
                     f"C1 = C2 = {st.C1 * 1e9:g} nF (1 op-amp)")
             elif isinstance(st, SallenKeyHP):
                 lines.append(
                     f"    stage {i}: Sallen-Key HP   w0 = {_hz(st.omega0)} Hz, "
                     f"Q = {st.q:.4g}, K = {st.K:.4g}, "
-                    f"R1 = R2 = {st.R1:,.6g} ohm, "
+                    f"R1 = R2 = {st.R1:,.6g} Ω, "
                     f"C1 = C2 = {st.C1 * 1e9:g} nF (1 op-amp)")
             elif isinstance(st, MFBLP):
                 lines.append(
                     f"    stage {i}: MFB LP   w0 = {_hz(st.omega0)} Hz, "
                     f"Q = {st.q:.4g}, R1 = {st.R1:,.6g}, R2 = {st.R2:,.6g}, "
-                    f"R3 = {st.R3:,.6g} ohm, C1 = {st.C1 * 1e9:g} nF, "
+                    f"R3 = {st.R3:,.6g} Ω, C1 = {st.C1 * 1e9:g} nF, "
                     f"C2 = {st.C2 * 1e9:g} nF (1 op-amp)")
             elif isinstance(st, MFBBP):
                 lines.append(
                     f"    stage {i}: MFB BP (origin zero)   "
                     f"w0 = {_hz(st.omega0)} Hz, Q = {st.q:.4g}, "
                     f"R1 = {st.R1:,.6g}, R2 = {st.R2:,.6g}, "
-                    f"R3 = {st.R3:,.6g} ohm, C = {st.C * 1e9:g} nF "
+                    f"R3 = {st.R3:,.6g} Ω, C = {st.C * 1e9:g} nF "
                     "(1 op-amp)")
             elif isinstance(st, BiquadStage):
                 b = st.biquad
@@ -766,14 +779,14 @@ class ActiveCascade:
                         f"    stage {i}: Tow-Thomas {st.output.upper()}   "
                         f"w0 = {_hz(b.omega0)} Hz, Q = {b.q:.4g}, "
                         f"R1 = {b.R1:,.6g}, R2 = {b.R2:,.6g}, R3 = {b.R3:,.6g}, "
-                        f"R4 = {b.R4:,.6g}, R5 = R6 = {b.R5:,.6g} ohm, "
+                        f"R4 = {b.R4:,.6g}, R5 = R6 = {b.R5:,.6g} Ω, "
                         f"C1 = C2 = {b.C1 * 1e9:g} nF (3 op-amps)")
                 elif isinstance(b, AkerbergMossberg):
                     lines.append(
                         f"    stage {i}: Akerberg-Mossberg {st.output.upper()}   "
                         f"w0 = {_hz(b.omega0)} Hz, Q = {b.q:.4g}, "
                         f"R = {b.R:,.6g}, R1 = {b.R1:,.6g}, R2 = {b.R2:,.6g}, "
-                        f"r = r1 = r2 = {b.r:,.6g} ohm, "
+                        f"r = r1 = r2 = {b.r:,.6g} Ω, "
                         f"C1 = C2 = {b.C1 * 1e9:g} nF (3 op-amps)")
                 elif isinstance(b, StateVariable):
                     lines.append(
@@ -781,25 +794,31 @@ class ActiveCascade:
                         f"w0 = {_hz(b.omega0)} Hz, Q = {b.q:.4g}, "
                         f"Rint = {b.Rint:,.6g}, Cint = {b.Cint * 1e9:g} nF, "
                         f"Rf = {b.Rf:,.6g}, Rin = {b.Rin:,.6g}, "
-                        f"Rb = {b.Rb:,.6g}, Rq = {b.Rq:,.6g} ohm (3 op-amps)")
+                        f"Rb = {b.Rb:,.6g}, Rq = {b.Rq:,.6g} Ω (3 op-amps)")
             elif isinstance(st, FirstOrderHP):
                 lines.append(
                     f"    stage {i}: 1st-order CR HP   zero at DC, pole at "
-                    f"−{_hz(st.omega0)} Hz — R = {st.R:,.6g} ohm, "
+                    f"−{_hz(st.omega0)} Hz — R = {st.R:,.6g} Ω, "
                     f"C = {st.C * 1e9:g} nF (passive)")
             elif isinstance(st, FirstOrderRC):
                 lines.append(
                     f"    stage {i}: 1st-order RC LP   pole at "
-                    f"−{_hz(st.omega0)} Hz — R = {st.R:,.6g} ohm, "
+                    f"−{_hz(st.omega0)} Hz — R = {st.R:,.6g} Ω, "
                     f"C = {st.C * 1e9:g} nF (passive)")
             elif isinstance(st, GainStage):
-                res = ", ".join(f"{k} = {v:,.6g} ohm"
+                vals = [v for v in (st.Rin, st.Rf, st.Rg, st.Rg2) if v != 0.0]
+                res = ", ".join(f"{k} = {v:,.6g} Ω"
                                 for k, v in (("Rin", st.Rin), ("Rf", st.Rf),
                                              ("Rg", st.Rg), ("Rg2", st.Rg2))
                                 if v != 0.0)
+                warn = (
+                    " [note: high R > 200 kΩ — consider splitting attenuation to limit noise/stray C]"
+                    if any(v > _R_WARN_MAX for v in vals)
+                    else ""
+                )
                 lines.append(
                     f"    stage {i}: gain   G = {st.g:,.6g} — {st.mode} "
-                    f"({res}) (1 op-amp)")
+                    f"({res}) (1 op-amp){warn}")
             else:                                     # pragma: no cover
                 lines.append(f"    stage {i}: {type(st).__name__}")
         lines.append(f"    totals: {len(self.stages)} stages, "
@@ -1048,15 +1067,20 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
                          for wzi in wz], dtype=float)
         row_ind, col_ind = linear_sum_assignment(cost)
         paired_cols = set(int(c) for c in col_ind)
+        notch_stages: list[NotchSection] = []
         for r_i, c_i in zip(row_ind, col_ind):
             p, _c = pairs[int(c_i)]
             w0, q = pole_pair_to_omega0_q(p)
             try:
-                stages.append(notch_section(w0, q, wz[int(r_i)], cap=cap, rf=rf))
+                notch_stages.append(notch_section(w0, q, wz[int(r_i)], cap=cap, rf=rf))
             except ValueError as e:
                 raise ActiveSynthesisError(
-                    f"notch stage {len(stages) + 1} (poles w0 = {w0:.6g} rad/s, "
-                    f"Q = {q:.4g}, zero ω_z = {wz[int(r_i)]:.6g} rad/s): {e}") from e
+                    f"notch stage {len(stages) + len(notch_stages) + 1} "
+                    f"(poles w0 = {w0:.6g} rad/s, Q = {q:.4g}, "
+                    f"zero ω_z = {wz[int(r_i)]:.6g} rad/s): {e}") from e
+        # Ascending Q order within notch group for dynamic headroom
+        notch_stages.sort(key=lambda s: (round(s.q, 9), s.zero_omega))
+        stages.extend(notch_stages)
         rem_pairs = [pairs[idx] for idx in avail_pairs if idx not in paired_cols]
     else:
         rem_pairs = list(pairs)
@@ -1076,18 +1100,21 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
             out_kind,
         )
 
+    hp_stages: list = []
     for _ in range(n_skhp):
         p, _c = rem_pairs[pair_i]
         w0, q = pole_pair_to_omega0_q(p)
         try:
             if stage_topology == "state_variable":
-                stages.append(_make_svf(w0, q, "hp"))
+                hp_stages.append(_make_svf(w0, q, "hp"))
             else:
-                stages.append(sallen_key_hp(w0, q, C=cap))
+                hp_stages.append(sallen_key_hp(w0, q, C=cap))
         except ValueError as e:
             raise ActiveSynthesisError(
-                f"HP stage {len(stages) + 1}: {e}") from e
+                f"HP stage {len(stages) + len(hp_stages) + 1}: {e}") from e
         pair_i += 1
+    hp_stages.sort(key=lambda s: (round(s.q, 9), s.omega0))
+    stages.extend(hp_stages)
     if k0_rem % 2 == 1:
         if kp_rem - n_skhp < 1:
             raise ActiveSynthesisError(
@@ -1120,7 +1147,7 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
                     if not (_R_MIN <= v <= _R_MAX):
                         raise ActiveSynthesisError(
                             f"MFB BP stage {len(stages) + 1} (w0 = {w0:.6g} rad/s, "
-                            f"Q = {q:.4g}): {name} = {v:.6g} ohm outside the sane "
+                            f"Q = {q:.4g}): {name} = {v:.6g} Ω outside the sane "
                             f"range [{_R_MIN:g}, {_R_MAX:g}] at cap = {cap:g} F — "
                             "refused rather than shipped with absurd resistors; "
                             "try a different --cap")
@@ -1131,31 +1158,35 @@ def active_cascade(poles, zeros, gain: float, cap: float = 10e-9,
             raise ActiveSynthesisError(
                 f"BP stage {len(stages) + 1}: {e}") from e
         pair_i += 1
+    lp_stages: list = []
     while pair_i < kp_rem:
         p, _c = rem_pairs[pair_i]
         w0, q = pole_pair_to_omega0_q(p)
         try:
             if stage_topology == "mfb":
-                stages.append(mfb_lp(w0, q, gain=1.0, C1=cap))
+                lp_stages.append(mfb_lp(w0, q, gain=1.0, C1=cap))
             elif stage_topology == "tow_thomas":
                 r_fb = max(1e3, min(100e3, 1.0 / (w0 * cap)))
-                stages.append(BiquadStage(
+                lp_stages.append(BiquadStage(
                     tow_thomas(w0, q, bp_gain=q, lp_gain=1.0, cap=cap, r_fb=r_fb),
                     "lp",
                 ))
             elif stage_topology == "akerberg_mossberg":
-                stages.append(BiquadStage(
+                lp_stages.append(BiquadStage(
                     akerberg_mossberg(w0, q, bp_gain=q, lp_gain=1.0, cap=cap),
                     "lp",
                 ))
             elif stage_topology == "state_variable":
-                stages.append(_make_svf(w0, q, "lp"))
+                lp_stages.append(_make_svf(w0, q, "lp"))
             else:
-                stages.append(sallen_key_lp(w0, q, C=cap))
+                lp_stages.append(sallen_key_lp(w0, q, C=cap))
         except ValueError as e:
             raise ActiveSynthesisError(
-                f"LP stage {len(stages) + 1}: {e}") from e
+                f"LP stage {len(stages) + len(lp_stages) + 1}: {e}") from e
         pair_i += 1
+    # Place lower-Q LP sections ahead of higher-Q sections to preserve dynamic headroom
+    lp_stages.sort(key=lambda s: (round(s.q, 9), s.omega0))
+    stages.extend(lp_stages)
     for j in range(n_hp1, kr):
         stages.append(first_order_rc(abs(real_poles[j]), C=cap))
 

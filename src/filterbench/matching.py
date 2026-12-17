@@ -109,6 +109,24 @@ __all__ = [
 # helpers
 # ---------------------------------------------------------------------------
 
+def _fmt_si_reactance(val: float, unit: str) -> str:
+    """Format inductance (H) or capacitance (F) cleanly with SI prefix."""
+    a = abs(val)
+    if a == 0.0:
+        return f"0 {unit}"
+    for mul, pfx in (
+        (1.0, ""),
+        (1e3, "m"),
+        (1e6, "µ"),
+        (1e9, "n"),
+        (1e12, "p"),
+        (1e15, "f"),
+    ):
+        if a * mul >= 1.0:
+            return f"{val * mul:,.6g} {pfx}{unit}"
+    return f"{val * 1e15:,.6g} f{unit}"
+
+
 def _check_port(rs: float, rl: float, w0: float) -> None:
     if not (math.isfinite(rs) and rs > 0.0 and math.isfinite(rl) and rl > 0.0):
         raise ValueError("R_S and R_L must be positive and finite")
@@ -223,11 +241,11 @@ class MatchL:
         kind = "low-pass" if self.lowpass else "high-pass"
         side = "R_L" if self.shunt_on_load else "R_S"
         if self.lowpass:
-            comp = (f"series L = {self.series_L:,.6g} H, "
-                    f"shunt C = {self.shunt_C * 1e12:,.6g} pF across {side}")
+            comp = (f"series L = {_fmt_si_reactance(self.series_L or 0.0, 'H')}, "
+                    f"shunt C = {_fmt_si_reactance(self.shunt_C or 0.0, 'F')} across {side}")
         else:
-            comp = (f"series C = {self.series_C * 1e12:,.6g} pF, "
-                    f"shunt L = {self.shunt_L:,.6g} H across {side}")
+            comp = (f"series C = {_fmt_si_reactance(self.series_C or 0.0, 'F')}, "
+                    f"shunt L = {_fmt_si_reactance(self.shunt_L or 0.0, 'H')} across {side}")
         return (f"L-match ({kind}), Q = {self.q:.4f}: {comp} "
                 f"at f0 = {self.omega0 / (2 * np.pi):,.6g} Hz")
 
@@ -313,14 +331,14 @@ class MatchPi:
     def describe(self) -> str:
         kind = "low-pass" if self.lowpass else "high-pass"
         if self.lowpass:
-            comp = (f"series L = {self.series_L:,.6g} H, "
-                    f"shunt C = {self.shunt_source_C * 1e12:,.6g} pF (source side), "
-                    f"shunt C = {self.shunt_load_C * 1e12:,.6g} pF (load side)")
+            comp = (f"series L = {_fmt_si_reactance(self.series_L or 0.0, 'H')}, "
+                    f"shunt C = {_fmt_si_reactance(self.shunt_source_C or 0.0, 'F')} (source side), "
+                    f"shunt C = {_fmt_si_reactance(self.shunt_load_C or 0.0, 'F')} (load side)")
         else:
-            comp = (f"series C = {self.series_C * 1e12:,.6g} pF, "
-                    f"shunt L = {self.shunt_source_L:,.6g} H (source side), "
-                    f"shunt L = {self.shunt_load_L:,.6g} H (load side)")
-        return (f"Pi-match ({kind}), R_v = {self.rv:,.6g} ohm, "
+            comp = (f"series C = {_fmt_si_reactance(self.series_C or 0.0, 'F')}, "
+                    f"shunt L = {_fmt_si_reactance(self.shunt_source_L or 0.0, 'H')} (source side), "
+                    f"shunt L = {_fmt_si_reactance(self.shunt_load_L or 0.0, 'H')} (load side)")
+        return (f"Pi-match ({kind}), R_v = {self.rv:,.6g} Ω, "
                 f"Q_A = {self.qa:.4f}, Q_B = {self.qb:.4f}: {comp} "
                 f"at f0 = {self.omega0 / (2 * np.pi):,.6g} Hz")
 
@@ -418,14 +436,14 @@ class MatchT:
     def describe(self) -> str:
         kind = "low-pass" if self.lowpass else "high-pass"
         if self.lowpass:
-            comp = (f"series L = {self.series_source_L:,.6g} H (source side), "
-                    f"shunt C = {self.shunt_C * 1e12:,.6g} pF (center), "
-                    f"series L = {self.series_load_L:,.6g} H (load side)")
+            comp = (f"series L = {_fmt_si_reactance(self.series_source_L or 0.0, 'H')} (source side), "
+                    f"shunt C = {_fmt_si_reactance(self.shunt_C or 0.0, 'F')} (center), "
+                    f"series L = {_fmt_si_reactance(self.series_load_L or 0.0, 'H')} (load side)")
         else:
-            comp = (f"series C = {self.series_source_C * 1e12:,.6g} pF (source side), "
-                    f"shunt L = {self.shunt_L:,.6g} H (center), "
-                    f"series C = {self.series_load_C * 1e12:,.6g} pF (load side)")
-        return (f"T-match ({kind}), R_v = {self.rv:,.6g} ohm, "
+            comp = (f"series C = {_fmt_si_reactance(self.series_source_C or 0.0, 'F')} (source side), "
+                    f"shunt L = {_fmt_si_reactance(self.shunt_L or 0.0, 'H')} (center), "
+                    f"series C = {_fmt_si_reactance(self.series_load_C or 0.0, 'F')} (load side)")
+        return (f"T-match ({kind}), R_v = {self.rv:,.6g} Ω, "
                 f"Q_A = {self.qa:.4f}, Q_B = {self.qb:.4f}: {comp} "
                 f"at f0 = {self.omega0 / (2 * np.pi):,.6g} Hz")
 

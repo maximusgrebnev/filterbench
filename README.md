@@ -38,9 +38,12 @@ IIR/FIR filters.
 - **Digital Filters:** IIR (bilinear with prewarping, impulse-invariant,
   step-invariant, matched-z) and FIR (windowed-sinc: Rectangular, Hann,
   Hamming, Blackman, Kaiser).
-- **Modern Desktop GUI (PySide6) + CLI:** Dark/light EDA workbench with live
-  circuit schematics, ideal vs. real-world $S_{21}/S_{11}$ overlays, Bode,
-  group delay, Smith, Polar, pole-zero, and time-domain plots.
+- **Modern Desktop GUI (PySide6) + CLI:** Dark/light EDA workbench with full
+  bilingual **EN / RU** interface, live vector schematics, 34 grouped built-in
+  presets, ideal vs. real-world $S_{21}/S_{11}$ overlays, Bode, group delay,
+  Smith, Polar, pole-zero/taps, and step/impulse/ringing plots, `.ftr`/`.tfr`
+  import, `.fbench.json` project save/load, and printable multi-page vector PDF
+  engineering dossiers.
 
 ## Quick start
 
@@ -62,7 +65,7 @@ uv run filterbench design --approx butterworth --type lowpass --order 3 --cutoff
 uv run filterbench iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000
 uv run filterbench fir --taps 65 --cutoff 2000 --fs 48000 --window hamming
 uv run filterbench gui             # launch desktop workbench
-uv run pytest                      # run verification suite
+QT_QPA_PLATFORM=offscreen uv run pytest  # run verification suite (headless-safe)
 ```
 
 ## Architecture
@@ -82,7 +85,9 @@ src/filterbench/
   lc_chebyshev.py    # Chebyshev I recursion + Cauer + ABCD gate
   lc_elliptic.py     # Elliptic / Chebyshev II resonant-arm LC ladders (odd N=3..11)
   lc_band.py         # LP->BP/BS element & Foster-I resonant band transforms
-  lc_transforms.py   # Norton, pi<->T, element split, impedance/freq scaling
+  lc_coupled.py      # coupled-resonator shunt-C/series-C & equal-inductor Norton BP
+  lc_transforms.py   # Norton, pi<->T, element split, impedance/freq scaling, balanced
+  lc_tuning.py       # Discrete Fit E-series LC ladder optimizer
   singly_terminated.py # Cauer-I singly-terminated ladders (load/source/current)
   topology.py        # active biquads (SK, MFB, SVF, Twin-T, Tow-Thomas, AM)
   active_cascade.py  # pole/zero active cascade synthesis & 3-leg verifier
@@ -92,19 +97,34 @@ src/filterbench/
   montecarlo.py      # sensitivity & Monte Carlo tolerance/yield engine
   digital.py         # IIR (bilinear/sampled) & FIR (windowed-sinc)
   exports.py         # Touchstone .s1p/.s2p & verified SPICE netlists
+  ftr_import.py      # legacy .ftr / .tfr filter specification importer
+  pdf_report.py      # bilingual EN/RU vector PDF dossier & log localization
+  presets.py         # 34 grouped built-in EN/RU presets + custom presets
+  project.py         # schema-validated .fbench.json workspace persistence
+  settings.py        # persisted user preferences (theme, language, defaults)
+  runtime.py         # frozen / portable data directory resolution
   spice_sim.py       # linear-AC MNA SPICE verifier (R/C/L/V/I/E/G)
   schematic.py       # UI-agnostic schematic IR for passive LC & active filters
   smith.py           # Smith chart conformal transforms & circles
   plotting.py        # matplotlib Bode / pole-zero / Smith / polar / time plots
   cli.py             # command-line interface (design/iir/fir/match/s2p/allpass/gui)
-  ui/                # PySide6 modern EDA workbench (schematic + plots + exports)
-tests/               # verification & regression test suite
+  ui/                # PySide6 bilingual EDA workbench (schematic + plots + exports)
+tests/               # verification, oracle, audit & regression test suite
 ```
 
 ## Documentation
 
+Browse the complete **[Documentation Bundle Index](docs/README.md)**:
+
+- **Architecture & Data Flow:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — layered architecture diagrams, headless/GUI boundary, synthesis pipelines, data models, and packaging runtime.
+- **Components & Modules Reference:** [docs/MODULES_REFERENCE.md](docs/MODULES_REFERENCE.md) — file-by-file catalog of all `core/`, engine, `ui/`, and `packaging/` modules and test mappings.
+- **Mathematical Reference:** [docs/MATH_REFERENCE.md](docs/MATH_REFERENCE.md) — formulas, normalization conventions, LC/Darlington/ST/active/digital/RF math, and realizability theorems.
+- **Complete CLI Reference:** [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) — all 7 subcommands, every flag, mutual-exclusion rules, exit codes, and verified recipes.
+- **Validation & Proof Methodology:** [docs/VALIDATION_AND_PROOF.md](docs/VALIDATION_AND_PROOF.md) — 6-layer verification pyramid, independent mathematical/SPICE/SciPy oracles, quantitative acceptance thresholds, and change-type sign-off matrix.
+- **Agent & Contributor Engineering Guide:** [AGENTS.md](AGENTS.md) — rules for modifying modules, keeping CLI/GUI/EN-RU/exports synchronized, and proving correctness after every update.
 - **Batch CLI & Production Guide:** [docs/BATCH_AND_PRODUCTION.md](docs/BATCH_AND_PRODUCTION.md) — headless execution, parallel shell & Python `ProcessPoolExecutor` batch pipelines, CI/CD quality gates, and throughput tuning.
-- **In-App Handbook:** Launch `filterbench gui` and press `F1` (or click **Docs**) for interactive worked examples, real-world component guides, and Batch CLI recipes.
+- **Feature Plan & Engineering Verification Log:** [docs/FEATURE_PLAN.md](docs/FEATURE_PLAN.md) — capability matrix, realizability theorems, and historical verification log.
+- **In-App Handbook:** Launch `filterbench gui` and press `F1` (or click **Docs**) for interactive worked examples, architecture & math guides, real-world component guides, and complete CLI recipes (EN & RU).
 
 ## Windows Portable `.exe`
 

@@ -1105,7 +1105,7 @@ def test_current_high_order(n, response):
 def test_current_describe():
     text = st_lowpass(3, 50.0, 1000.0, "current").describe()
     assert "R_S = inf (open — ideal current source)" in text
-    assert "R_L = 50 ohm" in text
+    assert "R_L = 50 Ω" in text
     assert "singly terminated at the load" in text
     assert "|Z_t| = |V_out/I_src| (dB-ohm)" in text
     assert "undefined" in text
@@ -1906,7 +1906,7 @@ def test_cli_chebyshev_st_highpass_source(capsys):
                "--lc", "--st", "source", "--r0", "75"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "R_S = 75 ohm, R_L = inf (open load)" in out
+    assert "R_S = 75 Ω, R_L = inf (open load)" in out
     assert "T_N(fc/f)" in out
     assert "|H(fc)| = -1.000 dB = −1 at the band edge" in out
     assert "verified:" in out

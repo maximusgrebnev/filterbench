@@ -57,9 +57,11 @@ Create a CSV table of filter targets (`specs.csv`):
 id,approx,type,order,fc,f2,rp,rs,r0,ql,qc,eseries
 lpf_58m,elliptic,lowpass,7,58e6,,0.08,50,50,130,300,E24
 lpf_145m,chebyshev2,lowpass,7,145e6,,0.1,60,50,150,300,E24
-bpf_742k,chebyshev1,bandpass,4,576e3,956e3,0.2,40,50,150,,E12
+bpf_742k,chebyshev1,bandpass,3,576e3,956e3,0.2,40,50,150,,E12
 hpf_100m,elliptic,highpass,5,100e6,,0.1,45,50,100,250,E24
 ```
+
+> **Note:** Touchstone v1.0 `.s2p` requires a single port reference resistance ($R_S = R_L$). Use odd-order Chebyshev-I prototypes (or omit `--lc-s2p`) when batch-exporting `.s2p`, because even-order equiripple Chebyshev-I ladders structurally require $R_L \neq R_S$.
 
 Run all rows in parallel across CPU cores using `xargs -P` (macOS/Linux):
 
@@ -282,3 +284,5 @@ jobs:
 | **Manufacturing Yield** | `monte_carlo_gt(..., tol_pct=2.0, n=2000, seed=42)` | Check 5th/95th percentile IL & rejection |
 | **Reproducibility** | Pin `--lc-seed`, commit `.fbench.json` & CLI logs | Deterministic outputs across runs |
 | **Throughput Scaling** | `OMP_NUM_THREADS=1` + `ProcessPoolExecutor` + `--no-plot-file` | Linear scaling across physical CPU cores |
+
+For the full 6-layer verification methodology, independent physics/SPICE MNA oracles, and post-change contributor proof checklist, see [docs/VALIDATION_AND_PROOF.md](VALIDATION_AND_PROOF.md) and [AGENTS.md](../AGENTS.md).

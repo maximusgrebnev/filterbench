@@ -302,7 +302,8 @@ def band_transform(proto: LCLadder, f1: float, f2: float,
     # the tank reactances cancelling pairwise.  proto.order is the spec
     # (pole) order in both cases, which is what LCLadder.order documents.
     return LCLadder(els, proto.r_source, proto.r_load, f0,
-                    2 * proto.order, response, band=(f1, f2))
+                    2 * proto.order, response, band=(f1, f2),
+                    balanced=proto.balanced, approx=proto.approx)
 
 
 def _prototype_lowpass(n: int, r0: float, approx: str,

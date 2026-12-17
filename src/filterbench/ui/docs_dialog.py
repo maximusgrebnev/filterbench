@@ -29,6 +29,7 @@ from ..presets import (
 )
 from .controls import CleanComboBox, disable_wheel_scroll
 from .i18n import (
+    docs_architecture_ru,
     docs_batch_production_ru,
     docs_cli_exports_ru,
     docs_math_ru,
@@ -45,7 +46,7 @@ from .theme import DARK_PALETTE, build_qss
 # Backwards-compatible aliases
 WORKED_EXAMPLES: list[dict[str, Any]] = BUILTIN_PRESETS
 EXAMPLES_BY_KEY: dict[str, dict[str, Any]] = {ex["key"]: ex for ex in BUILTIN_PRESETS}
-DOCS_TAB_ORDER = ("overview", "math", "realworld", "tools", "examples", "cli_exports", "batch")
+DOCS_TAB_ORDER = ("overview", "math", "realworld", "tools", "examples", "cli_exports", "batch", "architecture")
 
 
 def _html_shell(pal: dict[str, Any], body_html: str) -> str:
@@ -249,6 +250,30 @@ def _math_html() -> str:
       <li><b>Digital FIR</b>: Exact linear-phase windowed-sinc filters with Rectangular, Hann, Hamming,
           Blackman, or Kaiser (tunable <code>β</code>) windows. High-Pass and Band-Stop FIR require an odd tap count.</li>
     </ul>
+
+    <h2>Core Mathematical Formulas &amp; Realizability Theorems</h2>
+    <ul>
+      <li><b>Frequency Transformations</b>: <code>ω_0 = √(ω_1·ω_2)</code>, bandwidth <code>B = ω_2 − ω_1</code>;
+          BP maps <code>s_n = (s² + ω_0²)/(B·s)</code>, BS maps <code>s_n = B·s/(s² + ω_0²)</code>.</li>
+      <li><b>ABCD Cascade &amp; Passivity</b>: <code>G_T = |S21|² = 4·(R_S/R_L)·|H|²</code>; every passive
+          network enforces <code>|S11|² + |S21|² ≤ 1 + 1e-9</code> and reciprocity <code>S12 = S21</code>.</li>
+      <li><b>Unequal Ports &amp; Parity Theorems</b>: Even-order Chebyshev I requires
+          <code>R_L/R_S = (√(1+ε²) + ε)²</code>; Darlington synthesis solves arbitrary <code>R_S ≠ R_L</code> via
+          <code>|S11|² = 1 − η|H|²</code>, <code>η = 4 R_S R_L / (R_S + R_L)²</code>. Even-order doubly-terminated
+          lossless Elliptic and Chebyshev II LC chains are structurally impossible
+          (<code>S21(0) / S21(∞) ∉ {0, 1}</code>) — honestly refused with active/digital guidance.</li>
+      <li><b>Singly-Terminated Ceilings (Cauer-I)</b>: <code>current</code> mode is the exact J-dual of
+          <code>load</code> (<code>Z_t = R_0·H</code>). Verified conditioning caps: Chebyshev I odd
+          <code>N ≤ 33</code>, Bessel <code>N ≤ 21</code> (core <code>≤ 26</code>), Gaussian <code>N ≤ 19</code>,
+          Legendre <code>N ≤ 25</code>.</li>
+      <li><b>Active Cascade Practicality</b>: Stages are ordered by ascending pole <code>Q</code> to preserve
+          op-amp dynamic headroom; attenuation dividers auto-scale <code>Rg2</code> to keep <code>Rg ≤ 100 kΩ</code>
+          where practical (warning above <code>200 kΩ</code>).</li>
+      <li><b>Digital Prewarping &amp; FIR Rules</b>: Bilinear prewarps edges by
+          <code>Ω = 2·f_s·tan(π·f/f_s)</code>; impulse- and step-invariant transforms require all critical
+          frequencies strictly inside <code>(0, f_s/2)</code> and use FilterBench's degree-safe SOS sectionizer.</li>
+    </ul>
+    <p>Full mathematical derivations and theorems: <code>docs/MATH_REFERENCE.md</code>.</p>
     """
 
 
@@ -408,6 +433,26 @@ def _tools_html() -> str:
 
 def _cli_exports_html() -> str:
     return """
+    <h2>All 7 CLI Subcommands &amp; Exit Codes</h2>
+    <table>
+      <tr><th>Subcommand</th><th>Scope</th><th>Key Flags</th></tr>
+      <tr><td><code>filterbench design</code></td><td>Analog prototypes, Passive LC, ST, Coupled BP, Active Op-Amp</td><td><code>--lc</code>, <code>--r0</code>, <code>--r-load</code>, <code>--st</code>, <code>--lc-coupled</code>, <code>--lc-balanced</code>, <code>--lc-q</code>, <code>--lc-dcr/srf/esl</code>, <code>--lc-fit</code>, <code>--lc-norton/split/pi-to-t</code>, <code>--lc-mc</code>, <code>--components</code>, <code>--spice</code>, <code>--lc-s2p</code></td></tr>
+      <tr><td><code>filterbench iir</code></td><td>Digital IIR (s-to-z transforms)</td><td><code>--fs</code>, <code>--method {bilinear, impulse-invariant, step-invariant, matched-z}</code>, <code>--asym</code>, <code>--csv</code></td></tr>
+      <tr><td><code>filterbench fir</code></td><td>Linear-phase windowed-sinc FIR</td><td><code>--taps</code>, <code>--fs</code>, <code>--window</code>, <code>--beta</code> (Kaiser only), <code>--no-scale</code></td></tr>
+      <tr><td><code>filterbench match</code></td><td>Lumped L / Pi / T impedance matching</td><td><code>--rs</code>, <code>--rl</code>, <code>--f0</code>, <code>--topology {l,pi,t}</code>, <code>--q</code> / <code>--rv</code>, <code>--highpass</code>, <code>--smith</code></td></tr>
+      <tr><td><code>filterbench s2p</code></td><td>Touchstone v1 inspection &amp; interpolation</td><td><code>FILE</code>, <code>--at F1,F2,...</code></td></tr>
+      <tr><td><code>filterbench allpass</code></td><td>All-pass delay equalizer sections</td><td><code>--f0</code>, <code>--order {1,2}</code>, <code>--q</code> / <code>--delay</code></td></tr>
+      <tr><td><code>filterbench gui</code></td><td>Launch PySide6 desktop workbench</td><td>—</td></tr>
+    </table>
+    <p>
+      <b>Unified LC Pipeline Order:</b> synthesis / <code>--lc-coupled</code> → zero ordering →
+      transforms (<code>split</code> / <code>norton</code> / <code>pi-to-t</code> / <code>t-to-pi</code>) →
+      <code>--lc-balanced</code> → <code>Q_L/Q_C</code> &amp; parasitics → E-series / <code>--lc-fit</code> →
+      Monte Carlo → <code>.s2p</code> / <code>.cir</code> exports. Exit code <code>0</code> = all verification
+      gates passed; <code>2</code> = invalid/orphan/incompatible flag or theorem refusal.
+      Full specification: <code>docs/CLI_REFERENCE.md</code>.
+    </p>
+
     <h2>Equivalent CLI Commands</h2>
     <p>
       Every synthesis automatically records its exact reproducible <code>filterbench</code> CLI
@@ -419,10 +464,17 @@ filterbench design --approx elliptic --type lowpass --order 7 \
   --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-srf 500e6 --lc-esl 0.5e-9 \
   --lc-s2p ellip7.s2p --lc-spice ellip7.cir
 
-# Wideband Coupled-Resonator Shunt-C RF bandpass (balanced differential mode)
-filterbench design --approx chebyshev1 --type bandpass --order 4 \
-  --cutoff 24e6 --cutoff2 37e6 --rp 0.1 --lc --r0 50 \
-  --lc-coupled shunt-c --lc-balanced --lc-q 150 --lc-q-const
+# Unequal-port (50 -> 200 ohm) Coupled Shunt-C BP &amp; Balanced Equal-L BP + Discrete Fit
+filterbench design --approx chebyshev1 --type bandpass --order 3 \
+  --cutoff 140e6 --cutoff2 150e6 --rp 0.1 --lc --r0 50 --r-load 200 \
+  --lc-coupled shunt-c --lc-q 180 --lc-q-const --no-plot-file
+filterbench design --approx butterworth --type bandpass --order 3 \
+  --cutoff 9.7e6 --cutoff2 11.7e6 --lc --r0 50 \
+  --lc-coupled equal-l --lc-balanced --lc-fit --lc-eseries-l E24 --lc-s2p bp_eq_l.s2p --no-plot-file
+
+# Singly-terminated open-current-source Chebyshev-I N=5 LPF (1 MHz)
+filterbench design --approx chebyshev1 --type lowpass --order 5 \
+  --cutoff 1e6 --rp 0.5 --lc --st current --r0 50 --no-plot-file
 
 # Active op-amp cascade (Tow-Thomas + user notch + E24/E12 + verified SPICE)
 filterbench design --approx chebyshev2 --type bandpass --asym \
@@ -430,9 +482,12 @@ filterbench design --approx chebyshev2 --type bandpass --asym \
   --components --active-topo tow_thomas --active-eseries-r E24 --active-eseries-c E12 \
   --notch-hz 60,180 --notch-q 8 --spice active_3x5.cir
 
-# Digital IIR &amp; FIR
+# Digital IIR &amp; FIR, Impedance Match, Touchstone Inspect &amp; All-Pass
 filterbench iir --approx elliptic --type lowpass --order 5 --cutoff 8000 --fs 48000 --rp 0.3 --rs 60
-filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 48000 --window kaiser --beta 6.5</pre>
+filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 48000 --window kaiser --beta 6.5
+filterbench match --rs 50 --rl 200 --f0 145e6 --topology pi --q 5
+filterbench s2p ellip7.s2p --at 10e6,58e6,70.57e6
+filterbench allpass --f0 1000 --order 2 --delay 0.001</pre>
 
     <h2>SPICE Netlist Export &amp; Model Disclosures</h2>
     <ul>
@@ -540,6 +595,53 @@ with ProcessPoolExecutor() as pool:
     """
 
 
+def _architecture_html() -> str:
+    return """
+    <h2>Layered System Architecture</h2>
+    <p>
+      FilterBench's entire synthesis, ABCD analysis, MNA SPICE simulation, Touchstone I/O,
+      Monte Carlo, schematic layout IR, and vector PDF reporting stack is <b>completely headless</b>
+      (requiring only <code>numpy</code>, <code>scipy</code>, and <code>matplotlib</code>).
+      The PySide6 desktop workbench is strictly isolated under <code>src/filterbench/ui/</code>.
+    </p>
+    <table>
+      <tr><th>Layer</th><th>Modules (<code>src/filterbench/</code>)</th><th>Responsibility</th></tr>
+      <tr><td><b>1. Core Math</b></td><td><code>core/spec.py</code>, <code>prototype.py</code>, <code>gaussian_lp.py</code>, <code>legendre_lp.py</code>, <code>response.py</code>, <code>tf.py</code>, <code>timedomain.py</code>, <code>autoorder.py</code></td><td>7 analog approximations, frequency maps, H(s)/H(z) polynomials, step/impulse/ringing, direct auto-order</td></tr>
+      <tr><td><b>2. Synthesis &amp; DSP</b></td><td><code>lc.py</code>, <code>lc_chebyshev.py</code>, <code>lc_elliptic.py</code>, <code>lc_band.py</code>, <code>lc_coupled.py</code>, <code>singly_terminated.py</code>, <code>topology.py</code>, <code>active_cascade.py</code>, <code>digital.py</code>, <code>matching.py</code>, <code>allpass.py</code>, <code>smith.py</code></td><td>Doubly/singly-terminated &amp; coupled LC, 5 active biquad topologies, digital IIR/FIR, L/Pi/T matching, all-pass equalizers</td></tr>
+      <tr><td><b>3. Real-World &amp; Tuning</b></td><td><code>lc_transforms.py</code>, <code>lc_tuning.py</code>, <code>eseries.py</code>, <code>montecarlo.py</code></td><td>Norton, π↔T, split, scaling, Sequence Zeros, Discrete Fit, IEC E6–E96 snapping, sensitivity &amp; Monte Carlo</td></tr>
+      <tr><td><b>4. Verification &amp; I/O</b></td><td><code>spice_sim.py</code>, <code>exports.py</code>, <code>schematic.py</code>, <code>plotting.py</code>, <code>pdf_report.py</code>, <code>project.py</code>, <code>ftr_import.py</code>, <code>presets.py</code>, <code>settings.py</code>, <code>runtime.py</code></td><td>Linear-AC MNA SPICE solver, Touchstone v1, UI-agnostic schematic IR + SVG, EN/RU PDF, 34 presets, portable runtime</td></tr>
+      <tr><td><b>5. Frontends</b></td><td><code>cli.py</code> and <code>ui/</code> (<code>main_window.py</code>, <code>plot_canvas.py</code>, <code>schematic_widget.py</code>, <code>tools_dialogs.py</code>, <code>docs_dialog.py</code>, <code>i18n.py</code>, <code>theme.py</code>)</td><td>7-subcommand CLI and PySide6 EDA workbench (4 themes, live EN/RU, BOM variants, Pin Compare)</td></tr>
+    </table>
+
+    <h2>6-Layer Verification &amp; Proof Methodology</h2>
+    <p>
+      Every calculation and update in FilterBench is proven using independent mathematical,
+      physical, and behavioral oracles rather than trusting self-checks alone:
+    </p>
+    <ul>
+      <li><b>Layer 1 — Branch Coverage Audit</b>: Python 3.12 <code>sys.monitoring</code> coverage audits expose untested flags and dead early-return paths.</li>
+      <li><b>Layer 2 — Combinatorial CLI Matrix</b>: Pairwise combinations across all 7 subcommands (<code>--lc-coupled</code>, <code>--lc-balanced</code>, <code>Q</code>/parasitics, <code>--lc-fit</code>, transforms, exports) with zero <code>RuntimeWarning</code>s and zero <code>nan/inf</code> leaks.</li>
+      <li><b>Layer 3 — Independent Physics &amp; Math Oracles</b>: Passive LC verified via ABCD (<code>&lt; 1e-10 dB</code>), SPICE MNA (<code>&lt; 1e-9 dB</code>), and passivity <code>|S11|²+|S21|² ≤ 1+1e-9</code>; active cascades via 3-leg identity + disk-round-trip SPICE MNA (<code>≤ 1e-10</code>); digital IIR/FIR via SciPy &amp; sample-exact time responses (<code>&lt; 1e-12</code>); matching &amp; all-pass (<code>&lt; 1e-10</code>); companion +1% tamper tests prove every gate fails loudly.</li>
+      <li><b>Layer 4 — Boundary &amp; Adversarial Fuzzing</b>: Clean <code>rc = 2</code> refusals on <code>NaN/inf</code>, negatives, orphan/incompatible flags, Hz–GHz scaling, and float64 ULP-tolerant <code>R_S ≈ R_L</code> exports.</li>
+      <li><b>Layer 5 — CLI ↔ GUI Parity &amp; State Isolation</b>: Automated offscreen execution of all 34 built-in presets and complex GUI states verifying every generated CLI command succeeds (<code>rc = 0</code>) with zero cross-preset state leakage.</li>
+      <li><b>Layer 6 — EN/RU Localization &amp; Visual Checks</b>: Automated English-leak scanning on Russian logs/PDFs and offscreen Qt visual verification (<code>QT_QPA_PLATFORM=offscreen</code>).</li>
+    </ul>
+
+    <h2>Standalone Repository Documentation Bundle (<code>docs/</code>)</h2>
+    <table>
+      <tr><th>File</th><th>Scope</th></tr>
+      <tr><td><code>docs/README.md</code></td><td>Complete documentation bundle index &amp; reading order by role</td></tr>
+      <tr><td><code>docs/ARCHITECTURE.md</code></td><td>Layered architecture diagrams, synthesis pipelines, data models &amp; packaging</td></tr>
+      <tr><td><code>docs/MODULES_REFERENCE.md</code></td><td>Module-by-module API catalog across <code>core/</code>, <code>filterbench/</code>, <code>ui/</code> &amp; tests</td></tr>
+      <tr><td><code>docs/MATH_REFERENCE.md</code></td><td>All mathematical equations, normalization conventions &amp; realizability theorems</td></tr>
+      <tr><td><code>docs/CLI_REFERENCE.md</code></td><td>Complete flag-by-flag specification for all 7 CLI subcommands &amp; verified recipes</td></tr>
+      <tr><td><code>docs/VALIDATION_AND_PROOF.md</code></td><td>6-layer proof methodology, quantitative acceptance tolerances &amp; sign-off matrix</td></tr>
+      <tr><td><code>docs/BATCH_AND_PRODUCTION.md</code></td><td>Headless batch CLI, Python <code>ProcessPoolExecutor</code> &amp; CI templates</td></tr>
+      <tr><td><code>AGENTS.md</code></td><td>Contributor &amp; AI agent rules for modifying code and proving correctness</td></tr>
+    </table>
+    """
+
+
 class DocsDialog(QDialog):
     """Integrated multi-tab FilterBench Documentation & Interactive Examples dialog."""
 
@@ -561,7 +663,7 @@ class DocsDialog(QDialog):
         self.setWindowTitle(
             tr_fmt("FilterBench v{ver} — Documentation & Examples", self._language, ver=__version__)
         )
-        self.resize(980, 690)
+        self.resize(1060, 720)
         self._tab_indices: dict[str, int] = {}
         self._browsers: dict[str, QTextBrowser] = {}
         self._example_buttons: dict[str, QPushButton] = {}
@@ -604,6 +706,7 @@ class DocsDialog(QDialog):
         self._add_examples_tab()
         self._add_html_tab("cli_exports", "CLI && Exports")
         self._add_html_tab("batch", "Batch && Production")
+        self._add_html_tab("architecture", "Architecture")
         lay.addWidget(self.doc_tabs, 1)
 
         foot = QHBoxLayout()
@@ -758,6 +861,7 @@ class DocsDialog(QDialog):
             self._browsers["tools"].setHtml(_html_shell(pal, docs_tools_ru()))
             self._browsers["cli_exports"].setHtml(_html_shell(pal, docs_cli_exports_ru()))
             self._browsers["batch"].setHtml(_html_shell(pal, docs_batch_production_ru()))
+            self._browsers["architecture"].setHtml(_html_shell(pal, docs_architecture_ru()))
         else:
             self._browsers["overview"].setHtml(_html_shell(pal, _overview_html()))
             self._browsers["math"].setHtml(_html_shell(pal, _math_html()))
@@ -765,6 +869,7 @@ class DocsDialog(QDialog):
             self._browsers["tools"].setHtml(_html_shell(pal, _tools_html()))
             self._browsers["cli_exports"].setHtml(_html_shell(pal, _cli_exports_html()))
             self._browsers["batch"].setHtml(_html_shell(pal, _batch_production_html()))
+            self._browsers["architecture"].setHtml(_html_shell(pal, _architecture_html()))
 
     def apply_language(self, lang: str) -> None:
         """Translate window title, banner, tab headers, HTML docs, and Worked Examples UI."""
@@ -788,6 +893,7 @@ class DocsDialog(QDialog):
             "examples": "Worked Examples",
             "cli_exports": "CLI && Exports",
             "batch": "Batch && Production",
+            "architecture": "Architecture",
         }
         for key, en_lbl in tab_labels.items():
             idx = self._tab_indices.get(key)

@@ -664,3 +664,33 @@ def test_scale_refusals():
             scale_frequency(lad, bad)
     with pytest.raises(ValueError, match="positive"):
         scale_impedance(lad, float("nan"))
+
+
+def test_norton_preserves_and_scales_esl_on_series_caps_and_keeps_approx():
+    """Norton transform must preserve & scale ESL on newly created series/shunt C branches
+    and preserve LCLadder.approx across all transforms."""
+    from filterbench.lc import with_component_q, with_parasitics
+    from filterbench.lc_band import band_transform
+    from filterbench.lc_coupled import to_balanced_ladder
+    from filterbench.lc_elliptic import stopband_lc_ladder
+
+    # 1. Norton on series C arm with Q_C=300 and ESL=5 pH (2.5 pH per balanced rail)
+    lad = to_balanced_ladder(g3otk_ladder(), balanced=True)
+    lad = with_component_q(lad, q_coil=130.0, q_cap=300.0, freq_dependent=True)
+    lad = with_parasitics(lad, dcr_ohm=0.01, esl_h=5e-12)
+    c_idx = next(i for i, e in enumerate(lad.elements) if e.kind == "C_series")
+    nt = norton_transform(lad, c_idx, 1.15, side="load")
+    c_new = nt.ladder.elements[c_idx]
+    assert c_new.kind == "C_series"
+    assert c_new.q_cap == 300.0
+    assert c_new.esl_h == pytest.approx(5e-12 * 1.15, rel=1e-12)
+    assert "ESL =" in c_new.describe(balanced=True)
+
+    # 2. Elliptic BS split_element preserves approx="Elliptic" (never reverts to Butterworth)
+    el3 = stopband_lc_ladder(3, "elliptic", "lowpass", 50.0, 1.0 / (2.0 * np.pi), rp_db=0.2, rs_db=40.0)
+    bs = to_balanced_ladder(band_transform(el3, 88e6, 108e6, "bandstop"), balanced=True)
+    assert bs.approx == "Elliptic"
+    sp = split_element(bs, 0, 2)
+    assert sp.approx == "Elliptic"
+    assert sp.describe().startswith("Elliptic bandstop LC ladder [Balanced Differential]")
+

@@ -60,7 +60,7 @@ from ..montecarlo import (
 from ..schematic import format_si
 from ..smith import constant_r_circle, constant_x_circle, z_to_gamma
 from .controls import CleanComboBox, disable_wheel_scroll
-from .i18n import tr, tr_fmt
+from .i18n import get_language, tr, tr_fmt
 from .plot_canvas import delay_scale_unit, freq_scale_unit
 from .theme import DARK_PALETTE, build_qss
 
@@ -626,20 +626,30 @@ class ImpedanceMatchDialog(QDialog):
         self.synthesize()
 
     def _sync_q_enabled(self) -> None:
+        is_ru = get_language() == "ru"
         key = str(self.cb_topo.currentData() or "l_lp")
         is_l = key.startswith("l_")
         self.sp_q.setEnabled(not is_l)
         try:
             qmin = match_q_min(self.sp_rs.value(), self.sp_rl.value())
             if is_l:
-                self.lbl_qmin.setText(f"L-match fixes Q = Q_min = {qmin:.4f}.")
+                self.lbl_qmin.setText(
+                    f"Г-звено фиксирует Q = Q_min = {qmin:.4f}."
+                    if is_ru
+                    else f"L-match fixes Q = Q_min = {qmin:.4f}."
+                )
             else:
-                self.lbl_qmin.setText(f"Pi/T-match requires Q > Q_min = {qmin:.4f}.")
+                self.lbl_qmin.setText(
+                    f"П/Т-звено требует Q > Q_min = {qmin:.4f}."
+                    if is_ru
+                    else f"Pi/T-match requires Q > Q_min = {qmin:.4f}."
+                )
         except ValueError:
             self.lbl_qmin.setText("")
 
     def synthesize(self) -> None:
         self._sync_q_enabled()
+        is_ru = get_language() == "ru"
         key = str(self.cb_topo.currentData() or "l_lp")
         rs = float(self.sp_rs.value())
         rl = float(self.sp_rl.value())
@@ -665,45 +675,56 @@ class ImpedanceMatchDialog(QDialog):
                 net = t_match(rs, rl, w0, q=q_val, lowpass=lowpass)
         except ValueError as exc:
             self.last_network = None
-            self.lbl_verify.setText(f"Error: {exc}")
+            self.lbl_verify.setText(f"{'Ошибка' if is_ru else 'Error'}: {exc}")
             self.tbl_parts.setRowCount(0)
             return
 
         self.last_network = net
         zin_f0 = complex(net.z_in(w0))
         err = abs(zin_f0 - rs) / max(rs, 1e-12)
-        self.lbl_verify.setText(f"✓ Verified Z_in(f0) = {zin_f0.real:.3g}{zin_f0.imag:+.2g}j Ω (err {err:.1e})")
+        self.lbl_verify.setText(
+            f"✓ Проверено Z_in(f0) = {zin_f0.real:.3g}{zin_f0.imag:+.2g}j Ω (погр. {err:.1e})"
+            if is_ru
+            else f"✓ Verified Z_in(f0) = {zin_f0.real:.3g}{zin_f0.imag:+.2g}j Ω (err {err:.1e})"
+        )
         self._last_text = net.describe()
 
+        t_ser = "Послед." if is_ru else "Series"
+        t_sh = "Шунт" if is_ru else "Shunt"
+        t_src = "Со стороны ист." if is_ru else "Source side"
+        t_ld = "Со стороны нагр." if is_ru else "Load side"
+        t_ctr_arm = "Центр. ветвь" if is_ru else "Center arm"
+        t_ctr_nd = "Центр. узел" if is_ru else "Center node"
+        t_ser_arm = "Послед. ветвь" if is_ru else "Series arm"
         rows: list[tuple[str, str, str]] = []
         if isinstance(net, MatchL):
-            side = "Across R_L" if net.shunt_on_load else "Across R_S"
+            side = ("Паралл. R_L" if is_ru else "Across R_L") if net.shunt_on_load else ("Паралл. R_S" if is_ru else "Across R_S")
             if net.lowpass:
-                rows.append(("L1 (Series)", "Series arm", format_si(net.series_L or 0.0, "H", 4)))
-                rows.append(("C1 (Shunt)", side, format_si(net.shunt_C or 0.0, "F", 4)))
+                rows.append((f"L1 ({t_ser})", t_ser_arm, format_si(net.series_L or 0.0, "H", 4)))
+                rows.append((f"C1 ({t_sh})", side, format_si(net.shunt_C or 0.0, "F", 4)))
             else:
-                rows.append(("C1 (Series)", "Series arm", format_si(net.series_C or 0.0, "F", 4)))
-                rows.append(("L1 (Shunt)", side, format_si(net.shunt_L or 0.0, "H", 4)))
+                rows.append((f"C1 ({t_ser})", t_ser_arm, format_si(net.series_C or 0.0, "F", 4)))
+                rows.append((f"L1 ({t_sh})", side, format_si(net.shunt_L or 0.0, "H", 4)))
         elif isinstance(net, MatchPi):
             if net.lowpass:
-                rows.append(("C1 (Shunt)", "Source side", format_si(net.shunt_source_C or 0.0, "F", 4)))
-                rows.append(("L1 (Series)", "Center arm", format_si(net.series_L or 0.0, "H", 4)))
-                rows.append(("C2 (Shunt)", "Load side", format_si(net.shunt_load_C or 0.0, "F", 4)))
+                rows.append((f"C1 ({t_sh})", t_src, format_si(net.shunt_source_C or 0.0, "F", 4)))
+                rows.append((f"L1 ({t_ser})", t_ctr_arm, format_si(net.series_L or 0.0, "H", 4)))
+                rows.append((f"C2 ({t_sh})", t_ld, format_si(net.shunt_load_C or 0.0, "F", 4)))
             else:
-                rows.append(("L1 (Shunt)", "Source side", format_si(net.shunt_source_L or 0.0, "H", 4)))
-                rows.append(("C1 (Series)", "Center arm", format_si(net.series_C or 0.0, "F", 4)))
-                rows.append(("L2 (Shunt)", "Load side", format_si(net.shunt_load_L or 0.0, "H", 4)))
-            rows.append(("R_v (Virtual)", f"Q_A={net.qa:.2f}, Q_B={net.qb:.2f}", format_si(net.rv, "Ω", 4)))
+                rows.append((f"L1 ({t_sh})", t_src, format_si(net.shunt_source_L or 0.0, "H", 4)))
+                rows.append((f"C1 ({t_ser})", t_ctr_arm, format_si(net.series_C or 0.0, "F", 4)))
+                rows.append((f"L2 ({t_sh})", t_ld, format_si(net.shunt_load_L or 0.0, "H", 4)))
+            rows.append(("R_v (Вирт.)" if is_ru else "R_v (Virtual)", f"Q_A={net.qa:.2f}, Q_B={net.qb:.2f}", format_si(net.rv, "Ω", 4)))
         else:
             if net.lowpass:
-                rows.append(("L1 (Series)", "Source side", format_si(net.series_source_L or 0.0, "H", 4)))
-                rows.append(("C1 (Shunt)", "Center node", format_si(net.shunt_C or 0.0, "F", 4)))
-                rows.append(("L2 (Series)", "Load side", format_si(net.series_load_L or 0.0, "H", 4)))
+                rows.append((f"L1 ({t_ser})", t_src, format_si(net.series_source_L or 0.0, "H", 4)))
+                rows.append((f"C1 ({t_sh})", t_ctr_nd, format_si(net.shunt_C or 0.0, "F", 4)))
+                rows.append((f"L2 ({t_ser})", t_ld, format_si(net.series_load_L or 0.0, "H", 4)))
             else:
-                rows.append(("C1 (Series)", "Source side", format_si(net.series_source_C or 0.0, "F", 4)))
-                rows.append(("L1 (Shunt)", "Center node", format_si(net.shunt_L or 0.0, "H", 4)))
-                rows.append(("C2 (Series)", "Load side", format_si(net.series_load_C or 0.0, "F", 4)))
-            rows.append(("R_v (Virtual)", f"Q_A={net.qa:.2f}, Q_B={net.qb:.2f}", format_si(net.rv, "Ω", 4)))
+                rows.append((f"C1 ({t_ser})", t_src, format_si(net.series_source_C or 0.0, "F", 4)))
+                rows.append((f"L1 ({t_sh})", t_ctr_nd, format_si(net.shunt_L or 0.0, "H", 4)))
+                rows.append((f"C2 ({t_ser})", t_ld, format_si(net.series_load_C or 0.0, "F", 4)))
+            rows.append(("R_v (Вирт.)" if is_ru else "R_v (Virtual)", f"Q_A={net.qa:.2f}, Q_B={net.qb:.2f}", format_si(net.rv, "Ω", 4)))
 
         self.tbl_parts.setRowCount(len(rows))
         for r_i, (a, b, c) in enumerate(rows):
@@ -743,14 +764,17 @@ class ImpedanceMatchDialog(QDialog):
         t = np.linspace(0.0, 2.0 * np.pi, 241)
         ax_sm.plot(np.cos(t), np.sin(t), color=pal["wire_color"], lw=1.0, alpha=0.75)
         ax_sm.plot([-1.0, 1.0], [0.0, 0.0], color=pal["wire_color"], lw=0.7, alpha=0.55)
-        ax_sm.plot(gamma.real, gamma.imag, color=pal["s11_trace"], lw=1.8, label=f"Z_in(f) wrt {rs:g} Ω")
+        ax_sm.plot(gamma.real, gamma.imag, color=pal["s11_trace"], lw=1.8, label=f"Z_in(f) ({rs:g} Ω)")
         ax_sm.plot([0.0], [0.0], marker="*", ms=9.5, color=pal["s21_trace"], linestyle="none", label=f"f0 = {format_si(f0, 'Hz', 3)}", zorder=6)
         g_load = complex(z_to_gamma(rl, rs))
-        ax_sm.plot([g_load.real], [g_load.imag], marker="o", ms=6.0, color=pal["phase_trace"], linestyle="none", label=f"Load {rl:g} Ω", zorder=6)
+        ax_sm.plot([g_load.real], [g_load.imag], marker="o", ms=6.0, color=pal["phase_trace"], linestyle="none", label=f"{'Нагрузка' if is_ru else 'Load'} {rl:g} Ω", zorder=6)
         ax_sm.set_xlim(-1.08, 1.08)
         ax_sm.set_ylim(-1.08, 1.08)
         ax_sm.set_aspect("equal")
-        ax_sm.set_title(f"Smith Chart Trajectory (R_S={rs:g} Ω → R_L={rl:g} Ω)", fontsize=9.5, fontweight="bold")
+        ax_sm.set_title(
+            f"{'Диаграмма Смита' if is_ru else 'Smith Chart Trajectory'} (R_S={rs:g} Ω → R_L={rl:g} Ω)",
+            fontsize=9.5, fontweight="bold",
+        )
         for sp in ax_sm.spines.values():
             sp.set_color(pal["spine"])
         ax_sm.tick_params(colors=pal["muted"], labelsize=8)
@@ -769,9 +793,9 @@ class ImpedanceMatchDialog(QDialog):
         ax_rl.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:g}"))
         ax_rl.xaxis.set_minor_formatter(NullFormatter())
         ax_rl.set_ylim(-50.0, 2.0)
-        ax_rl.set_xlabel(f"Frequency ({f_unit})")
+        ax_rl.set_xlabel(f"{'Частота' if is_ru else 'Frequency'} ({f_unit})")
         ax_rl.set_ylabel("|S11| (dB)")
-        ax_rl.set_title("Input Return Loss Sweep", fontsize=9.0, fontweight="bold")
+        ax_rl.set_title("Обратные потери по входу" if is_ru else "Input Return Loss Sweep", fontsize=9.0, fontweight="bold")
         _style_mpl_ax(ax_rl, pal)
 
         self.canvas.draw_idle()
@@ -880,6 +904,7 @@ class DelayEqualizerDialog(QDialog):
         self.synthesize()
 
     def synthesize(self) -> None:
+        is_ru = get_language() == "ru"
         f1 = self.ed_f1.hz()
         f2 = self.ed_f2.hz()
         n_sec = int(self.sp_sections.value())
@@ -890,7 +915,9 @@ class DelayEqualizerDialog(QDialog):
             )
         except (DelayEqualizerError, ValueError) as exc:
             self.last_report = None
-            self.lbl_status.setText(f"Equalizer refused: {exc}")
+            self.lbl_status.setText(
+                f"{'Корректор отклонён' if is_ru else 'Equalizer refused'}: {exc}"
+            )
             self.tbl_sec.setRowCount(0)
             return
 
@@ -898,14 +925,21 @@ class DelayEqualizerDialog(QDialog):
         w_chk = np.linspace(2.0 * math.pi * f1, 2.0 * math.pi * f2, 200)
         ap_err = verify_allpass(rep.cascade, w_chk)
         self.lbl_status.setText(
-            f"✓ Equalized ({n_sec} all-pass sections) · RMS flatness {rep.rms_pct:.3f}% of target "
-            f"C = {format_si(rep.target_delay, 's', 4)} · All-pass |H|-1 ≤ {ap_err:.1e}"
+            (
+                f"✓ Выровнено ({n_sec} фаз. зв.) · СКО неравном. {rep.rms_pct:.3f}% от цели "
+                f"C = {format_si(rep.target_delay, 's', 4)} · Всепроп. |H|-1 ≤ {ap_err:.1e}"
+            )
+            if is_ru
+            else (
+                f"✓ Equalized ({n_sec} all-pass sections) · RMS flatness {rep.rms_pct:.3f}% of target "
+                f"C = {format_si(rep.target_delay, 's', 4)} · All-pass |H|-1 ≤ {ap_err:.1e}"
+            )
         )
         self._last_text = rep.describe()
 
         self.tbl_sec.setRowCount(len(rep.omega0s))
         for i, (w0, q, share) in enumerate(zip(rep.omega0s, rep.qs, rep.delay_shares)):
-            self.tbl_sec.setItem(i, 0, QTableWidgetItem(f"AP{i + 1} (2nd-Order)"))
+            self.tbl_sec.setItem(i, 0, QTableWidgetItem(f"AP{i + 1} ({'2-го пор.' if is_ru else '2nd-Order'})"))
             self.tbl_sec.setItem(i, 1, QTableWidgetItem(format_si(w0 / (2.0 * math.pi), "Hz", 4)))
             self.tbl_sec.setItem(i, 2, QTableWidgetItem(f"{q:.4f}"))
             self.tbl_sec.setItem(i, 3, QTableWidgetItem(f"{share * 100.0:.1f}%"))
@@ -924,15 +958,15 @@ class DelayEqualizerDialog(QDialog):
         f_div, f_unit = freq_scale_unit(f_sw, f2)
         d_mul, d_unit = delay_scale_unit(tau_tot)
         x = f_sw / f_div
-        ax.plot(x, tau_f * d_mul, color=pal["base_trace"], lw=1.4, ls="--", label="Original Filter τ(f)")
-        ax.plot(x, tau_eq * d_mul, color=pal["gd_trace"], lw=1.2, ls=":", label="All-Pass Equalizer τ_eq(f)")
-        ax.plot(x, tau_tot * d_mul, color=pal["s21_trace"], lw=2.0, label="Equalized Total τ(f)")
+        ax.plot(x, tau_f * d_mul, color=pal["base_trace"], lw=1.4, ls="--", label="Исходный фильтр τ(f)" if is_ru else "Original Filter τ(f)")
+        ax.plot(x, tau_eq * d_mul, color=pal["gd_trace"], lw=1.2, ls=":", label="Фазовый корректор τ_eq(f)" if is_ru else "All-Pass Equalizer τ_eq(f)")
+        ax.plot(x, tau_tot * d_mul, color=pal["s21_trace"], lw=2.0, label="Суммарное ГВЗ τ(f)" if is_ru else "Equalized Total τ(f)")
         ax.axhline(rep.target_delay * d_mul, color=pal["s11_trace"], lw=1.0, ls="-.",
-                   label=f"Target C = {rep.target_delay * d_mul:.4g} {d_unit}")
-        ax.set_xlabel(f"Frequency ({f_unit})")
-        ax.set_ylabel(f"Group Delay ({d_unit})")
+                   label=f"{'Цель' if is_ru else 'Target'} C = {rep.target_delay * d_mul:.4g} {d_unit}")
+        ax.set_xlabel(f"{'Частота' if is_ru else 'Frequency'} ({f_unit})")
+        ax.set_ylabel(f"{'ГВЗ' if is_ru else 'Group Delay'} ({d_unit})")
         ax.set_title(
-            f"Passband Group Delay Equalization ({rep.rms_pct:.3f}% RMS ripple)",
+            f"{'Выравнивание ГВЗ в полосе' if is_ru else 'Passband Group Delay Equalization'} ({rep.rms_pct:.3f}% {'СКО' if is_ru else 'RMS ripple'})",
             fontsize=9.5, fontweight="bold",
         )
         _style_mpl_ax(ax, pal)
@@ -1406,12 +1440,14 @@ class LCTransformsDialog(QDialog):
         ladder,
         *,
         sig: int = 4,
+        approx_label: str | None = None,
         palette: dict[str, Any] | None = None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self._pal = palette or DARK_PALETTE
         self._sig = max(2, min(6, int(sig)))
+        self._approx_label = approx_label
         self._initial = ladder
         self._history: list[tuple[str, Any]] = [("Initial", ladder)]
         self.applied_ladder = None
@@ -1546,7 +1582,9 @@ class LCTransformsDialog(QDialog):
         self.btn_copy = QPushButton(tr("Copy Ladder"), self)
         self.btn_copy.setObjectName("ToolButton")
         self.btn_copy.clicked.connect(
-            lambda: QApplication.clipboard().setText(self.current_ladder().describe())
+            lambda: QApplication.clipboard().setText(
+                self.current_ladder().describe(approx=self._approx_label)
+            )
         )
         foot.addWidget(self.btn_copy)
 

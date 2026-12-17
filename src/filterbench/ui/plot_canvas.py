@@ -1959,11 +1959,11 @@ class PlotCanvas(FigureCanvasQTAgg):
                         ring_lines.append(
                             self._t(
                                 f"1st lobe {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% energy",
-                                f"1-й выбр. {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% энергии",
+                                f"1-й лепесток {ring.ringing_ratio_pct:.1f}% · {ring.ringing_energy_pct:.1f}% энергии",
                             )
                         )
                     else:
-                        ring_lines.append(self._t("0% overshoot (aperiodic)", "0% выброса (апериодич.)"))
+                        ring_lines.append(self._t("0% 1st lobe (aperiodic)", "0% 1-й лепесток (апериодич.)"))
                     band_pct = int(round(ring.settle_band * 100))
                     if ring.ringing_freq_hz is not None and ring.ringing_ratio_pct >= 0.5:
                         ring_lines.append(

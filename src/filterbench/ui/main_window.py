@@ -114,6 +114,7 @@ from ..project import (
     PROJECT_EXTENSION,
     FilterProject,
     ProjectFileError,
+    default_params,
     default_project,
     load_project,
     save_project,
@@ -676,6 +677,116 @@ def _format_freq_range(f1: float, f2: float) -> str:
     if len(p1) == 2 and len(p2) == 2 and p1[1] == p2[1]:
         return f"{p1[0]}–{p2[0]} {p2[1]}"
     return f"{s1}–{s2}"
+
+
+def _build_analog_freq_grid(
+    proto,
+    spec: FilterSpec,
+    *,
+    custom_span: tuple[float, float] | None = None,
+    log_freq: bool = True,
+    is_lc_s_params: bool = False,
+    n_base: int = 1400,
+    extra_notches: list[float] | None = None,
+) -> np.ndarray:
+    """Build a dense analog frequency sweep with exact cutoff & transmission-zero anchors.
+
+    Prevents coarse-grid aliasing on steep high-order filters (e.g. N=15 Chebyshev-I)
+    and narrow active/elliptic notches while keeping adjacent sample spacing wide
+    enough (>= 3e-4 relative) for clean finite-difference group delay.
+    """
+    anchors: list[float] = []
+    if spec.cutoff_hz and math.isfinite(spec.cutoff_hz) and spec.cutoff_hz > 0.0:
+        anchors.append(float(spec.cutoff_hz))
+    if (
+        spec.is_band
+        and spec.cutoff2_hz
+        and math.isfinite(spec.cutoff2_hz)
+        and spec.cutoff2_hz > 0.0
+    ):
+        anchors.append(float(spec.cutoff2_hz))
+
+    notch_hz: list[float] = []
+    if extra_notches:
+        for f0 in extra_notches:
+            if f0 and math.isfinite(f0) and f0 > 0.0:
+                notch_hz.append(float(f0))
+    if proto is not None and len(proto.zeros):
+        for z in proto.zeros:
+            if abs(z.real) < 1e-4 * max(1.0, abs(z.imag)) and z.imag > 0.0:
+                notch_hz.append(float(z.imag / (2.0 * math.pi)))
+
+    if custom_span is not None:
+        f_lo, f_hi = float(custom_span[0]), float(custom_span[1])
+    elif is_lc_s_params:
+        if spec.is_band and spec.cutoff2_hz:
+            f_lo = float(spec.cutoff_hz) / 4.0
+            f_hi = float(spec.cutoff2_hz) * 4.0
+        else:
+            f_lo = float(spec.cutoff_hz) / 12.0
+            f_hi = float(spec.cutoff_hz) * 10.0
+    else:
+        if spec.is_band and spec.cutoff2_hz:
+            f_lo = float(spec.cutoff_hz) / 8.0
+            f_hi = float(spec.cutoff2_hz) * 8.0
+        else:
+            f_lo = float(spec.cutoff_hz) / 15.0
+            f_hi = float(spec.cutoff_hz) * 15.0
+        if notch_hz:
+            f_lo = min(f_lo, min(notch_hz) * 0.35)
+            f_hi = max(f_hi, max(notch_hz) * 3.0)
+
+    f_lo = max(f_lo, 1e-6)
+    f_hi = max(f_hi, f_lo * 1.01)
+
+    base = (
+        np.geomspace(f_lo, f_hi, n_base)
+        if log_freq
+        else np.linspace(f_lo, f_hi, n_base)
+    )
+
+    injected: list[float] = []
+    for fa in anchors:
+        if f_lo <= fa <= f_hi:
+            injected.append(fa)
+            for mult in (0.992, 0.997, 0.999, 1.001, 1.003, 1.008):
+                fm = fa * mult
+                if f_lo < fm < f_hi:
+                    injected.append(fm)
+    for fn in notch_hz:
+        if f_lo <= fn <= f_hi:
+            injected.append(fn)
+            for mult in (0.97, 0.985, 0.993, 0.997, 0.999, 1.001, 1.003, 1.007, 1.015, 1.03):
+                fm = fn * mult
+                if f_lo < fm < f_hi:
+                    injected.append(fm)
+
+    if not injected:
+        return base
+
+    exact_set = [f for f in (anchors + notch_hz) if f_lo <= f <= f_hi]
+    kept_inj: list[float] = []
+    for f in exact_set:
+        if not any(abs(f - k) <= 1e-6 * max(f, k) for k in kept_inj):
+            kept_inj.append(f)
+    for f in sorted(injected):
+        fv = float(f)
+        if not any(abs(fv - k) <= 3e-4 * max(fv, k) for k in kept_inj):
+            kept_inj.append(fv)
+    kept_arr = np.sort(np.asarray(kept_inj, dtype=float))
+
+    idx = np.searchsorted(kept_arr, base)
+    keep_mask = np.ones(len(base), dtype=bool)
+    left_ok = idx > 0
+    if np.any(left_ok):
+        dl = np.abs(base[left_ok] - kept_arr[idx[left_ok] - 1]) / np.maximum(base[left_ok], 1e-12)
+        keep_mask[left_ok] &= dl > 3e-4
+    right_ok = idx < len(kept_arr)
+    if np.any(right_ok):
+        dr = np.abs(base[right_ok] - kept_arr[idx[right_ok]]) / np.maximum(base[right_ok], 1e-12)
+        keep_mask[right_ok] &= dr > 3e-4
+
+    return np.sort(np.concatenate([base[keep_mask], kept_arr]))
 
 
 def _format_short_chart_desc(spec: FilterSpec, lang: str) -> str:
@@ -2045,6 +2156,10 @@ class FilterBenchWindow(QMainWindow):
         act_batch_doc.triggered.connect(lambda: self._show_docs("batch"))
         m_help.addAction(act_batch_doc)
 
+        act_arch_doc = QAction("Architecture, Modules && Validation…", self)
+        act_arch_doc.triggered.connect(lambda: self._show_docs("architecture"))
+        m_help.addAction(act_arch_doc)
+
         if sys.platform != "darwin" or not mb.isNativeMenuBar():
             for sub_m in mb.findChildren(QMenu):
                 polish_menu_popup(sub_m)
@@ -2097,7 +2212,7 @@ class FilterBenchWindow(QMainWindow):
         # Play / Synthesize trigger right in the toolbar
         self.btn_run_toolbar = QPushButton("▶", header)
         self.btn_run_toolbar.setObjectName("RunButton")
-        self.btn_run_toolbar.setFixedSize(30, 26)
+        self.btn_run_toolbar.setFixedSize(30, 28)
         self.btn_run_toolbar.setToolTip("Synthesize & Analyze (Ctrl+Return)")
         self.btn_run_toolbar.clicked.connect(self.on_design)
         hlay.addWidget(self.btn_run_toolbar)
@@ -2106,21 +2221,21 @@ class FilterBenchWindow(QMainWindow):
         hlay.addSpacing(2)
         self.btn_new_proj = QPushButton("New", header)
         self.btn_new_proj.setObjectName("ToolButton")
-        self.btn_new_proj.setFixedHeight(26)
+        self.btn_new_proj.setFixedHeight(28)
         self.btn_new_proj.clicked.connect(self.new_project)
         self._register_help(self.btn_new_proj, "project")
         hlay.addWidget(self.btn_new_proj)
 
         self.btn_open_proj = QPushButton("Open", header)
         self.btn_open_proj.setObjectName("ToolButton")
-        self.btn_open_proj.setFixedHeight(26)
+        self.btn_open_proj.setFixedHeight(28)
         self.btn_open_proj.clicked.connect(lambda: self.open_project())
         self._register_help(self.btn_open_proj, "project")
         hlay.addWidget(self.btn_open_proj)
 
         self.btn_save_proj = QPushButton("Save", header)
         self.btn_save_proj.setObjectName("ToolButton")
-        self.btn_save_proj.setFixedHeight(26)
+        self.btn_save_proj.setFixedHeight(28)
         self.btn_save_proj.clicked.connect(lambda: self.save_project_file())
         self._register_help(self.btn_save_proj, "project")
         hlay.addWidget(self.btn_save_proj)
@@ -2129,7 +2244,7 @@ class FilterBenchWindow(QMainWindow):
         hlay.addSpacing(2)
         self.btn_undo = QPushButton("", header)
         self.btn_undo.setObjectName("ToolButton")
-        self.btn_undo.setFixedSize(28, 26)
+        self.btn_undo.setFixedSize(28, 28)
         self.btn_undo.setIconSize(QSize(15, 15))
         self.btn_undo.setEnabled(False)
         self.btn_undo.setToolTip("Undo / Revert Last Change (Cmd/Ctrl+Z)")
@@ -2138,7 +2253,7 @@ class FilterBenchWindow(QMainWindow):
 
         self.btn_redo = QPushButton("", header)
         self.btn_redo.setObjectName("ToolButton")
-        self.btn_redo.setFixedSize(28, 26)
+        self.btn_redo.setFixedSize(28, 28)
         self.btn_redo.setIconSize(QSize(15, 15))
         self.btn_redo.setEnabled(False)
         self.btn_redo.setToolTip("Redo (Cmd/Ctrl+Shift+Z)")
@@ -2147,34 +2262,35 @@ class FilterBenchWindow(QMainWindow):
 
         # Grouped Scheme / Presets selector + Add / Remove Custom Preset buttons
         hlay.addSpacing(2)
-        self.cb_preset = _PresetComboBox(header, min_chars=24)
-        self.cb_preset.setMinimumWidth(245)
-        self.cb_preset.setMaximumWidth(295)
-        self.cb_preset.setFixedHeight(26)
+        self.cb_preset = _PresetComboBox(header, min_chars=29)
+        self.cb_preset.setObjectName("PresetCombo")
+        self.cb_preset.setMinimumWidth(285)
+        self.cb_preset.setMaximumWidth(315)
+        self.cb_preset.setFixedHeight(28)
         self._preset_delegate = _PresetItemDelegate(self.cb_preset.view(), palette=self._pal)
         self.cb_preset.view().setItemDelegate(self._preset_delegate)
         self.cb_preset.currentIndexChanged.connect(self._apply_preset)
         self._register_help(self.cb_preset, "preset")
-        hlay.addWidget(self.cb_preset)
+        hlay.addWidget(self.cb_preset, 0, Qt.AlignVCenter)
 
         self.btn_add_preset = QPushButton("+", header)
-        self.btn_add_preset.setObjectName("ToolButton")
-        self.btn_add_preset.setFixedSize(26, 26)
+        self.btn_add_preset.setObjectName("PresetActionButton")
+        self.btn_add_preset.setFixedSize(28, 28)
         self.btn_add_preset.setToolTip("Save current design as a new custom preset")
         self.btn_add_preset.clicked.connect(self._on_add_preset)
         self._register_help(self.btn_add_preset, "preset")
-        hlay.addWidget(self.btn_add_preset)
+        hlay.addWidget(self.btn_add_preset, 0, Qt.AlignVCenter)
 
         self.btn_del_preset = QPushButton("−", header)
-        self.btn_del_preset.setObjectName("ToolButton")
-        self.btn_del_preset.setFixedSize(26, 26)
+        self.btn_del_preset.setObjectName("PresetActionButton")
+        self.btn_del_preset.setFixedSize(28, 28)
         self.btn_del_preset.setEnabled(False)
         self.btn_del_preset.setToolTip(
             "Select a custom user preset to remove (built-in presets are protected)"
         )
         self.btn_del_preset.clicked.connect(self._on_delete_current_preset)
         self._register_help(self.btn_del_preset, "preset")
-        hlay.addWidget(self.btn_del_preset)
+        hlay.addWidget(self.btn_del_preset, 0, Qt.AlignVCenter)
 
         # Center Activity / Build-Status Pill
         self.activity_pill = QFrame(header)
@@ -2221,7 +2337,7 @@ class FilterBenchWindow(QMainWindow):
 
         self.btn_help = QPushButton("Docs", header)
         self.btn_help.setObjectName("ToolButton")
-        self.btn_help.setFixedHeight(26)
+        self.btn_help.setFixedHeight(28)
         self.btn_help.setToolTip("Open integrated Documentation & Worked Examples (F1)")
         self.btn_help.clicked.connect(self._show_help)
         hlay.addWidget(self.btn_help)
@@ -4301,7 +4417,39 @@ class FilterBenchWindow(QMainWindow):
             fc = format_si(self._last_spec.cutoff_hz, "Hz", 3)
             tag = f"{ap_s} {ft_s} N={self._last_spec.order} · {fc}"
         elif self._last_dig is not None:
-            tag = self._last_dig.describe()[:32]
+            dig = self._last_dig
+            if dig.kind == "fir":
+                ft_map = (
+                    {
+                        FilterType.LOWPASS: "ФНЧ",
+                        FilterType.HIGHPASS: "ФВЧ",
+                        FilterType.BANDPASS: "ПФ",
+                        FilterType.BANDSTOP: "РФ",
+                    }
+                    if self._language == "ru"
+                    else {
+                        FilterType.LOWPASS: "LP",
+                        FilterType.HIGHPASS: "HP",
+                        FilterType.BANDPASS: "BP",
+                        FilterType.BANDSTOP: "BS",
+                    }
+                )
+                ft_s = ft_map.get(dig.ftype, "") if dig.ftype is not None else ""
+                ntaps = len(dig.taps) if dig.taps is not None else dig.order
+                fc1 = dig.info.get("cutoff_hz")
+                fc2 = dig.info.get("cutoff2_hz")
+                if fc1 and fc2:
+                    fc_s = _format_freq_range(float(fc1), float(fc2))
+                elif fc1:
+                    fc_s = format_si(float(fc1), "Hz", 3)
+                else:
+                    fc_s = format_si(dig.fs, "Hz", 3)
+                if self._language == "ru":
+                    tag = f"FIR {ft_s} {ntaps} отв. · {fc_s}"
+                else:
+                    tag = f"FIR {ft_s} {ntaps} taps · {fc_s}"
+            else:
+                tag = dig.describe()[:32]
         else:
             tag = f"FilterBench v{__version__}"
         self.lbl_activity.setText(f"{tag} · {badge_pill}")
@@ -6137,7 +6285,12 @@ class FilterBenchWindow(QMainWindow):
             return
         self._loading_state = True
         try:
-            self._apply_params_dict(ex["params"])
+            raw_params = dict(ex["params"])
+            merged = default_params()
+            if "r_load" in raw_params and "r_load_linked" not in raw_params:
+                merged.pop("r_load_linked", None)
+            merged.update(raw_params)
+            self._apply_params_dict(merged)
             self.cb_preset.blockSignals(True)
             idx = self.cb_preset.findData(key)
             if idx >= 0:
@@ -6804,9 +6957,17 @@ class FilterBenchWindow(QMainWindow):
                     )
                     lad = res.ladder
                     ver_str = f"✓ Norton Verified ({res.max_error_db:.1e} dB)"
-                    extra_notes.append(
-                        f"Equal-Inductor Norton BP: all {spec.order} coils = {format_si(res.resonator_l_h, 'H', 4)}"
-                    )
+                    if is_balanced:
+                        l_full = format_si(res.resonator_l_h, "H", 3)
+                        l_half = format_si(0.5 * res.resonator_l_h, "H", 3)
+                        extra_notes.append(
+                            f"Equal-Inductor Norton BP: {l_full} shunt coils; "
+                            f"{l_half} per rail in series arm ({l_full} total)"
+                        )
+                    else:
+                        extra_notes.append(
+                            f"Equal-Inductor Norton BP: all {spec.order} coils = {format_si(res.resonator_l_h, 'H', 4)}"
+                        )
                     approx_label = f"{approx_label} Equal-L"
                 else:
                     end_c = bool(self.ck_end_coupled.isChecked())
@@ -7052,6 +7213,22 @@ class FilterBenchWindow(QMainWindow):
                     if has_cap:
                         par_parts.append(f"ESL={format_si(esl_v, 'H', 3)}")
                     extra_notes.append("Parasitics: " + ", ".join(par_parts))
+                    if has_ind and srf_v is not None:
+                        f_op_hi = (
+                            float(spec.cutoff2_hz)
+                            if (spec.is_band and spec.cutoff2_hz)
+                            else float(spec.cutoff_hz)
+                        )
+                        if srf_v <= f_op_hi:
+                            extra_notes.append(
+                                f"Warning: inductor SRF ({format_si(srf_v, 'Hz', 3)}) is below operating "
+                                f"edge ({format_si(f_op_hi, 'Hz', 3)}) — inductors behave capacitively above SRF"
+                            )
+                        elif srf_v < 1.5 * f_op_hi:
+                            extra_notes.append(
+                                f"Warning: inductor SRF ({format_si(srf_v, 'Hz', 3)}) is close to operating "
+                                f"edge ({format_si(f_op_hi, 'Hz', 3)}) — self-resonance will significantly shift response"
+                            )
                     has_tank = any(
                         el.kind in ("LpCp_series", "LsCs_shunt")
                         for el in real_lad.elements
@@ -7221,7 +7398,8 @@ class FilterBenchWindow(QMainWindow):
                             poles = np.concatenate([poles, pz])
                             zeros = np.concatenate([zeros, zz])
                         proto = _dc_replace(proto, poles=poles, zeros=zeros)
-                resp = analyze(proto)
+                f_grid_init = _build_analog_freq_grid(proto, spec)
+                resp = analyze(proto, w=2.0 * np.pi * f_grid_init)
                 self._last_spec = spec
                 self._last_proto = proto
                 self._last_resp = resp
@@ -7487,11 +7665,14 @@ class FilterBenchWindow(QMainWindow):
             spec: FilterSpec = st["spec"]
             proto = st["proto"]
             resp = st["resp"]
-            if custom_span is not None:
-                f_grid = (
-                    np.geomspace(custom_span[0], custom_span[1], 1200)
-                    if log_freq
-                    else np.linspace(custom_span[0], custom_span[1], 1200)
+            if custom_span is not None or not log_freq:
+                f_grid = _build_analog_freq_grid(
+                    proto,
+                    spec,
+                    custom_span=custom_span,
+                    log_freq=log_freq,
+                    is_lc_s_params=False,
+                    n_base=1400,
                 )
                 resp = analyze(proto, w=2.0 * np.pi * f_grid)
             f_hz = resp.f_hz
@@ -7511,16 +7692,20 @@ class FilterBenchWindow(QMainWindow):
 
             if self._last_lc_real is not None and self._last_lc_ideal is not None:
                 from ..lc import ladder_s_params
-                if custom_span is not None:
-                    f_hz = (
-                        np.geomspace(custom_span[0], custom_span[1], 1400)
-                        if log_freq
-                        else np.linspace(custom_span[0], custom_span[1], 1400)
-                    )
-                elif spec.is_band and spec.cutoff2_hz:
-                    f_hz = np.geomspace(spec.cutoff_hz / 4.0, spec.cutoff2_hz * 4.0, 1400)
-                else:
-                    f_hz = np.geomspace(spec.cutoff_hz / 12.0, spec.cutoff_hz * 10.0, 1400)
+                lc_notches: list[float] = []
+                for el in self._last_lc_real.elements:
+                    f0_el = getattr(el, "resonates_at_hz", None)
+                    if f0_el and math.isfinite(f0_el) and f0_el > 0:
+                        lc_notches.append(float(f0_el))
+                f_hz = _build_analog_freq_grid(
+                    proto,
+                    spec,
+                    custom_span=custom_span,
+                    log_freq=log_freq,
+                    is_lc_s_params=True,
+                    n_base=1400,
+                    extra_notches=lc_notches,
+                )
                 s11_id, s21_id = ladder_s_params(self._last_lc_ideal, f_hz)
                 s11_rl, s21_rl = ladder_s_params(self._last_lc_real, f_hz)
                 with np.errstate(divide="ignore", invalid="ignore"):
@@ -8170,7 +8355,7 @@ class FilterBenchWindow(QMainWindow):
         self.switch_lc_variant("transform", show_toast_msg=False)
         self._mark_dirty()
         self._record_undo_step("LC Transform")
-        self._append_log("TRANSFORM", badge, details=ladder.describe())
+        self._append_log("TRANSFORM", badge, details=ladder.describe(approx=self._last_approx_label))
         self.show_toast(tr("Applied LC circuit transform", self._language))
 
     def _on_open_discrete_fit(self) -> None:
@@ -8261,6 +8446,7 @@ class FilterBenchWindow(QMainWindow):
         dlg = LCTransformsDialog(
             self._last_lc_real,
             sig=self._settings.display_digits,
+            approx_label=self._last_approx_label,
             palette=self._pal,
             parent=self,
         )
@@ -8516,7 +8702,13 @@ class FilterBenchWindow(QMainWindow):
             return
         from ..exports import ladder_s_matrix, write_touchstone_s2p
         lad = self._last_lc_real
-        if lad.r_source != lad.r_load:
+        if not (
+            math.isfinite(lad.r_source)
+            and math.isfinite(lad.r_load)
+            and lad.r_source > 0.0
+            and lad.r_load > 0.0
+            and math.isclose(lad.r_source, lad.r_load, rel_tol=1e-9, abs_tol=0.0)
+        ):
             self._set_error(f"Touchstone v1 requires R_S == R_L (got {lad.r_source:g} vs {lad.r_load:g}).")
             return
         chosen, _ = QFileDialog.getSaveFileName(
@@ -8856,7 +9048,7 @@ class FilterBenchWindow(QMainWindow):
                     "High": "Высокий",
                     "Severe": "Сильный",
                 }.get(r.severity, r.severity)
-                ring_txt = f"{sev_ru} · 1-й выброс {r.ringing_ratio_pct:.1f}% · {r.ringing_energy_pct:.1f}% энергии"
+                ring_txt = f"{sev_ru} · 1-й лепесток {r.ringing_ratio_pct:.1f}% · {r.ringing_energy_pct:.1f}% энергии"
                 if r.settling_time_s is not None and r.settling_time_s > 0.0:
                     ring_txt += f" · устан. {format_si(r.settling_time_s, 's', 3)}"
             else:

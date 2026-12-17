@@ -516,7 +516,7 @@ def chebyshev_lowpass(n: int, r0: float, rp_db: float,
         else:
             els.append(LCElement("L_series", float(gk) * r0 / wc))
     r_load = float(r0 / rl) if shunt_first else float(rl * r0)
-    return LCLadder(els, float(r0), r_load, float(fc), int(n), "lowpass")
+    return LCLadder(els, float(r0), r_load, float(fc), int(n), "lowpass", approx="Chebyshev")
 
 
 def chebyshev_highpass(n: int, r0: float, rp_db: float,
@@ -541,7 +541,7 @@ def chebyshev_highpass(n: int, r0: float, rp_db: float,
         else:
             els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
     r_load = float(r0 / rl) if shunt_first else float(rl * r0)
-    return LCLadder(els, float(r0), r_load, float(fc), int(n), "highpass")
+    return LCLadder(els, float(r0), r_load, float(fc), int(n), "highpass", approx="Chebyshev")
 
 
 def verify_chebyshev(ladder: LCLadder, f_hz, rp_db: float,

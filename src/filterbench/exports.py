@@ -119,7 +119,13 @@ def write_touchstone_s2p(ladder: LCLadder, f_hz, path: str | Path,
     Raises ValueError when R_S ≠ R_L: v1.0 allows only one reference
     resistance, and silently picking one would mis-reference the other port.
     """
-    if ladder.r_source != ladder.r_load:
+    if not (
+        math.isfinite(ladder.r_source)
+        and math.isfinite(ladder.r_load)
+        and ladder.r_source > 0.0
+        and ladder.r_load > 0.0
+        and math.isclose(ladder.r_source, ladder.r_load, rel_tol=1e-9, abs_tol=0.0)
+    ):
         raise ValueError(
             f"Touchstone v1.0 supports a single reference resistance; got "
             f"R_S={ladder.r_source:g} ≠ R_L={ladder.r_load:g}. Use equally "
@@ -205,8 +211,12 @@ def write_spice_netlist(ladder: LCLadder, path: str | Path,
     """
     path = Path(path)
     els = ladder.elements
+    same_term = (
+        ladder.r_source == ladder.r_load
+        or math.isclose(ladder.r_source, ladder.r_load, rel_tol=1e-9, abs_tol=0.0)
+    )
     term = (f"R_S=R_L={ladder.r_source:g} ohm"
-            if ladder.r_source == ladder.r_load else
+            if same_term else
             f"R_S={ladder.r_source:g}, R_L={ladder.r_load:g} ohm")
     is_bal = bool(getattr(ladder, "balanced", False))
     bal_tag = " [Balanced Differential]" if is_bal else ""

@@ -211,7 +211,7 @@ def round_ladder(ladder, series: str | None = None, *,
                 entries.append(ElementRounding(el.kind, el.value, rounded, dev))
     rounded_ladder = LCLadder(els, ladder.r_source, ladder.r_load,
                               ladder.cutoff_hz, ladder.order, ladder.response,
-                              band=ladder.band, balanced=is_bal)
+                              band=ladder.band, balanced=is_bal, approx=ladder.approx)
 
     label = sl if sl == sc else f"L:{sl}/C:{sc}"
     report = _reverify(ladder, rounded_ladder, label, entries)

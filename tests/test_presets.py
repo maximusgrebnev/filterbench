@@ -7,6 +7,7 @@ import pytest
 
 from filterbench.presets import (
     BUILTIN_PRESETS,
+    BUILTIN_PRESETS_RU,
     PRESET_GROUPS,
     all_presets,
     delete_user_preset,
@@ -18,12 +19,17 @@ from filterbench.project import default_params
 
 
 def test_builtin_presets_cover_all_technical_groups():
-    assert len(BUILTIN_PRESETS) >= 18
+    assert len(BUILTIN_PRESETS) >= 34
     groups = {p["group"] for p in BUILTIN_PRESETS}
     for req in PRESET_GROUPS[:-1]:
         assert req in groups, f"Missing built-in presets for group {req!r}"
     keys = [p["key"] for p in BUILTIN_PRESETS]
     assert len(keys) == len(set(keys)), "Duplicate preset keys found"
+    for key in keys:
+        ru = BUILTIN_PRESETS_RU.get(key)
+        assert ru is not None, f"Missing RU translation for built-in preset {key!r}"
+        for field in ("preset_label", "title", "badge", "summary", "specs"):
+            assert ru.get(field, "").strip(), f"Empty RU {field!r} for preset {key!r}"
 
 
 def test_user_preset_save_load_dedup_and_delete(tmp_path: Path):

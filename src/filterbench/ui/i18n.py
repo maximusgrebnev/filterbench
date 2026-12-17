@@ -137,6 +137,7 @@ UI_RU: dict[str, str] = {
     "Worked Examples…": "Готовые примеры…",
     "CLI && SPICE Model Disclosures…": "CLI и модели SPICE…",
     "Batch CLI && Production Guide…": "Пакетный CLI и продакшн…",
+    "Architecture, Modules && Validation…": "Архитектура, модули и верификация…",
 
     # ---- Top Toolbar & Banners ----
     "Show / Hide Left Inspector Pane (Ctrl+B)": "Показать / скрыть левую панель параметров (Ctrl+B)",
@@ -475,6 +476,7 @@ UI_RU: dict[str, str] = {
     "Worked Examples": "Примеры",
     "CLI && Exports": "CLI и экспорт",
     "Batch && Production": "Пакетный CLI",
+    "Architecture": "Архитектура",
     "Category:": "Категория:",
     "All Categories": "Все категории",
     "Specs:": "Параметры:",
@@ -1178,6 +1180,31 @@ def docs_math_ru() -> str:
           Хэмминга, Блэкмана или Кайзера (настраиваемый параметр <code>β</code>). Для ФВЧ и режекторных
           FIR требуется нечётное число отводов.</li>
     </ul>
+
+    <h2>Математические формулы и теоремы реализуемости</h2>
+    <ul>
+      <li><b>Частотные преобразования</b>: <code>ω_0 = √(ω_1·ω_2)</code>, полоса <code>B = ω_2 − ω_1</code>;
+          ПФ <code>s_n = (s² + ω_0²)/(B·s)</code>, РФ <code>s_n = B·s/(s² + ω_0²)</code>.</li>
+      <li><b>Цепочечная матрица ABCD и S-параметры</b>: <code>G_T = |S21|² = 4·(R_S/R_L)·|H|²</code>,
+          строгий закон пассивности <code>|S11|² + |S21|² ≤ 1 + 1e-9</code> и взаимность <code>S12 = S21</code>.</li>
+      <li><b>Неравные порты и теоремы чётности</b>: для чётных Чебышёв I необходимо
+          <code>R_L/R_S = (√(1+ε²) + ε)²</code>; Дарлингтон реализует <code>R_S ≠ R_L</code> через
+          <code>|S11|² = 1 − η|H|²</code>, <code>η = 4 R_S R_L / (R_S + R_L)²</code>. Чётные
+          двунагруженные эллиптические и Чебышёв II LC-цепи без потерь структурно невозможны
+          (<code>S21(0) / S21(∞) ∉ {0, 1}</code>).</li>
+      <li><b>Однонагруженные пределы (Cauer-I)</b>: режим <code>current</code> — точный J-дуальный
+          аналог <code>load</code> (<code>Z_t = R_0·H</code>). Проверенные численные потолки:
+          Чебышёв I нечётные <code>N ≤ 33</code>, Бессель <code>N ≤ 21</code> (ядро <code>≤ 26</code>),
+          Гауссов <code>N ≤ 19</code>, Лежандр <code>N ≤ 25</code>.</li>
+      <li><b>Практичность активных каскадов</b>: звенья упорядочиваются по возрастанию <code>Q</code>
+          для максимального запаса по перегрузке ОУ; делители ослабления автоматически масштабируются
+          под <code>Rg ≤ 100 kΩ</code> (предупреждение выше <code>200 kΩ</code>).</li>
+      <li><b>Цифровое преддыскажение и правила FIR</b>: билинейный метод преддыскивает границы по
+          <code>Ω = 2·f_s·tan(π·f/f_s)</code>; импульсно- и ступенчато-инвариантный методы требуют
+          всех критических частот строго внутри <code>(0, f_s/2)</code> и используют собственный
+          безопасный SOS-секционировщик.</li>
+    </ul>
+    <p>Полный математический справочник с выводами формул: <code>docs/MATH_REFERENCE.md</code>.</p>
     """
 
 
@@ -1336,6 +1363,26 @@ def docs_tools_ru() -> str:
 
 def docs_cli_exports_ru() -> str:
     return """
+    <h2>Все 7 подкоманд CLI и коды возврата</h2>
+    <table>
+      <tr><th>Подкоманда</th><th>Назначение</th><th>Ключевые флаги</th></tr>
+      <tr><td><code>filterbench design</code></td><td>Аналоговые прототипы, пассивные LC, ST, связанные, активные ОУ</td><td><code>--lc</code>, <code>--r0</code>, <code>--r-load</code>, <code>--st</code>, <code>--lc-coupled</code>, <code>--lc-balanced</code>, <code>--lc-q</code>, <code>--lc-dcr/srf/esl</code>, <code>--lc-fit</code>, <code>--lc-norton/split/pi-to-t</code>, <code>--lc-mc</code>, <code>--components</code>, <code>--spice</code>, <code>--lc-s2p</code></td></tr>
+      <tr><td><code>filterbench iir</code></td><td>Цифровые IIR (s-в-z преобразования)</td><td><code>--fs</code>, <code>--method {bilinear, impulse-invariant, step-invariant, matched-z}</code>, <code>--asym</code>, <code>--csv</code></td></tr>
+      <tr><td><code>filterbench fir</code></td><td>Линейно-фазовые оконные FIR</td><td><code>--taps</code>, <code>--fs</code>, <code>--window</code>, <code>--beta</code> (только Kaiser), <code>--no-scale</code></td></tr>
+      <tr><td><code>filterbench match</code></td><td>Согласование импедансов L / Pi / T</td><td><code>--rs</code>, <code>--rl</code>, <code>--f0</code>, <code>--topology {l,pi,t}</code>, <code>--q</code> / <code>--rv</code>, <code>--highpass</code>, <code>--smith</code></td></tr>
+      <tr><td><code>filterbench s2p</code></td><td>Инспекция и интерполяция Touchstone v1</td><td><code>FILE</code>, <code>--at F1,F2,...</code></td></tr>
+      <tr><td><code>filterbench allpass</code></td><td>Всепропускающие звенья корректора ГВЗ</td><td><code>--f0</code>, <code>--order {1,2}</code>, <code>--q</code> / <code>--delay</code></td></tr>
+      <tr><td><code>filterbench gui</code></td><td>Запуск настольного интерфейса PySide6</td><td>—</td></tr>
+    </table>
+    <p>
+      <b>Единый порядок обработки LC:</b> синтез / <code>--lc-coupled</code> → порядок нулей →
+      преобразования (<code>split</code> / <code>norton</code> / <code>pi-to-t</code> / <code>t-to-pi</code>) →
+      <code>--lc-balanced</code> → <code>Q_L/Q_C</code> и паразиты → ряды E / <code>--lc-fit</code> →
+      Монте-Карло → экспорт <code>.s2p</code> / <code>.cir</code>. Код возврата <code>0</code> — все проверки
+      пройдены; <code>2</code> — ошибка параметров, несовместимых флагов или теоремный отказ.
+      Полная спецификация: <code>docs/CLI_REFERENCE.md</code>.
+    </p>
+
     <h2>Эквивалентные команды CLI</h2>
     <p>
       Каждый расчёт автоматически записывает точную воспроизводимую команду <code>filterbench</code>
@@ -1347,10 +1394,17 @@ filterbench design --approx elliptic --type lowpass --order 7 \
   --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-srf 500e6 --lc-esl 0.5e-9 \
   --lc-s2p ellip7.s2p --lc-spice ellip7.cir
 
-# Wideband Coupled-Resonator Shunt-C RF bandpass (balanced differential mode)
-filterbench design --approx chebyshev1 --type bandpass --order 4 \
-  --cutoff 24e6 --cutoff2 37e6 --rp 0.1 --lc --r0 50 \
-  --lc-coupled shunt-c --lc-balanced --lc-q 150 --lc-q-const
+# Unequal-port (50 -> 200 ohm) Coupled Shunt-C RF bandpass + Balanced Equal-L + Discrete Fit
+filterbench design --approx chebyshev1 --type bandpass --order 3 \
+  --cutoff 140e6 --cutoff2 150e6 --rp 0.1 --lc --r0 50 --r-load 200 \
+  --lc-coupled shunt-c --lc-q 180 --lc-q-const --no-plot-file
+filterbench design --approx butterworth --type bandpass --order 3 \
+  --cutoff 9.7e6 --cutoff2 11.7e6 --lc --r0 50 \
+  --lc-coupled equal-l --lc-balanced --lc-fit --lc-eseries-l E24 --lc-s2p bp_eq_l.s2p --no-plot-file
+
+# Singly-terminated open-current-source Chebyshev-I N=5 LPF (1 MHz)
+filterbench design --approx chebyshev1 --type lowpass --order 5 \
+  --cutoff 1e6 --rp 0.5 --lc --st current --r0 50 --no-plot-file
 
 # Active op-amp cascade (Tow-Thomas + user notch + E24/E12 + verified SPICE)
 filterbench design --approx chebyshev2 --type bandpass --asym \
@@ -1358,9 +1412,12 @@ filterbench design --approx chebyshev2 --type bandpass --asym \
   --components --active-topo tow_thomas --active-eseries-r E24 --active-eseries-c E12 \
   --notch-hz 60,180 --notch-q 8 --spice active_3x5.cir
 
-# Digital IIR &amp; FIR
+# Digital IIR &amp; FIR, Impedance Match, Touchstone Inspect &amp; All-Pass
 filterbench iir --approx elliptic --type lowpass --order 5 --cutoff 8000 --fs 48000 --rp 0.3 --rs 60
-filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 48000 --window kaiser --beta 6.5</pre>
+filterbench fir --type bandpass --taps 99 --cutoff 3000 --cutoff2 9000 --fs 48000 --window kaiser --beta 6.5
+filterbench match --rs 50 --rl 200 --f0 145e6 --topology pi --q 5
+filterbench s2p ellip7.s2p --at 10e6,58e6,70.57e6
+filterbench allpass --f0 1000 --order 2 --delay 0.001</pre>
 
     <h2>Экспорт SPICE и особенности моделей</h2>
     <ul>
@@ -1464,5 +1521,52 @@ with ProcessPoolExecutor() as pool:
       <tr><td><b>Инвариант пассивности</b></td><td><code>max(|S11|² + |S21|²)</code> по всему диапазону</td><td>≤ 1.0 + 1e-9</td></tr>
       <tr><td><b>Проверка активного SPICE</b></td><td><code>write_active_spice(..., n_grid=4001)</code> / <code>--spice</code></td><td>≤ 1e-10 (жёсткий отказ)</td></tr>
       <tr><td><b>Допуски и воспроизводимость</b></td><td><code>--lc-mc 2000 --lc-mc-tol 2 --lc-seed 42</code> + файлы <code>.fbench.json</code> в Git</td><td>Воспроизводимый CI</td></tr>
+    </table>
+    """
+
+
+def docs_architecture_ru() -> str:
+    return """
+    <h2>Слоистая архитектура FilterBench</h2>
+    <p>
+      Весь расчётный стек FilterBench (математическое ядро, синтез LC/ОУ/IIR/FIR, анализ ABCD,
+      MNA-симулятор SPICE, Touchstone, Монте-Карло, векторные схемы и отчёты PDF) не зависит от
+      GUI и опирается только на <code>numpy</code>, <code>scipy</code> и <code>matplotlib</code>.
+      Настольный интерфейс PySide6 строго изолирован в пакете <code>src/filterbench/ui/</code>.
+    </p>
+    <table>
+      <tr><th>Слой</th><th>Модули (<code>src/filterbench/</code>)</th><th>Назначение</th></tr>
+      <tr><td><b>1. Математическое ядро</b></td><td><code>core/spec.py</code>, <code>prototype.py</code>, <code>gaussian_lp.py</code>, <code>legendre_lp.py</code>, <code>response.py</code>, <code>tf.py</code>, <code>timedomain.py</code>, <code>autoorder.py</code></td><td>7 семейств прототипов, частотные преобразования, полиномы H(s)/H(z), шаг/импульс и звон, авто-порядок</td></tr>
+      <tr><td><b>2. Синтез цепей и DSP</b></td><td><code>lc.py</code>, <code>lc_chebyshev.py</code>, <code>lc_elliptic.py</code>, <code>lc_band.py</code>, <code>lc_coupled.py</code>, <code>singly_terminated.py</code>, <code>topology.py</code>, <code>active_cascade.py</code>, <code>digital.py</code>, <code>matching.py</code>, <code>allpass.py</code>, <code>smith.py</code></td><td>Двунагруженные, однонагруженные и связанные LC-цепи, 5 активных биквадов, IIR/FIR, L/Pi/T согласование, корректоры ГВЗ</td></tr>
+      <tr><td><b>3. Реальные цепи и допуски</b></td><td><code>lc_transforms.py</code>, <code>lc_tuning.py</code>, <code>eseries.py</code>, <code>montecarlo.py</code></td><td>Нортон, π↔T, разделение, масштаб, порядок нулей, Discrete Fit, ряды E6–E96, чувствительность и Монте-Карло</td></tr>
+      <tr><td><b>4. Верификация и I/O</b></td><td><code>spice_sim.py</code>, <code>exports.py</code>, <code>schematic.py</code>, <code>plotting.py</code>, <code>pdf_report.py</code>, <code>project.py</code>, <code>ftr_import.py</code>, <code>presets.py</code>, <code>settings.py</code>, <code>runtime.py</code></td><td>AC MNA SPICE-решатель, Touchstone v1, UI-независимая схема IR + SVG, PDF EN/RU, 34 пресета, портативный запуск</td></tr>
+      <tr><td><b>5. Интерфейсы</b></td><td><code>cli.py</code> и <code>ui/</code> (<code>main_window.py</code>, <code>plot_canvas.py</code>, <code>schematic_widget.py</code>, <code>tools_dialogs.py</code>, <code>docs_dialog.py</code>, <code>i18n.py</code>, <code>theme.py</code>)</td><td>Консоль из 7 подкоманд и настольная IDE-среда (4 темы, EN/RU, варианты схем, сравнение)</td></tr>
+    </table>
+
+    <h2>6-уровневая методика доказательства и верификации</h2>
+    <p>
+      Каждое обновление в FilterBench подтверждается независимыми физическими и математическими
+      оракулами, а не только самопроверкой кода:
+    </p>
+    <ul>
+      <li><b>Уровень 1 — Покрытие ветвей</b>: аудит исполняемых путей через Python 3.12 <code>sys.monitoring</code> для выявления мёртвых веток и обходных возвратов.</li>
+      <li><b>Уровень 2 — Комбинаторная матрица CLI</b>: перекрёстная проверка флагов (<code>--lc-coupled</code>, <code>--lc-balanced</code>, <code>Q</code>/паразиты, <code>--lc-fit</code>, преобразования, экспорты) без <code>RuntimeWarning</code> и утечек <code>nan/inf</code>.</li>
+      <li><b>Уровень 3 — Независимые оракулы</b>: пассивные LC — ABCD (<code>&lt; 1e-10 dB</code>), MNA SPICE (<code>&lt; 1e-9 dB</code>) и пассивность <code>|S11|²+|S21|² ≤ 1+1e-9</code>; активные — 3-этапная проверка + MNA SPICE с диска (<code>≤ 1e-10</code>); цифровые IIR/FIR — SciPy / точная инвариантность ИХ и ПХ (<code>&lt; 1e-12</code>); matching и all-pass — <code>&lt; 1e-10</code>; обязательные tamper-тесты (+1% искажение элемента должно вызывать отказ).</li>
+      <li><b>Уровень 4 — Граничный фаззинг</b>: отказ с кодом <code>rc = 2</code> на <code>NaN/inf</code>, отрицательных параметрах, сиротских и несовместимых флагах, крайних масштабах (Hz–GHz) и Float64 ULP-дрейфе <code>R_S ≈ R_L</code>.</li>
+      <li><b>Уровень 5 — Паритет CLI ↔ GUI</b>: автоматический прогон всех 34 встроенных пресетов и сложных состояний GUI с проверкой изоляции состояния и запуска сгенерированных команд CLI (<code>rc = 0</code>).</li>
+      <li><b>Уровень 6 — Локализация EN/RU и графика</b>: автоматический сканер утечек английских строк в русском журнале и PDF, плюс проверка рендера Qt в режиме <code>QT_QPA_PLATFORM=offscreen</code>.</li>
+    </ul>
+
+    <h2>Комплект документации репозитория (<code>docs/</code>)</h2>
+    <table>
+      <tr><th>Файл</th><th>Содержание</th></tr>
+      <tr><td><code>docs/README.md</code></td><td>Индекс всего комплекта документации и порядок чтения по ролям</td></tr>
+      <tr><td><code>docs/ARCHITECTURE.md</code></td><td>Слоистая архитектура, диаграммы конвейеров, модели данных и упаковка</td></tr>
+      <tr><td><code>docs/MODULES_REFERENCE.md</code></td><td>Полный справочник всех модулей <code>core/</code>, <code>filterbench/</code>, <code>ui/</code> и тестов</td></tr>
+      <tr><td><code>docs/MATH_REFERENCE.md</code></td><td>Все формулы, соглашения о нормировке и теоремы реализуемости</td></tr>
+      <tr><td><code>docs/CLI_REFERENCE.md</code></td><td>Полный справочник всех 7 подкоманд, флагов, ограничений и рецептов</td></tr>
+      <tr><td><code>docs/VALIDATION_AND_PROOF.md</code></td><td>6-уровневая методика доказательства корректности и пороги приёмки</td></tr>
+      <tr><td><code>docs/BATCH_AND_PRODUCTION.md</code></td><td>Пакетный CLI, многопоточный Python <code>ProcessPoolExecutor</code> и CI</td></tr>
+      <tr><td><code>AGENTS.md</code></td><td>Регламент внесения правок, обновлений и проверки для агентов и разработчиков</td></tr>
     </table>
     """

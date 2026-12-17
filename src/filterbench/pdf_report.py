@@ -109,7 +109,7 @@ _PDF_RU: dict[str, str] = {
     "imp_ylabel": "Импульс / Звон",
     "imp_ylabel_scaled": "Импульс / Звон ({scale})",
     "time_xlabel": "Время ({unit})",
-    "ring_line1": "Звон фильтра ({sev}): 1-й выброс {lobe:.1f}% · {energy:.1f}% энергии",
+    "ring_line1": "Звон фильтра ({sev}): 1-й лепесток {lobe:.1f}% · {energy:.1f}% энергии",
     "ring_pre": " · предзвон {pre:.1f}%",
     "ring_settle": "±{pct}% устан. {val:.3g} {unit}",
     # Ringing severities
@@ -321,7 +321,7 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Cutoff ", "Срез "),
     ("Filter Ringing", "Звон фильтра"),
     ("Impulse Response", "Импульсная х-ка"),
-    ("1st lobe", "1-й выброс"),
+    ("1st lobe", "1-й лепесток"),
     ("settled @", "устан. @"),
     ("settle ", "устан. "),
     ("ringing energy", "энергия звона"),
@@ -410,9 +410,125 @@ def _localize_network_report(text: str, lang: str) -> str:
         if raw.lstrip().startswith("$ "):
             lines.append(raw)
             continue
-        ln = _localize_phrase(raw, lang)
+        # Translate full multi-word engineering templates BEFORE generic phrase replacement
+        # so words like "Discrete Fit" or "Passband" don't fragment composite labels.
+        pre = raw
         for pat, repl in (
+            (
+                r"Discrete Fit Optimizer \(Lock L=([^,]+), Optimize C=Continuous\):",
+                r"Оптимизатор ряда E (фикс. L=\1, подбор C=непрерывн.):",
+            ),
+            (
+                r"Discrete Fit Optimizer \(Lock L=([^,]+), Optimize C=([^)]+)\):",
+                r"Оптимизатор ряда E (фикс. L=\1, подбор C=\2):",
+            ),
+            (r"Passband max \|ΔS21\|\s*:", "Макс. |ΔS21| в полосе:"),
+            (r"Worst Passband \|S11\|:", "Худший |S11| в полосе:"),
+            (
+                r"\(reflection trade-off: \+([0-9.]+) dB worse for S21 fit\)",
+                r"(компромисс по отражению: хуже на \1 dB ради АЧХ S21)",
+            ),
+            (r"Max Notch Freq Error:", "Макс. ошибка частоты нуля:"),
+            (r"Composite Fit Cost\s*:", "Итоговая невязка     :"),
+            (
+                r"Warning: inductor SRF \(([^)]+)\) is below operating edge \(([^)]+)\) — inductors behave capacitively above SRF",
+                r"Предупреждение: SRF катушек (\1) ниже рабочей границы (\2) — выше SRF индуктивности работают в ёмкостной области",
+            ),
+            (
+                r"Warning: inductor SRF \(([^)]+)\) is close to operating edge \(([^)]+)\) — self-resonance will significantly shift response",
+                r"Предупреждение: SRF катушек (\1) близка к рабочей границе (\2) — собственный резонанс заметно сместит АЧХ",
+            ),
+            (
+                r"MFB BP stage (\d+) \(w0 = ([^,]+) rad/s, Q = ([^)]+)\): ([A-Za-z0-9_]+) = ([^\s]+) (?:Ω|ohm) outside the sane range (\[[^\]]+\]) at cap = ([^\s]+) F — refused rather than shipped with absurd resistors; try a different --cap",
+                r"MFB BP каскад \1 (w0 = \2 рад/с, Q = \3): \4 = \5 Ω вне допустимого диапазона \6 при C = \7 F — синтез отклонён (нереалистичные номиналы резисторов); выберите другой номинал C",
+            ),
+            (
+                r"(\d+) identical coils L = ([^(]+)\(natural L = ([^,)]+), realizable (\[[^\]]+\])\)",
+                r"\1 одинак. катушки L = \2(естеств. L = \3, реализуемо \4)",
+            ),
+            (
+                r"(\d+) identical coils L = ([^(]+)\(natural L = ([^)]+)\)",
+                r"\1 одинак. катушки L = \2(естеств. L = \3)",
+            ),
+            (
+                r"Active E-series rounding \(([^)]+)\):",
+                r"Подбор ряда E для активн. схемы (\1):",
+            ),
+            (r"\bmax part deviation:", "макс. откл. номинала:"),
+            (r"\bmax \|Δ\|H\|\| across feature band:", "макс. |Δ|H|| в рабочей полосе:"),
+            (r"\bmax pole frequency shift:", "макс. сдвиг частоты полюса:"),
+            (
+                r"Auto-order N=(\d+) → N=(\d+) \(Odd N = 3\.\.11 for passive LC \(switch Topology to Active Op-Amp for even or higher N\)\)",
+                r"Авто-порядок N=\1 → N=\2 (для пассивн. LC нужен нечётный N = 3..11; для чётных/высоких N выберите Активный ОУ)",
+            ),
+            (
+                r"Auto-order N=(\d+) → N=(\d+)",
+                r"Авто-порядок N=\1 → N=\2",
+            ),
+        ):
+            pre = re.sub(pat, repl, pre)
+        ln = _localize_phrase(pre, lang)
+        for pat, repl in (
+            (
+                r"Equal-Inductor Norton BP: ([^;]+) shunt coils; ([^\s]+ [^\s]+) per rail in series arm \(([^)]+) total\)",
+                r"ПФ Нортона с равными L: шунт. катушки \1; по \2 на шину в послед. ветви (итого \3)",
+            ),
+            (
+                r"Equal-Inductor Norton BP: all (\d+) coils = (.+)",
+                r"ПФ Нортона с равными L: все \1 катушек = \2",
+            ),
+            (
+                r"\[note: high R > 200 kΩ — consider splitting attenuation to limit noise/stray C\]",
+                "[прим.: высокое R > 200 kΩ — рекомендуется разделить ослабление для снижения шумов и паразитной ёмкости]",
+            ),
             (r"\bLC ladder\b", "LC-цепь"),
+            (r"\(singly-terminated\)", "(однонагруж.)"),
+            (r"\bChebyshev-I\b", "Чебышёв I"),
+            (r"\bChebyshev-II\b", "Чебышёв II"),
+            (r"\(open — ideal current source\)", "(х.х. — идеальный источник тока)"),
+            (r"\(shorted — ideal voltage source\)", "(к.з. — идеальный источник напр.)"),
+            (r"\(open load\)", "(нагрузка х.х.)"),
+            (r"— singly terminated at the load", "— однонагруж. со стороны нагрузки"),
+            (r"— singly terminated at the source", "— однонагруж. со стороны источника"),
+            (
+                r"\bnote: S-parameters / transducer gain are undefined for singly-terminated ladders; the verified metric is\b",
+                "прим.: S-параметры / G_T не определены для однонагруженных цепей; проверяемая метрика —",
+            ),
+            (r"\(at cutoff\)", "(на частоте среза)"),
+            (r"\(LP·HP cascade\)", "(каскад ФНЧ·ФВЧ)"),
+            (r"\(band edge = -Rs point\)", "(граница полосы = точка −Rs)"),
+            (r"\bdB/leg\b", "dB/звено"),
+            (r"\(origin zero\)", "(ноль на DC)"),
+            (r"\bprototype N=", "прототип N="),
+            (r"\bE-series snapping\b", "Подбор ряда E"),
+            (r"\bmax Δ =", "макс. Δ ="),
+            (r"\bpassband Δ =", "в полосе Δ ="),
+            (r"\bstage (\d+):", r"каскад \1:"),
+            (r"\btotals: (\d+) stages, (\d+) op-amps\b", r"итого: \1 каск., \2 ОУ"),
+            (r"\btotals: (\d+) stages, (\d+) op-amp\b", r"итого: \1 каск., \2 ОУ"),
+            (r"\((\d+) op-amps\)", r"(\1 ОУ)"),
+            (r"\((\d+) op-amp\)", r"(\1 ОУ)"),
+            (r"\(passive\)", "(пассивн.)"),
+            (r"\b1st-order RC LP\b", "RC ФНЧ 1-го порядка"),
+            (r"\b1st-order CR HP\b", "CR ФВЧ 1-го порядка"),
+            (r"\bzero at DC, pole at\b", "ноль на DC, полюс на"),
+            (r"\bpole at\b", "полюс на"),
+            (r"\bpoles w0 =", "полюсы w0 ="),
+            (r"\bzeros ±j·", "нули ±j·"),
+            (r"\bnotch\s+полюсы", "режектор  полюсы"),
+            (r"\bgain\s+G =", "усиление  G ="),
+            (r"— divider\b", "— делитель"),
+            (r"— inverting\b", "— инвертирующий"),
+            (r"— noninverting\b", "— неинвертирующий"),
+            (r"\bsummer\b", "сумматор"),
+            (r"\b(\d+)-tap windowed-sinc\b", r"\1 отв. (оконный sinc)"),
+            (r"\b([a-zA-Z0-9_-]+) window\b", r"окно \1"),
+            (r"\bcutoff\b", "срез"),
+            (r"\bedges\b", "границы"),
+            (r"\bsections=", "звеньев="),
+            (r"\bstable=True\b", "устойчив=Да"),
+            (r"\bstable=False\b", "устойчив=Нет"),
+            (r"\bdelay=([0-9.]+) samples\b", r"задержка=\1 отсч."),
             (r"\bSeries L\b", "Послед. L"),
             (r"\bShunt L\b", "Паралл. L"),
             (r"\bSeries C\b", "Послед. C"),
@@ -471,6 +587,14 @@ def _localize_logs(text: str, lang: str) -> str:
             if en_tag in ln:
                 ln = ln.replace(en_tag, ru_tag, 1)
                 break
+        if "Loaded preset:" in ln:
+            from .presets import BUILTIN_PRESETS, BUILTIN_PRESETS_RU
+            for _bp in BUILTIN_PRESETS:
+                _en_t = _bp.get("title", "")
+                _ru_t = BUILTIN_PRESETS_RU.get(_bp.get("key", ""), {}).get("title", "")
+                if _en_t and _ru_t and _en_t in ln:
+                    ln = ln.replace(_en_t, _ru_t, 1)
+                    break
         for en_s, ru_s in (
             ("Created new project workspace", "Создан новый проект"),
             ("Opened workspace", "Открыт проект"),
@@ -490,6 +614,11 @@ def _localize_logs(text: str, lang: str) -> str:
             ("Reset BOM", "Сброс BOM"),
             ("Reverted", "Отменено"),
             ("Re-applied", "Повторено"),
+            ("'Parameter Change'", "'Изменение параметров'"),
+            ("'LC Transform'", "'LC-трансформация'"),
+            ("'Discrete Fit'", "'Подбор E'"),
+            ("'Reset BOM'", "'Сброс BOM'"),
+            ("'New Project'", "'Новый проект'"),
             ("Synthesis failed:", "Ошибка синтеза:"),
             ("Tolerance & Sensitivity Analysis", "Анализ допусков и чувствительности"),
             ("Verification:", "Верификация:"),
@@ -535,6 +664,12 @@ def _localize_logs(text: str, lang: str) -> str:
         ):
             if en_s in ln:
                 ln = ln.replace(en_s, ru_s)
+        ln = re.sub(r"'Edit ([^']+)'", r"'Правка \1'", ln)
+        ln = re.sub(r"'Open ([^']+)'", r"'Открытие \1'", ln)
+        ln = re.sub(r"'Import ([^']+)'", r"'Импорт \1'", ln)
+        ln = re.sub(r"'Preset: ([^']+)'", r"'Пресет: \1'", ln)
+        ln = re.sub(r"'Fix ([^']+)'", r"'Исправление \1'", ln)
+        ln = re.sub(r"'Zero Seq ([^']+)'", r"'Порядок нулей \1'", ln)
         ln = re.sub(
             r"\bPre\s+([0-9.]+%)\s*/\s*Post\s+([0-9.]+%)",
             r"Предзвон \1 / Послезвон \2",

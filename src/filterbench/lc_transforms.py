@@ -194,7 +194,7 @@ def _absorb_shunt(kind: str, neighbour: LCElement, branch: float,
     if neighbour.r_series != 0.0:
         raise ValueError(
             f"{what}: cannot absorb the π branch into a lossy {kind} "
-            f"(r_series = {neighbour.r_series:g} ohm) — the parallel "
+            f"(r_series = {neighbour.r_series:g} Ω) — the parallel "
             "combination leaves the series-R-L element model.")
     denom = neighbour.value + branch
     if denom == 0.0:
@@ -259,16 +259,28 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
     if el.r_series != 0.0:
         raise ValueError(
             f"norton_transform: element {index} carries r_series = "
-            f"{el.r_series:g} ohm; the π branches assume a pure reactance "
+            f"{el.r_series:g} Ω; the π branches assume a pure reactance "
             "(a resistive arm would need a lossy shunt equivalent outside "
             "the ladder model) — refused, not approximated.")
 
     is_c = el.kind == "C_series"
-    q_kw = (
-        dict(q_cap=el.q_cap, q_freq_dependent=el.q_freq_dependent)
-        if is_c
-        else dict(q_coil=el.q_coil, q_freq_dependent=el.q_freq_dependent)
-    )
+
+    def _branch_kw(z_scale: float) -> dict:
+        """Preserve and impedance-scale Q/parasitics for a Norton π branch α·Z0."""
+        sc = abs(float(z_scale))
+        if is_c:
+            return dict(
+                r_esr=el.r_esr * sc,
+                q_cap=el.q_cap,
+                q_freq_dependent=el.q_freq_dependent,
+                esl_h=el.esl_h * sc,
+            )
+        return dict(
+            q_coil=el.q_coil,
+            q_freq_dependent=el.q_freq_dependent,
+            dcr_ohm=el.dcr_ohm * sc,
+            srf_hz=el.srf_hz,
+        )
 
     k = n * n
     left = els[:index]
@@ -308,7 +320,7 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
                 f"negative (ratio {n:g}) and no same-family shunt neighbour "
                 f"exists to absorb it — not realizable; choose another "
                 "ratio, transform position, or neighbour element.")
-        left.append(LCElement(shunt_kind, ca, **q_kw))
+        left.append(LCElement(shunt_kind, ca, **_branch_kw(n / (n - 1.0))))
 
     # Load-side branch: scan the entire contiguous shunt run at the right node.
     absorbed_cc = False
@@ -343,12 +355,12 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
                 f"negative (ratio {n:g}) and no same-family shunt neighbour "
                 f"exists to absorb it — not realizable; choose another "
                 "ratio, transform position, or neighbour element.")
-        right.insert(0, LCElement(shunt_kind, cc, **q_kw))
+        right.insert(0, LCElement(shunt_kind, cc, **_branch_kw(n * n / (1.0 - n))))
 
-    new_els = left + [LCElement(el.kind, cb, **q_kw)] + right
+    new_els = left + [LCElement(el.kind, cb, **_branch_kw(n))] + right
     new_lad = LCLadder(new_els, lad.r_source, lad.r_load * k,
                        lad.cutoff_hz, lad.order, lad.response, lad.band,
-                       balanced=lad.balanced)
+                       balanced=lad.balanced, approx=lad.approx)
     return new_lad, ca, cb, cc, absorbed_ca, absorbed_cc
 
 
@@ -387,13 +399,13 @@ def norton_transform(ladder: LCLadder, index: int, ratio: float, *,
     rev = LCLadder(list(reversed(ladder.elements)),
                    ladder.r_load, ladder.r_source,
                    ladder.cutoff_hz, ladder.order, ladder.response,
-                   ladder.band, balanced=ladder.balanced)
+                   ladder.band, balanced=ladder.balanced, approx=ladder.approx)
     rev_lad, ca, cb, cc, a_ca, a_cc = _norton_load_side(
         rev, len(ladder.elements) - 1 - index, n)
     new_lad = LCLadder(list(reversed(rev_lad.elements)),
                        rev_lad.r_load, rev_lad.r_source,
                        rev_lad.cutoff_hz, rev_lad.order, rev_lad.response,
-                       rev_lad.band, balanced=ladder.balanced)
+                       rev_lad.band, balanced=ladder.balanced, approx=ladder.approx)
     return NortonTransform(new_lad, ca, cb, cc, a_ca, a_cc)
 
 
@@ -461,9 +473,11 @@ def pi_to_t(ladder: LCLadder, index: int) -> LCLadder:
         r_val = ssum / a
     win = ladder.elements[index:index + 3]
     q_kw = (
-        dict(q_coil=win[0].q_coil, q_freq_dependent=win[0].q_freq_dependent)
+        dict(q_coil=win[0].q_coil, q_freq_dependent=win[0].q_freq_dependent,
+             dcr_ohm=win[0].dcr_ohm, srf_hz=win[0].srf_hz)
         if family == "L"
-        else dict(q_cap=win[0].q_cap, q_freq_dependent=win[0].q_freq_dependent)
+        else dict(q_cap=win[0].q_cap, q_freq_dependent=win[0].q_freq_dependent,
+                  r_esr=win[0].r_esr, esl_h=win[0].esl_h)
     )
     new_els = (ladder.elements[:index]
                + [LCElement(f"{family}_series", l_val, **q_kw),
@@ -472,7 +486,7 @@ def pi_to_t(ladder: LCLadder, index: int) -> LCLadder:
                + ladder.elements[index + 3:])
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced)
+                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
 
 
 def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
@@ -494,9 +508,11 @@ def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
         c_val = r_val * g_val / tot
     win = ladder.elements[index:index + 3]
     q_kw = (
-        dict(q_coil=win[0].q_coil, q_freq_dependent=win[0].q_freq_dependent)
+        dict(q_coil=win[0].q_coil, q_freq_dependent=win[0].q_freq_dependent,
+             dcr_ohm=win[0].dcr_ohm, srf_hz=win[0].srf_hz)
         if family == "L"
-        else dict(q_cap=win[0].q_cap, q_freq_dependent=win[0].q_freq_dependent)
+        else dict(q_cap=win[0].q_cap, q_freq_dependent=win[0].q_freq_dependent,
+                  r_esr=win[0].r_esr, esl_h=win[0].esl_h)
     )
     new_els = (ladder.elements[:index]
                + [LCElement(f"{family}_shunt", a_val, **q_kw),
@@ -505,7 +521,7 @@ def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
                + ladder.elements[index + 3:])
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced)
+                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
 
 
 # ---------------------------------------------------------------------------
@@ -608,7 +624,7 @@ def split_element(ladder: LCLadder, index: int, count: int) -> LCLadder:
     new_els = ladder.elements[:index] + copies + ladder.elements[index + 1:]
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced)
+                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
 
 
 def scale_impedance(ladder: LCLadder, k: float) -> LCLadder:
@@ -627,7 +643,7 @@ def scale_impedance(ladder: LCLadder, k: float) -> LCLadder:
     new_els = [_scaled_element(e, kf) for e in ladder.elements]
     return LCLadder(new_els, ladder.r_source * kf, ladder.r_load * kf,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced)
+                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
 
 
 def scale_frequency(ladder: LCLadder, k: float) -> LCLadder:
@@ -661,4 +677,4 @@ def scale_frequency(ladder: LCLadder, k: float) -> LCLadder:
             if ladder.band is not None else None)
     return LCLadder(new_els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz * kf, ladder.order, ladder.response,
-                    band, balanced=ladder.balanced)
+                    band, balanced=ladder.balanced, approx=ladder.approx)

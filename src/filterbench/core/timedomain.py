@@ -228,7 +228,7 @@ class RingingMetrics:
         elif self.ringing_ratio_pct >= 0.25:
             parts.append(f"1st lobe {self.ringing_ratio_pct:.1f}%")
         else:
-            parts.append("0% overshoot")
+            parts.append("0% 1st lobe")
         if self.ringing_freq_hz is not None and self.ringing_ratio_pct >= 0.5:
             f_val, f_u = _fmt_freq_pair(self.ringing_freq_hz)
             parts.append(f"f_ring {f_val:.3g} {f_u}")

@@ -1965,6 +1965,8 @@ def equal_inductors_bandpass(
 
     if r_l_req is None or (n % 2 == 1 and abs(r_l_req - r_s) <= 1e-12 * r_s):
         cur, l_target, err = _run_for_base_rl(r_s, None)
+        if math.isclose(cur.r_load, cur.r_source, rel_tol=1e-9, abs_tol=0.0):
+            cur = _dc_replace(cur, r_load=cur.r_source)
     else:
         # For even N with r_l_req > r_s, build shunt-first from the high-R port (r_l_req -> r_s) and reverse!
         reverse_ports = (n % 2 == 0 and r_l_req > r_s)

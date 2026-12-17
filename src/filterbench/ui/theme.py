@@ -652,6 +652,20 @@ def build_qss(pal: dict) -> str:
         background-color: {err_field_bg};
         color: {err_fg};
     }}
+    QComboBox#PresetCombo {{
+        min-height: 22px;
+        max-height: 22px;
+        padding: 2px 24px 2px 9px;
+        font-size: 12px;
+    }}
+    QComboBox#PresetCombo:focus {{
+        padding: 1.5px 23.5px 1.5px 8.5px;
+    }}
+    QComboBox#PresetCombo::drop-down {{
+        subcontrol-origin: border;
+        subcontrol-position: center right;
+        width: 22px;
+    }}
 
     /* Settings Dialog (grouped cards + right-aligned up/down pickers) */
     QFrame#SettingsCard {{
@@ -797,6 +811,24 @@ def build_qss(pal: dict) -> str:
         border-color: {pal['accent']};
     }}
     QPushButton#ToolButton:disabled {{
+        background-color: {"rgba(255, 255, 255, 0.02)" if is_dark else "rgba(0, 0, 0, 0.02)"};
+        color: {"rgba(242, 242, 247, 0.26)" if is_dark else "rgba(29, 29, 31, 0.26)"};
+        border: 1px solid {"rgba(255, 255, 255, 0.06)" if is_dark else "rgba(0, 0, 0, 0.07)"};
+    }}
+    QPushButton#PresetActionButton {{
+        background-color: {pill_bg};
+        color: {pal['text']};
+        border: 1px solid {hairline};
+        border-radius: 7px;
+        padding: 0px 0px 1px 0px;
+        font-size: 14px;
+        font-weight: 600;
+    }}
+    QPushButton#PresetActionButton:enabled:hover {{
+        border-color: {pal['accent']};
+        color: {pal['accent']};
+    }}
+    QPushButton#PresetActionButton:disabled {{
         background-color: {"rgba(255, 255, 255, 0.02)" if is_dark else "rgba(0, 0, 0, 0.02)"};
         color: {"rgba(242, 242, 247, 0.26)" if is_dark else "rgba(29, 29, 31, 0.26)"};
         border: 1px solid {"rgba(255, 255, 255, 0.06)" if is_dark else "rgba(0, 0, 0, 0.07)"};

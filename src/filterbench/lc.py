@@ -190,15 +190,15 @@ class LCElement:
             base = f"{sym} = {_si(disp_v, unit)}  ({pos})"
         z_scale = 0.5 if is_bal_series else 1.0
         if self.r_series != 0.0:
-            base += f", R_s = {self.r_series * z_scale:,.6g} ohm"
+            base += f", R_s = {self.r_series * z_scale:,.6g} Ω"
         if self.r_esr != 0.0:
-            base += f", ESR = {self.r_esr * z_scale:,.6g} ohm"
+            base += f", ESR = {self.r_esr * z_scale:,.6g} Ω"
         if self.q_coil is not None and self.q_freq_dependent:
             base += f", Q_L = {self.q_coil:g}"
         if self.q_cap is not None and self.q_freq_dependent:
             base += f", Q_C = {self.q_cap:g}"
         if self.dcr_ohm != 0.0:
-            base += f", DCR = {self.dcr_ohm * z_scale:,.4g} ohm"
+            base += f", DCR = {self.dcr_ohm * z_scale:,.4g} Ω"
         if self.srf_hz is not None:
             base += f", SRF = {_si(self.srf_hz, 'Hz')}"
         if self.esl_h != 0.0:
@@ -226,6 +226,7 @@ class LCLadder:
     response: str  # "lowpass" | "highpass" | "bandpass" | "bandstop"
     band: tuple[float, float] | None = None  # (f1, f2) Hz, band responses
     balanced: bool = False  # True = differential split-series topology
+    approx: str | None = None  # optional approximation label (e.g. "Elliptic", "Chebyshev")
 
     @property
     def cutoff_rad(self) -> float:
@@ -235,21 +236,26 @@ class LCLadder:
     def is_band(self) -> bool:
         return self.response in ("bandpass", "bandstop")
 
-    def describe(self, approx: str = "Butterworth") -> str:
-        term = (f"R_S=R_L={self.r_source:g} ohm"
-                if self.r_source == self.r_load else
-                f"R_S={self.r_source:g}, R_L={self.r_load:g} ohm")
+    def describe(self, approx: str | None = None) -> str:
+        ap_lbl = approx if approx is not None else (self.approx or "Butterworth")
+        same_term = (
+            self.r_source == self.r_load
+            or math.isclose(self.r_source, self.r_load, rel_tol=1e-9, abs_tol=0.0)
+        )
+        term = (f"R_S=R_L={self.r_source:g} Ω"
+                if same_term else
+                f"R_S={self.r_source:g}, R_L={self.r_load:g} Ω")
         bal_tag = " [Balanced Differential]" if self.balanced else ""
         if self.is_band:
             if self.band is None:
                 raise ValueError("band ladder is missing band=(f1, f2)")
             f1, f2 = self.band
-            head = (f"{approx} {self.response} LC ladder{bal_tag}, "
+            head = (f"{ap_lbl} {self.response} LC ladder{bal_tag}, "
                     f"prototype N={self.order // 2} (realized order "
                     f"{self.order}), f1={f1:g} Hz, f2={f2:g} Hz, "
                     f"f0={self.cutoff_hz:g} Hz, {term}:")
         else:
-            head = (f"{approx} {self.response} LC ladder{bal_tag}, N={self.order}, "
+            head = (f"{ap_lbl} {self.response} LC ladder{bal_tag}, N={self.order}, "
                     f"fc={self.cutoff_hz:g} Hz, {term}:")
         lines = [head]
         for el in self.elements:
@@ -533,7 +539,8 @@ def with_component_q(ladder: LCLadder, *,
         ))
     return LCLadder(els, ladder.r_source, ladder.r_load,
                     ladder.cutoff_hz, ladder.order, ladder.response,
-                    band=ladder.band, balanced=ladder.balanced)
+                    band=ladder.band, balanced=ladder.balanced,
+                    approx=ladder.approx)
 
 
 def with_parasitics(
@@ -583,6 +590,7 @@ def with_parasitics(
         ladder.response,
         band=ladder.band,
         balanced=ladder.balanced,
+        approx=ladder.approx,
     )
 
 

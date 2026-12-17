@@ -166,6 +166,72 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
         },
     },
+    {
+        "key": "st_cheb1_5_1m_cur",
+        "group": "Analog · Passive LC (LP / HP)",
+        "preset_label": "Singly-Term Cheb-I N=5 · 1 MHz (I-src)",
+        "title": "5th-order singly-terminated Chebyshev-I lowpass, 1 MHz (current-driven)",
+        "badge": "Singly-Term (I)",
+        "summary": (
+            "Open-source current-driven (R_S=∞) 5th-order Chebyshev-I LC ladder into 50 Ω load. "
+            "Starts with a shunt capacitor (C1) and verifies exact transimpedance |Z_t| in dB·Ω."
+        ),
+        "specs": "Chebyshev I LP · N=5 · fc=1 MHz · Rp=0.5 dB · Singly-Terminated (Current) · R_L=50 Ω",
+        "cli": (
+            "filterbench design --approx chebyshev1 --type lowpass --order 5 "
+            "--cutoff 1e6 --rp 0.5 --lc --st current --r0 50"
+        ),
+        "params": {
+            "domain": "analog", "approx": "chebyshev1", "ftype": "lowpass",
+            "order": 5, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 1e6, "rp_db": 0.5, "analog_mode": "st_current", "r0": 50.0,
+            "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
+        },
+    },
+    {
+        "key": "st_bw4_10k_src",
+        "group": "Analog · Passive LC (LP / HP)",
+        "preset_label": "Singly-Term BW N=4 · 10 kHz HP (Src)",
+        "title": "4th-order singly-terminated Butterworth highpass, 10 kHz (source-terminated)",
+        "badge": "Singly-Term (Src)",
+        "summary": (
+            "Open-load (R_L=∞) 4th-order Butterworth highpass driven from a 600 Ω source "
+            "into a high-impedance stage, ending in a shunt inductor with exact |H(fc)| = -3.01 dB."
+        ),
+        "specs": "Butterworth HP · N=4 · fc=10 kHz · Singly-Terminated (Source) · R_S=600 Ω · R_L=∞",
+        "cli": (
+            "filterbench design --approx butterworth --type highpass --order 4 "
+            "--cutoff 10000 --lc --st source --r0 600"
+        ),
+        "params": {
+            "domain": "analog", "approx": "butterworth", "ftype": "highpass",
+            "order": 4, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 10000.0, "analog_mode": "st_source", "r0": 600.0,
+            "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
+        },
+    },
+    {
+        "key": "st_cheb1_15_10m_load",
+        "group": "Analog · Passive LC (LP / HP)",
+        "preset_label": "Singly-Term Cheb-I N=15 · 10 MHz",
+        "title": "15th-order singly-terminated Chebyshev-I lowpass, 10 MHz (load-terminated)",
+        "badge": "High-Order ST",
+        "summary": (
+            "High-order (N=15) brick-wall singly-terminated Chebyshev-I ladder into 50 Ω load "
+            "(R_S=0), synthesized with factor-tree Cauer-I extraction without polynomial overflow."
+        ),
+        "specs": "Chebyshev I LP · N=15 · fc=10 MHz · Rp=0.5 dB · Singly-Terminated (Load) · R_L=50 Ω",
+        "cli": (
+            "filterbench design --approx chebyshev1 --type lowpass --order 15 "
+            "--cutoff 1e7 --rp 0.5 --lc --st load --r0 50"
+        ),
+        "params": {
+            "domain": "analog", "approx": "chebyshev1", "ftype": "lowpass",
+            "order": 15, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 1e7, "rp_db": 0.5, "analog_mode": "st_load", "r0": 50.0,
+            "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
+        },
+    },
 
     # ---- Analog · Passive LC (BP / BS) ----
     {
@@ -336,6 +402,31 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             "use_ql": False, "use_qc": False, "eseries_l": None, "eseries_c": None,
         },
     },
+    {
+        "key": "cheb3_vhf_airband_bp",
+        "group": "Analog · Passive LC (BP / BS)",
+        "preset_label": "Cheb-I N=3 · 118–137 MHz Airband BP",
+        "title": "3rd-order Chebyshev-I VHF airband bandpass, 118–137 MHz (finite Q + E24)",
+        "badge": "VHF Airband",
+        "summary": (
+            "50 Ω VHF aviation receiver front-end bandpass (118–137 MHz, Rp=0.1 dB, realized order 6) "
+            "combining finite Q_L=140, Q_C=300 losses with IEC E24 standard-value snapping."
+        ),
+        "specs": "Chebyshev I BP · N=3 (6) · 118–137 MHz · Rp=0.1 dB · R0=50 Ω · Q_L=140, Q_C=300 · E24",
+        "cli": (
+            "filterbench design --approx chebyshev1 --type bandpass --order 3 "
+            "--cutoff 118e6 --cutoff2 137e6 --rp 0.1 --lc --r0 50 --lc-topology pi "
+            "--lc-q 140 --lc-q-cap 300 --lc-q-const --lc-eseries E24"
+        ),
+        "params": {
+            "domain": "analog", "approx": "chebyshev1", "ftype": "bandpass",
+            "order": 3, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 118e6, "cutoff2_hz": 137e6, "rp_db": 0.1,
+            "analog_mode": "lc_pi", "r0": 50.0,
+            "use_ql": True, "ql": 140.0, "use_qc": True, "qc": 300.0,
+            "q_const": True, "eseries_l": "E24", "eseries_c": "E24",
+        },
+    },
 
     # ---- Analog · Active Op-Amp ----
     {
@@ -424,6 +515,70 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             "cutoff_hz": 1000.0, "analog_mode": "active", "cap_nf": 10.0,
         },
     },
+    {
+        "key": "active_bw4_1k_mains_notch",
+        "group": "Analog · Active Op-Amp",
+        "preset_label": "Active BW N=4 · 1 kHz + 50/150 Hz Notch",
+        "title": "Active 4th-order Butterworth lowpass, 1 kHz (50/150 Hz mains notches)",
+        "badge": "Mains Notches",
+        "summary": (
+            "Precision instrumentation lowpass (1 kHz Butterworth) augmented with user-defined "
+            "Q=15 biquad transmission zeros at 50 Hz and 150 Hz to strip AC mains fundamental and 3rd harmonic."
+        ),
+        "specs": "Butterworth LP · N=4 (+2 notches) · fc=1 kHz · Notches 50, 150 Hz (Q=15) · Active (C=10 nF)",
+        "cli": (
+            "filterbench design --approx butterworth --type lowpass --order 4 "
+            "--cutoff 1000 --notch-hz 50,150 --notch-q 15 --components --cap 1e-8"
+        ),
+        "params": {
+            "domain": "analog", "approx": "butterworth", "ftype": "lowpass",
+            "order": 4, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 1000.0, "analog_mode": "active", "cap_nf": 10.0,
+            "notch_hz": "50, 150", "notch_q": 15.0,
+        },
+    },
+    {
+        "key": "active_gauss5_10k",
+        "group": "Analog · Active Op-Amp",
+        "preset_label": "Active Gaussian N=5 · 10 kHz LP",
+        "title": "Active 5th-order Gaussian lowpass, 10 kHz (minimal ringing)",
+        "badge": "Minimal Ringing",
+        "summary": (
+            "5th-order Gaussian pulse-shaping active cascade with virtually zero step overshoot "
+            "and sub-2% impulse ringing, ideal for oscilloscope and time-domain transient paths."
+        ),
+        "specs": "Gaussian LP · N=5 · fc=10 kHz · Active Cascade (C=4.7 nF)",
+        "cli": (
+            "filterbench design --approx gaussian --type lowpass --order 5 "
+            "--cutoff 10000 --components --cap 4.7e-9"
+        ),
+        "params": {
+            "domain": "analog", "approx": "gaussian", "ftype": "lowpass",
+            "order": 5, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 10000.0, "analog_mode": "active", "cap_nf": 4.7,
+        },
+    },
+    {
+        "key": "active_cheb2_5_80hz_hp",
+        "group": "Analog · Active Op-Amp",
+        "preset_label": "Active Cheb-II N=5 · 80 Hz Rumble HP",
+        "title": "Active 5th-order Chebyshev-II highpass, 80 Hz (subsonic rumble filter)",
+        "badge": "Subsonic HP",
+        "summary": (
+            "Flat-passband 80 Hz subsonic rumble filter combining a 1st-order CR stage with "
+            "two active notch sections placing 50 dB stopband zeros below 80 Hz."
+        ),
+        "specs": "Chebyshev II HP · N=5 · fc=80 Hz · Rs=50 dB · Active Cascade (C=100 nF)",
+        "cli": (
+            "filterbench design --approx chebyshev2 --type highpass --order 5 "
+            "--cutoff 80 --rs 50 --components --cap 1e-7"
+        ),
+        "params": {
+            "domain": "analog", "approx": "chebyshev2", "ftype": "highpass",
+            "order": 5, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 80.0, "rs_db": 50.0, "analog_mode": "active", "cap_nf": 100.0,
+        },
+    },
 
     # ---- Digital · IIR ----
     {
@@ -491,6 +646,70 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             "cutoff_hz": 2000.0, "fs_hz": 48000.0, "iir_method": "matched-z",
         },
     },
+    {
+        "key": "iir_bessel4_4k_step",
+        "group": "Digital · IIR",
+        "preset_label": "IIR Bessel N=4 · 4 kHz (Step-Inv)",
+        "title": "Digital IIR 4th-order Bessel lowpass, 4 kHz (step-invariant, fs=48 kHz)",
+        "badge": "Step-Invariant",
+        "summary": (
+            "Zero-order-hold (step-invariant) 4th-order Bessel IIR filter reproducing the exact "
+            "analog step response at every 48 kHz sample without bilinear frequency warping."
+        ),
+        "specs": "Digital IIR · Bessel LP · N=4 · fc=4 kHz · fs=48 kHz · Step-Invariant",
+        "cli": (
+            "filterbench iir --approx bessel --type lowpass --order 4 "
+            "--cutoff 4000 --fs 48000 --method step-invariant"
+        ),
+        "params": {
+            "domain": "iir", "approx": "bessel", "ftype": "lowpass",
+            "order": 4, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 4000.0, "fs_hz": 48000.0, "iir_method": "step-invariant",
+        },
+    },
+    {
+        "key": "iir_cheb1_5_5k_imp",
+        "group": "Digital · IIR",
+        "preset_label": "IIR Cheb-I N=5 · 5 kHz (Imp-Inv)",
+        "title": "Digital IIR 5th-order Chebyshev-I lowpass, 5 kHz (impulse-invariant, fs=48 kHz)",
+        "badge": "Impulse-Invariant",
+        "summary": (
+            "Impulse-invariant 5th-order Chebyshev-I IIR filter (Rp=0.2 dB) constructed via exact "
+            "partial-fraction residue mapping at fs=48 kHz."
+        ),
+        "specs": "Digital IIR · Chebyshev I LP · N=5 · fc=5 kHz · Rp=0.2 dB · fs=48 kHz · Impulse-Invariant",
+        "cli": (
+            "filterbench iir --approx chebyshev1 --type lowpass --order 5 "
+            "--cutoff 5000 --rp 0.2 --fs 48000 --method impulse-invariant"
+        ),
+        "params": {
+            "domain": "iir", "approx": "chebyshev1", "ftype": "lowpass",
+            "order": 5, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 5000.0, "rp_db": 0.2, "fs_hz": 48000.0, "iir_method": "impulse-invariant",
+        },
+    },
+    {
+        "key": "iir_cheb2_50hz_mains_bs",
+        "group": "Digital · IIR",
+        "preset_label": "IIR Cheb-II · 50 Hz Mains BS (1 kHz)",
+        "title": "Digital IIR Chebyshev-II 50 Hz mains notch, 48–52 Hz (fs=1 kHz)",
+        "badge": "50 Hz DSP Notch",
+        "summary": (
+            "Narrow 48–52 Hz biomedical/sensor mains-rejection IIR bandstop (Rs=50 dB, realized "
+            "order 6, 3 SOS sections) at fs=1000 Hz demonstrating sharp notch ring-down."
+        ),
+        "specs": "Digital IIR · Chebyshev II BS · N=3 (6) · 48–52 Hz · Rs=50 dB · fs=1 kHz · Bilinear",
+        "cli": (
+            "filterbench iir --approx chebyshev2 --type bandstop --order 3 "
+            "--cutoff 48 --cutoff2 52 --rs 50 --fs 1000 --method bilinear"
+        ),
+        "params": {
+            "domain": "iir", "approx": "chebyshev2", "ftype": "bandstop",
+            "order": 3, "auto_order": False, "asymmetric": False,
+            "cutoff_hz": 48.0, "cutoff2_hz": 52.0, "rs_db": 50.0,
+            "fs_hz": 1000.0, "iir_method": "bilinear",
+        },
+    },
 
     # ---- Digital · FIR ----
     {
@@ -553,6 +772,27 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             "domain": "fir", "ftype": "bandstop",
             "cutoff_hz": 4000.0, "cutoff2_hz": 6000.0, "fs_hz": 48000.0,
             "fir_taps": 101, "fir_window": "hamming",
+        },
+    },
+    {
+        "key": "fir_kaiser129_decim_lp",
+        "group": "Digital · FIR",
+        "preset_label": "FIR Kaiser 129-Tap · 5.5 kHz Decim LP",
+        "title": "Digital FIR Kaiser anti-aliasing lowpass (129 taps, 5.5 kHz, fs=48 kHz)",
+        "badge": "×4 Decimation",
+        "summary": (
+            "High-attenuation 129-tap Type-I Kaiser (β=8.0) anti-aliasing lowpass for ×4 decimation "
+            "(48 → 12 kHz) with exact 64-sample linear delay and symmetric pre/post-ringing."
+        ),
+        "specs": "Digital FIR · Lowpass · 129 taps · fc=5.5 kHz · fs=48 kHz · Kaiser β=8.0",
+        "cli": (
+            "filterbench fir --type lowpass --taps 129 --cutoff 5500 "
+            "--fs 48000 --window kaiser --beta 8.0"
+        ),
+        "params": {
+            "domain": "fir", "ftype": "lowpass",
+            "cutoff_hz": 5500.0, "fs_hz": 48000.0,
+            "fir_taps": 129, "fir_window": "kaiser", "kaiser_beta": 8.0,
         },
     },
 ]
@@ -800,6 +1040,116 @@ BUILTIN_PRESETS_RU: dict[str, dict[str, str]] = {
             "без фазовых искажений в остальной части звукового спектра."
         ),
         "specs": "Цифровой FIR · РФ · 101 отвод · 4–6 kHz · fs=48 kHz · Хэмминг",
+    },
+    "st_cheb1_5_1m_cur": {
+        "preset_label": "Однонагр. Чебышёв I N=5 · 1 MHz (ток)",
+        "title": "Однонагруженный ФНЧ Чебышёва I 5-го порядка, 1 MHz (источник тока)",
+        "badge": "Однонагр. (ток)",
+        "summary": (
+            "Однонагруженный LC ФНЧ Чебышёва I 5-го порядка от источника тока (R_S=∞) "
+            "на нагрузку 50 Ω. Начинается с шунтового конденсатора C1, верификация по |Z_t| (dB·Ω)."
+        ),
+        "specs": "Чебышёв I ФНЧ · N=5 · fc=1 MHz · Rp=0.5 dB · Однонагр. (Ток) · R_L=50 Ω",
+    },
+    "st_bw4_10k_src": {
+        "preset_label": "Однонагр. Баттерворт N=4 · 10 kHz ФВЧ",
+        "title": "Однонагруженный ФВЧ Баттерворта 4-го порядка, 10 kHz (со стороны источника)",
+        "badge": "Однонагр. (ист.)",
+        "summary": (
+            "Однонагруженный ФВЧ Баттерворта 4-го порядка от источника 600 Ω на высокоомную "
+            "нагрузку (R_L=∞); завершается шунтовой катушкой, точный срез |H(fc)| = -3.01 dB."
+        ),
+        "specs": "Баттерворт ФВЧ · N=4 · fc=10 kHz · Однонагр. (Источник) · R_S=600 Ω · R_L=∞",
+    },
+    "st_cheb1_15_10m_load": {
+        "preset_label": "Однонагр. Чебышёв I N=15 · 10 MHz",
+        "title": "Однонагруженный ФНЧ Чебышёва I 15-го порядка, 10 MHz (нагрузка 50 Ω)",
+        "badge": "Высокий порядок",
+        "summary": (
+            "Однонагруженный LC ФНЧ Чебышёва I 15-го порядка на нагрузку 50 Ω (R_S=0), "
+            "синтезированный разложением Кауэра-I по дереву множителей без переполнения полиномов."
+        ),
+        "specs": "Чебышёв I ФНЧ · N=15 · fc=10 MHz · Rp=0.5 dB · Однонагр. (Нагрузка) · R_L=50 Ω",
+    },
+    "cheb3_vhf_airband_bp": {
+        "preset_label": "Чебышёв I N=3 · 118–137 MHz Авиа ПФ",
+        "title": "Полосовой ВЧ-фильтр Чебышёва I авиадиапазона, 118–137 MHz (Q и E24)",
+        "badge": "Авиадиапазон",
+        "summary": (
+            "Входной полосовой фильтр УКВ-авиадиапазона 50 Ω (118–137 MHz, Rp=0.1 dB, реализ. порядок 6) "
+            "с учётом конечных Q_L=140, Q_C=300 и округлением номиналов к стандартному ряду E24."
+        ),
+        "specs": "Чебышёв I ПФ · N=3 (6) · 118–137 MHz · Rp=0.1 dB · R0=50 Ω · Q_L=140, Q_C=300 · E24",
+    },
+    "active_bw4_1k_mains_notch": {
+        "preset_label": "Активн. Батт. N=4 · 1 kHz + 50/150 Hz",
+        "title": "Активный ФНЧ Баттерворта 4-го порядка, 1 kHz (режекторы 50 и 150 Hz)",
+        "badge": "Сетевые режект.",
+        "summary": (
+            "Измерительный ФНЧ Баттерворта 1 kHz с дополнительными режекторными биквадами Q=15 "
+            "на частотах 50 Hz и 150 Hz для подавления фона сети и его 3-й гармоники."
+        ),
+        "specs": "Баттерворт ФНЧ · N=4 (+2 режект.) · fc=1 kHz · Нули 50, 150 Hz (Q=15) · Активн. (C=10 nF)",
+    },
+    "active_gauss5_10k": {
+        "preset_label": "Активн. Гаусс N=5 · 10 kHz ФНЧ",
+        "title": "Активный ФНЧ Гаусса 5-го порядка, 10 kHz (минимальный звон)",
+        "badge": "Мин. звон",
+        "summary": (
+            "Импульсный активный каскад Гаусса 5-го порядка с практически нулевым выбросом ПХ "
+            "и звоном ИХ ниже порога 2% для осциллографических и измерительных трактов."
+        ),
+        "specs": "Гаусс ФНЧ · N=5 · fc=10 kHz · Активный каскад (C=4.7 nF)",
+    },
+    "active_cheb2_5_80hz_hp": {
+        "preset_label": "Активн. Чебышёв II N=5 · 80 Hz ФВЧ",
+        "title": "Активный ФВЧ Чебышёва II 5-го порядка, 80 Hz (инфразвуковой фильтр)",
+        "badge": "Инфразвук ФВЧ",
+        "summary": (
+            "Инфразвуковой фильтр с гладкой полосой пропускания выше 80 Hz: объединяет "
+            "CR-звено 1-го порядка и два активных режекторных биквада с заграждением 50 dB."
+        ),
+        "specs": "Чебышёв II ФВЧ · N=5 · fc=80 Hz · Rs=50 dB · Активный каскад (C=100 nF)",
+    },
+    "iir_bessel4_4k_step": {
+        "preset_label": "IIR Бессель N=4 · 4 kHz (Step-Inv)",
+        "title": "Цифровой IIR ФНЧ Бесселя 4-го порядка, 4 kHz (step-invariant, 48 kHz)",
+        "badge": "Step-Invariant",
+        "summary": (
+            "Инвариантный к ступенчатому воздействию (ZOH) БИХ-фильтр Бесселя 4-го порядка, "
+            "точно воспроизводящий аналоговую ПХ в отсчётах при fs=48 kHz."
+        ),
+        "specs": "Цифровой IIR · Бессель ФНЧ · N=4 · fc=4 kHz · fs=48 kHz · Step-Invariant",
+    },
+    "iir_cheb1_5_5k_imp": {
+        "preset_label": "IIR Чебышёв I N=5 · 5 kHz (Imp-Inv)",
+        "title": "Цифровой IIR ФНЧ Чебышёва I 5-го порядка, 5 kHz (impulse-invariant, 48 kHz)",
+        "badge": "Impulse-Invariant",
+        "summary": (
+            "Импульсно-инвариантный БИХ-фильтр Чебышёва I 5-го порядка (Rp=0.2 dB), построенный "
+            "точным разложением на простейшие дроби при fs=48 kHz."
+        ),
+        "specs": "Цифровой IIR · Чебышёв I ФНЧ · N=5 · fc=5 kHz · Rp=0.2 dB · fs=48 kHz · Impulse-Invariant",
+    },
+    "iir_cheb2_50hz_mains_bs": {
+        "preset_label": "IIR Чебышёв II · 50 Hz Режектор (1 kHz)",
+        "title": "Цифровой IIR режектор 50 Hz Чебышёва II, 48–52 Hz (fs=1 kHz)",
+        "badge": "Режектор 50 Hz",
+        "summary": (
+            "Узкополосный режектор сетевой помехи 48–52 Hz (Rs=50 dB, реализ. порядок 6, 3 звена SOS) "
+            "при fs=1000 Hz для биомедицинских и измерительных датчиков."
+        ),
+        "specs": "Цифровой IIR · Чебышёв II РФ · N=3 (6) · 48–52 Hz · Rs=50 dB · fs=1 kHz · Билинейн.",
+    },
+    "fir_kaiser129_decim_lp": {
+        "preset_label": "FIR Кайзер 129 отв. · 5.5 kHz Децим.",
+        "title": "Цифровой FIR ФНЧ Кайзера для децимации ×4, 5.5 kHz (129 отводов, 48 kHz)",
+        "badge": "Децимация ×4",
+        "summary": (
+            "Линейно-фазовый 129-отводный КИХ-фильтр с окном Кайзера (β=8.0) для децимации ×4 "
+            "(48 → 12 kHz) с постоянной задержкой 64 отсчёта и симметричным пред/послезвоном."
+        ),
+        "specs": "Цифровой FIR · ФНЧ · 129 отводов · fc=5.5 kHz · fs=48 kHz · Кайзер β=8.0",
     },
 }
 

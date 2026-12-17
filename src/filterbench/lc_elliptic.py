@@ -1307,7 +1307,8 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
         for kind, value in arms:
             k2, v, v2 = xf(value, r_s, wc, kind)
             els.append(LCElement(k2, float(v), 0.0, float(v2)))
-        lad = LCLadder(els, r_s, r_s, float(fc), n, ftype)
+        ap_lbl = "Elliptic" if approx == "elliptic" else "Chebyshev-II"
+        lad = LCLadder(els, r_s, r_s, float(fc), n, ftype, approx=ap_lbl)
     else:
         ratio = r_l / r_s
         r_big = max(ratio, 1.0 / ratio)
@@ -1339,7 +1340,8 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
             els.append(LCElement(k2, float(v), 0.0, float(v2)))
         if reverse:
             els.reverse()
-        lad = LCLadder(els, r_s, r_l, float(fc), n, ftype)
+        ap_lbl = "Elliptic" if approx == "elliptic" else "Chebyshev-II"
+        lad = LCLadder(els, r_s, r_l, float(fc), n, ftype, approx=ap_lbl)
 
     # engine gate: the shipped ladder must reproduce its target
     f = np.logspace(np.log10(fc / 100.0), np.log10(fc * 100.0), 4001)

@@ -188,3 +188,32 @@ def test_cli_phase3_sequence_zeros_fit_and_parasitics(capsys, tmp_path: Path):
     assert "Sequence Zeros — elliptic lowpass N=7" in out
     assert "Discrete Fit Optimizer (Lock L=E12, Optimize C=E24)" in out
     assert cir.exists() and "Cpar" in cir.read_text(encoding="utf-8")
+
+
+def test_discrete_fit_report_flags_s11_reflection_tradeoff():
+    """When worst-case passband |S11| worsens (moves closer to 0 dB) for an S21 win,
+    describe() explicitly flags the reflection trade-off."""
+    from filterbench.lc_tuning import DiscreteFitReport
+    from filterbench.lc import lc_lowpass
+
+    lad = lc_lowpass(3, 50.0, 10e6)
+    rep = DiscreteFitReport(
+        ideal_ladder=lad,
+        naive_ladder=lad,
+        fitted_ladder=lad,
+        series_l="E96",
+        series_c="E6",
+        before_pb_delta_db=6.518,
+        after_pb_delta_db=1.384,
+        before_worst_s11_db=-6.88,
+        after_worst_s11_db=-2.42,
+        before_notch_err_pct=1.25,
+        after_notch_err_pct=0.10,
+        before_cost=8.832,
+        after_cost=2.218,
+        changes=(),
+    )
+    txt = rep.describe()
+    assert "reflection trade-off: +4.46 dB worse for S21 fit" in txt
+    assert "Max Notch Freq Error: 1.25%  ->  0.10%" in txt
+

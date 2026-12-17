@@ -169,23 +169,28 @@ def test_settings_dialog_and_docs_dialog_in_ru(qt_app, tmp_path: Path):
         assert sdlg.cb_language.currentData() == "ru"
         assert sdlg.btn_done.text() == "Готово"
 
-        # DocsDialog renders all 6 HTML tabs + Worked Examples in Russian while keeping preset titles English
+        # DocsDialog renders all 7 HTML tabs + Worked Examples in Russian while keeping preset titles English
         ddlg = DocsDialog(win._pal, win, user_presets_path=tmp_path / "presets.json", language="ru")
-        assert ddlg.doc_tabs.count() == 7
+        assert ddlg.doc_tabs.count() == 8
         assert "Документация" in ddlg.windowTitle()
         assert ddlg.doc_tabs.tabText(0) == "Обзор"
         assert ddlg.doc_tabs.tabText(3) == "Инструменты"
         assert ddlg.doc_tabs.tabText(4) == "Примеры"
+        assert ddlg.doc_tabs.tabText(7) == "Архитектура"
         assert "Добро пожаловать в FilterBench" in ddlg._browsers["overview"].toHtml()
         assert "Семейства аналоговых аппроксимаций" in ddlg._browsers["math"].toHtml()
+        assert "Математические формулы и теоремы реализуемости" in ddlg._browsers["math"].toHtml()
         assert "Паразиты (SRF / DCR / ESL)" in ddlg._browsers["realworld"].toHtml()
         assert "Звон фильтра" in ddlg._browsers["realworld"].toHtml()
         assert "LC-преобразования" in ddlg._browsers["tools"].toHtml()
         assert "Анализ Монте-Карло" in ddlg._browsers["tools"].toHtml()
         assert "Согласование импедансов" in ddlg._browsers["tools"].toHtml()
         assert "Фазовый корректор ГВЗ" in ddlg._browsers["tools"].toHtml()
+        assert "Все 7 подкоманд CLI" in ddlg._browsers["cli_exports"].toHtml()
         assert "Эквивалентные команды CLI" in ddlg._browsers["cli_exports"].toHtml()
         assert "Пакетный CLI" in ddlg._browsers["batch"].toHtml()
+        assert "Слоистая архитектура FilterBench" in ddlg._browsers["architecture"].toHtml()
+        assert "6-уровневая методика доказательства" in ddlg._browsers["architecture"].toHtml()
         first_ex_key = BUILTIN_PRESETS[0]["key"]
         assert ddlg._example_buttons[first_ex_key].text() == "Загрузить в проект"
 
@@ -282,6 +287,9 @@ def test_docs_cover_all_major_features_in_en_and_ru(qt_app, tmp_path: Path):
             "impedance matching", "delay equalizer", "all-pass", "pin compare",
             "touchstone", "auto span", "tow-thomas", "akerberg-mossberg", "svf",
             "tx zeros", "auto-save", "en / ru", "bom", "reset bom",
+            "layered system architecture", "6-layer verification", "docs/math_reference.md",
+            "docs/cli_reference.md", "docs/validation_and_proof.md", "agents.md",
+            "filterbench match", "filterbench s2p", "filterbench allpass",
         ):
             assert kw in en_all, f"Missing {kw!r} in English DocsDialog"
 
@@ -294,6 +302,9 @@ def test_docs_cover_all_major_features_in_en_and_ru(qt_app, tmp_path: Path):
             "чувствительность", "согласование импедансов", "фазовый корректор",
             "touchstone", "автодиап", "тау–томас", "акерберг–моссберг",
             "автосохранении", "en / ru", "сброс bom",
+            "слоистая архитектура", "6-уровневая методика", "docs/math_reference.md",
+            "docs/cli_reference.md", "docs/validation_and_proof.md", "agents.md",
+            "filterbench match", "filterbench s2p", "filterbench allpass",
         ):
             assert kw in ru_all, f"Missing {kw!r} in Russian DocsDialog"
     finally:

@@ -580,3 +580,54 @@ def test_cli_structural_refusal_prints_reason(capsys):
     assert rc == 0
     assert "component synthesis: 3 jω zero pairs but only 2 complex pole" in out
     assert "stage 1:" not in out
+
+
+def test_bw4_with_mains_notches_orders_lp_stages_by_ascending_q():
+    """Lower-Q Sallen-Key LP (Q≈0.5412) must precede higher-Q (Q≈1.307) for dynamic headroom."""
+    from filterbench.active_cascade import user_notch_pz
+    from filterbench.topology import SallenKeyLP
+
+    spec, proto = _proto(Approximation.BUTTERWORTH, 4, FilterType.LOWPASS, cutoff=1000.0)
+    p = np.asarray(proto.poles, complex)
+    z = np.asarray(proto.zeros, complex)
+    for f_n in (50.0, 150.0):
+        pz, zz = user_notch_pz(2.0 * np.pi * f_n, 15.0)
+        p = np.concatenate([p, pz])
+        z = np.concatenate([z, zz])
+    casc = active_cascade(p, z, proto.gain, cap=10e-9)
+    lp_qs = [st.q for st in casc.stages if isinstance(st, SallenKeyLP)]
+    assert len(lp_qs) == 2
+    assert lp_qs[0] < lp_qs[1]
+    assert lp_qs[0] == pytest.approx(0.541196, rel=1e-4)
+    assert lp_qs[1] == pytest.approx(1.306563, rel=1e-4)
+    # Unit consistency: Ω used across active stage descriptions
+    desc = casc.describe()
+    assert " Ω" in desc and " ohm" not in desc
+
+
+def test_cheb2_subsonic_hp_divider_keeps_practical_resistors_and_warns_above_200k():
+    """Cheb-II N=5 80 Hz HP (G≈0.00732) scales Rg2 down so Rg <= 100 kΩ instead of 1.36 MΩ;
+    extreme attenuation (Rg > 200 kΩ) still synthesizes accurately and emits a PCB note."""
+    spec = FilterSpec(
+        approx=Approximation.CHEBYSHEV2,
+        ftype=FilterType.HIGHPASS,
+        order=5,
+        cutoff_hz=80.0,
+        rs_db=50.0,
+    )
+    proto = design_prototype(spec)
+    casc = active_cascade(proto.poles, proto.zeros, proto.gain, cap=100e-9)
+    gs = casc.stages[-1]
+    assert isinstance(gs, GainStage) and gs.mode == "divider"
+    assert gs.Rg <= 100e3 + 1e-6
+    assert gs.Rg2 >= 100.0
+    assert gs.Rg2 / (gs.Rg + gs.Rg2) == pytest.approx(gs.g, rel=1e-12)
+    assert "high R > 200 kΩ" not in casc.describe()
+
+    # Extreme attenuation (G = 2e-4 -> Rg ≈ 500 kΩ with Rg2 = 100 Ω) emits warning note
+    gs_ext = gain_stage(2e-4)
+    assert gs_ext.mode == "divider" and gs_ext.Rg > 200e3
+    casc_ext = ActiveCascade(
+        stages=[gs_ext], poles=np.array([-1.0]), zeros=np.array([]), gain=2e-4, cap=10e-9
+    )
+    assert "high R > 200 kΩ" in casc_ext.describe()

@@ -359,3 +359,15 @@ def test_cli_match_pi_needs_q_or_rv(capsys):
     err = capsys.readouterr().err
     assert rc == 2
     assert "exactly one" in err
+
+
+def test_cli_pi_match_uses_si_inductor_and_capacitor_units(capsys):
+    from filterbench.cli import main
+    rc = main(["match", "--rs", "50", "--rl", "12.5", "--f0", "145e6",
+               "--topology", "pi", "--q", "3"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert " nH" in out
+    assert " pF" in out
+    assert "e-08 H" not in out
+    assert "|Z_in - R_S| = 0.00e+00" in out

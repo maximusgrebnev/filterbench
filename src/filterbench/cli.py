@@ -388,9 +388,9 @@ def _print_finite_q(lad, spec: FilterSpec, q: float | None, f,
     if not freq_dependent:
         for el in lossy.elements:
             if el.r_series != 0.0:
-                print(f"    {el.kind}: R_s = {el.r_series:,.6g} ohm")
+                print(f"    {el.kind}: R_s = {el.r_series:,.6g} Ω")
             if el.r_esr != 0.0:
-                print(f"    {el.kind}: R_esr = {el.r_esr:,.6g} ohm")
+                print(f"    {el.kind}: R_esr = {el.r_esr:,.6g} Ω")
     ideal = float(ladder_gt_db(lad, np.array([f_probe]))[0])
     gt = float(ladder_gt_db(lossy, np.array([f_probe]))[0])
     print(f"    G_T({edge}) = {gt:.3f} dB  (ideal {ideal:.3f} dB → "
@@ -741,6 +741,8 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         _print_st_lc(spec, r0, st)
         return
 
+    topo_eff = topology if topology is not None else "t"
+    unequal_req = r_load is not None and abs(float(r_load) - float(r0)) > 1e-12 * max(float(r0), float(r_load))
     if coupled is not None:
         if spec.ftype is not FilterType.BANDPASS or spec.cutoff2_hz is None:
             raise ValueError("--lc-coupled applies to bandpass filters (--type bandpass --cutoff2 ...) only.")
@@ -770,8 +772,19 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             )
         lad = res.ladder
         print(res.describe(approx=spec.approx.value.title()))
-        print(f"  common inductor L = {res.resonator_l_h:.6g} H "
-              f"(natural L = {res.natural_l_h:.6g} H)")
+        if coupled == "equal-l" and balanced:
+            from .schematic import format_si
+            l_full = format_si(res.resonator_l_h, "H", 3)
+            l_half = format_si(0.5 * res.resonator_l_h, "H", 3)
+            print(
+                f"  Equal-Inductor Norton BP: {l_full} shunt coils; "
+                f"{l_half} per rail in series arm ({l_full} total)"
+            )
+            print(f"  common inductor L = {res.resonator_l_h:.6g} H "
+                  f"(natural L = {res.natural_l_h:.6g} H)")
+        else:
+            print(f"  common inductor L = {res.resonator_l_h:.6g} H "
+                  f"(natural L = {res.natural_l_h:.6g} H)")
         if res.max_error_db is not None:
             if res.coupling_kind == "equal_l":
                 print(f"  verified: exact Norton identity matches classical BP to {res.max_error_db:.2e} dB")
@@ -780,19 +793,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                     f"  verified: exact wideband Darlington + T-Norton synthesis "
                     f"matches target passband to {res.max_error_db:.2e} dB"
                 )
-        if q is not None or q_cap is not None:
-            _print_finite_q(lad, spec, q, f, q_cap=q_cap, freq_dependent=q_const)
-        if eseries is not None:
-            _print_eseries(lad, eseries)
-        if mc is not None:
-            _print_mc(lad, spec, mc, mc_tol, mc_seed)
-        if s2p is not None or spice is not None:
-            _print_exports(lad, spec, s2p, spice)
-        return
-
-    topo_eff = topology if topology is not None else "t"
-    unequal_req = r_load is not None and abs(float(r_load) - float(r0)) > 1e-12 * max(float(r0), float(r_load))
-    if spec.is_band:
+    elif spec.is_band:
         from .lc_band import (butterworth_bandpass, butterworth_bandstop,
                               chebyshev_bandpass, chebyshev_bandstop,
                               verify_band)
@@ -817,7 +818,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                 print(f"  note: even prototype order — the equiripple response "
                       f"has its passband minimum at Omega=0, which the mapping "
                       f"sends to the band center: G_T(f0) = -{spec.rp_db:g} dB "
-                      f"requires R_L = {lad.r_load:.6g} ohm (not R_S = {r0:g}); "
+                      f"requires R_L = {lad.r_load:.6g} Ω (not R_S = {r0:g} Ω); "
                       f"see the lc_band docstring.")
         elif spec.approx is Approximation.BUTTERWORTH:
             if unequal_req:
@@ -859,7 +860,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             )
             print(lad.describe(approx="Chebyshev"))
             print(f"  verified: unequal-termination Darlington Chebyshev-I LC ladder "
-                  f"(R_S = {lad.r_source:g} ohm, R_L = {lad.r_load:g} ohm)")
+                  f"(R_S = {lad.r_source:g} Ω, R_L = {lad.r_load:g} Ω)")
         else:
             if spec.ftype is FilterType.LOWPASS:
                 lad = to_balanced_ladder(chebyshev_lowpass(spec.order, r0, spec.rp_db, spec.cutoff_hz, topology=topo_eff), balanced)
@@ -876,8 +877,8 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             if spec.order % 2 == 0:
                 print(f"  note: even order — the equiripple response has its "
                       f"passband minimum at DC, which a lossless ladder can only "
-                      f"deliver with R_L = {lad.r_load:.6g} ohm "
-                      f"(not R_S = {r0:g}); see the synthesis docstring.")
+                      f"deliver with R_L = {lad.r_load:.6g} Ω "
+                      f"(not R_S = {r0:g} Ω); see the synthesis docstring.")
     elif spec.approx is Approximation.BUTTERWORTH:
         from .lc import lc_highpass, lc_lowpass, verify_butterworth
         f = np.logspace(np.log10(spec.cutoff_hz / 100),
@@ -889,7 +890,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
             )
             print(lad.describe())
             print(f"  verified: unequal-termination Darlington Butterworth LC ladder "
-                  f"(R_S = {lad.r_source:g} ohm, R_L = {lad.r_load:g} ohm)")
+                  f"(R_S = {lad.r_source:g} Ω, R_L = {lad.r_load:g} Ω)")
         else:
             if spec.ftype is FilterType.LOWPASS:
                 lad = to_balanced_ladder(lc_lowpass(spec.order, r0, spec.cutoff_hz, topology=topo_eff), balanced)
@@ -938,32 +939,34 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
 
     if lc_norton is not None or lc_pi_to_t is not None or lc_t_to_pi is not None or lc_split is not None:
         from .lc_transforms import norton_transform, pi_to_t, split_element, t_to_pi
+        xf_approx = lad.approx or spec.approx.value.title()
         if lc_norton is not None:
             parts = [tok.strip() for tok in lc_norton.split(":")]
             if len(parts) not in (2, 3):
                 raise ValueError("--lc-norton expects IDX:N or IDX:N:SIDE (load|source)")
+            side_str = parts[2] if len(parts) == 3 else "load"
             nt = norton_transform(
                 lad, int(parts[0]), float(parts[1]),
-                side=parts[2] if len(parts) == 3 else "load",
+                side=side_str,
             )
             lad = nt.ladder
-            print(f"\n  Norton transform applied (index={parts[0]}, n={parts[1]}, side={nt.side}):")
-            print(lad.describe())
+            print(f"\n  Norton transform applied (index={parts[0]}, n={parts[1]}, side={side_str}):")
+            print(lad.describe(approx=xf_approx))
         if lc_pi_to_t is not None:
             lad = pi_to_t(lad, int(lc_pi_to_t))
             print(f"\n  Star-delta pi->T transform applied at index={lc_pi_to_t}:")
-            print(lad.describe())
+            print(lad.describe(approx=xf_approx))
         if lc_t_to_pi is not None:
             lad = t_to_pi(lad, int(lc_t_to_pi))
             print(f"\n  Star-delta T->pi transform applied at index={lc_t_to_pi}:")
-            print(lad.describe())
+            print(lad.describe(approx=xf_approx))
         if lc_split is not None:
             parts = [tok.strip() for tok in lc_split.split(":")]
             if len(parts) != 2:
                 raise ValueError("--lc-split expects IDX:COUNT (e.g. 0:2)")
             lad = split_element(lad, int(parts[0]), int(parts[1]))
             print(f"\n  Element split applied (index={parts[0]}, count={parts[1]}):")
-            print(lad.describe())
+            print(lad.describe(approx=xf_approx))
 
     eff_eseries_l = eseries_l or eseries
     eff_eseries_c = eseries_c or eseries
@@ -988,8 +991,20 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
         if dcr_ohm > 0.0 or srf_hz is not None or esl_h > 0.0:
             from .lc import with_parasitics
             export_lad = with_parasitics(export_lad, dcr_ohm=dcr_ohm, srf_hz=srf_hz, esl_h=esl_h)
-            print(f"\n  parasitics applied: DCR={dcr_ohm:g} ohm, "
+            print(f"\n  parasitics applied: DCR={dcr_ohm:g} Ω, "
                   f"SRF={srf_hz if srf_hz is not None else 'inf'} Hz, ESL={esl_h:g} H")
+            if srf_hz is not None:
+                f_op_hi = float(spec.cutoff2_hz) if (spec.is_band and spec.cutoff2_hz) else float(spec.cutoff_hz)
+                if srf_hz <= f_op_hi:
+                    print(
+                        f"  Warning: inductor SRF ({srf_hz:g} Hz) is below operating edge "
+                        f"({f_op_hi:g} Hz) — inductors behave capacitively above SRF"
+                    )
+                elif srf_hz < 1.5 * f_op_hi:
+                    print(
+                        f"  Warning: inductor SRF ({srf_hz:g} Hz) is close to operating edge "
+                        f"({f_op_hi:g} Hz) — self-resonance will significantly shift response"
+                    )
         if eff_eseries_l is not None or eff_eseries_c is not None:
             _print_eseries(lad, series_l=eff_eseries_l, series_c=eff_eseries_c)
     if mc is not None:
@@ -1065,12 +1080,29 @@ def cmd_design(args: argparse.Namespace) -> int:
     if not args.lc:
         orphan_lc = [flag for flag, on in (
             ("--r-load", args.r_load is not None),
+            ("--lc-topology", args.lc_topology is not None),
+            ("--lc-coupled", args.lc_coupled is not None),
+            ("--lc-target-l", args.lc_target_l is not None),
+            ("--lc-end-coupled", args.lc_end_coupled),
+            ("--lc-swap-end-lc", args.lc_swap_end_lc),
+            ("--lc-balanced", args.lc_balanced),
             ("--lc-q", args.lc_q is not None),
             ("--lc-q-cap", args.lc_q_cap is not None),
             ("--lc-q-const", args.lc_q_const),
+            ("--lc-dcr", args.lc_dcr != 0.0),
+            ("--lc-srf", args.lc_srf is not None),
+            ("--lc-esl", args.lc_esl != 0.0),
+            ("--lc-zero-order", args.lc_zero_order is not None),
+            ("--lc-sequence-zeros", args.lc_sequence_zeros),
             ("--lc-eseries", args.lc_eseries is not None),
             ("--lc-eseries-l", args.lc_eseries_l is not None),
             ("--lc-eseries-c", args.lc_eseries_c is not None),
+            ("--lc-fit", args.lc_fit),
+            ("--lc-fit-c", args.lc_fit_c is not None),
+            ("--lc-split", args.lc_split is not None),
+            ("--lc-norton", args.lc_norton is not None),
+            ("--lc-pi-to-t", args.lc_pi_to_t is not None),
+            ("--lc-t-to-pi", args.lc_t_to_pi is not None),
             ("--lc-mc", args.lc_mc is not None),
             ("--lc-s2p", args.lc_s2p is not None),
             ("--lc-spice", args.lc_spice is not None),
@@ -1079,8 +1111,30 @@ def cmd_design(args: argparse.Namespace) -> int:
             print("error: " + ", ".join(orphan_lc) + " require --lc",
                   file=sys.stderr)
             return 2
+    if not (args.components or args.spice is not None):
+        orphan_act = [flag for flag, on in (
+            ("--active-topo", args.active_topo != "auto"),
+            ("--active-eseries-r", args.active_eseries_r is not None),
+            ("--active-eseries-c", args.active_eseries_c is not None),
+        ) if on]
+        if orphan_act:
+            print("error: " + ", ".join(orphan_act) + " require --components or --spice",
+                  file=sys.stderr)
+            return 2
     if args.r_load is not None and not (math.isfinite(args.r_load) and args.r_load > 0.0):
         print(f"error: --r-load must be positive and finite (got {args.r_load!r})",
+              file=sys.stderr)
+        return 2
+    if not (math.isfinite(args.lc_dcr) and args.lc_dcr >= 0.0):
+        print(f"error: --lc-dcr must be finite and non-negative (got {args.lc_dcr!r})",
+              file=sys.stderr)
+        return 2
+    if args.lc_srf is not None and not (math.isfinite(args.lc_srf) and args.lc_srf > 0.0):
+        print(f"error: --lc-srf must be positive and finite (got {args.lc_srf!r})",
+              file=sys.stderr)
+        return 2
+    if not (math.isfinite(args.lc_esl) and args.lc_esl >= 0.0):
+        print(f"error: --lc-esl must be finite and non-negative (got {args.lc_esl!r})",
               file=sys.stderr)
         return 2
     if args.st is not None:
@@ -1093,11 +1147,24 @@ def cmd_design(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return 2
         blocked = [flag for flag, on in (
+            ("--lc-coupled", args.lc_coupled is not None),
+            ("--lc-balanced", args.lc_balanced),
             ("--lc-q", args.lc_q is not None),
             ("--lc-q-cap", args.lc_q_cap is not None),
+            ("--lc-dcr", args.lc_dcr != 0.0),
+            ("--lc-srf", args.lc_srf is not None),
+            ("--lc-esl", args.lc_esl != 0.0),
             ("--lc-eseries", args.lc_eseries is not None),
             ("--lc-eseries-l", args.lc_eseries_l is not None),
             ("--lc-eseries-c", args.lc_eseries_c is not None),
+            ("--lc-fit", args.lc_fit),
+            ("--lc-fit-c", args.lc_fit_c is not None),
+            ("--lc-zero-order", args.lc_zero_order is not None),
+            ("--lc-sequence-zeros", args.lc_sequence_zeros),
+            ("--lc-split", args.lc_split is not None),
+            ("--lc-norton", args.lc_norton is not None),
+            ("--lc-pi-to-t", args.lc_pi_to_t is not None),
+            ("--lc-t-to-pi", args.lc_t_to_pi is not None),
             ("--lc-mc", args.lc_mc is not None),
             ("--lc-s2p", args.lc_s2p is not None),
             ("--lc-spice", args.lc_spice is not None),
@@ -1208,9 +1275,9 @@ def cmd_design(args: argparse.Namespace) -> int:
     print(f"  gain: {proto.gain:.6g}")
     print("  poles (rad/s):")
     # Print each conjugate pair once (upper-half-plane member + real poles).
-    shown = [p for p in proto.poles if p.imag >= -1e-9]
+    shown = [p for p in proto.poles if p.imag >= -1e-9 * max(1.0, abs(p.real))]
     for p in sorted(shown, key=lambda z: (round(abs(z.imag), 9), z.real)):
-        if abs(p.imag) < 1e-9:
+        if abs(p.imag) <= 1e-9 * max(1.0, abs(p.real)):
             print(f"    {p.real: .6g}")
         else:
             print(f"    {p.real: .6g} ± {abs(p.imag):.6g}j")
@@ -1316,6 +1383,12 @@ def _fmt_taps(h: np.ndarray) -> str:
 def cmd_fir(args: argparse.Namespace) -> int:
     from .digital import design_fir
 
+    if args.beta is not None and args.window != "kaiser":
+        print(
+            f"error: --beta applies only to --window kaiser (got --window {args.window!r})",
+            file=sys.stderr,
+        )
+        return 2
     try:
         dig = design_fir(
             numtaps=args.taps, cutoff_hz=args.cutoff, fs=args.fs,
@@ -1465,8 +1538,8 @@ def cmd_match(args: argparse.Namespace) -> int:
     from .matching import l_match, match_q_min, pi_match, t_match
 
     rs, rl, f0 = args.rs, args.rl, args.f0
-    if rs <= 0 or rl <= 0 or f0 <= 0:
-        print("error: --rs, --rl and --f0 must be positive", file=sys.stderr)
+    if not (math.isfinite(rs) and rs > 0 and math.isfinite(rl) and rl > 0 and math.isfinite(f0) and f0 > 0):
+        print("error: --rs, --rl and --f0 must be positive and finite", file=sys.stderr)
         return 2
     w0 = 2.0 * np.pi * f0
     lowpass = not args.highpass
@@ -1492,8 +1565,8 @@ def cmd_match(args: argparse.Namespace) -> int:
     resid = abs(z - rs)
     qmin = match_q_min(rs, rl)
     ratio = max(rs, rl) / min(rs, rl)
-    print(f"  verified: Z_in(f0) = {z.real:.6f} {z.imag:+.1e}j ohm  "
-          f"(target R_S = {rs:g} ohm),  |Z_in - R_S| = {resid:.2e}")
+    print(f"  verified: Z_in(f0) = {z.real:.6f} {z.imag:+.1e}j Ω  "
+          f"(target R_S = {rs:g} Ω),  |Z_in - R_S| = {resid:.2e}")
     print(f"  inherent L-match Q_min = sqrt(R_hi/R_lo - 1) = {qmin:.4f} "
           f"(R_hi:R_lo = {ratio:g}:1)")
     if topo == "l":
@@ -1508,7 +1581,7 @@ def cmd_match(args: argparse.Namespace) -> int:
         from .plotting import plot_smith_chart
         fig = plot_smith_chart(
             z_sweep, z0=rs, freqs=f, out_path=args.smith,
-            title=(f"{topo.upper()}-match Z_in sweep, R_S = {rs:g} ohm "
+            title=(f"{topo.upper()}-match Z_in sweep, R_S = {rs:g} Ω "
                    f"(f0 = {f0:g} Hz at centre)"))
         import matplotlib.pyplot as _plt
         _plt.close(fig)
@@ -1574,8 +1647,8 @@ def cmd_allpass(args: argparse.Namespace) -> int:
                           verify_allpass)
 
     f0 = args.f0
-    if f0 <= 0:
-        print("error: --f0 must be positive", file=sys.stderr)
+    if not (math.isfinite(f0) and f0 > 0):
+        print("error: --f0 must be positive and finite", file=sys.stderr)
         return 2
     w0 = 2.0 * np.pi * f0
 

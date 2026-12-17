@@ -277,10 +277,16 @@ class DiscreteFitReport:
 
     def describe(self) -> str:
         c_tag = self.series_c or "Continuous"
+        s11_delta = self.after_worst_s11_db - self.before_worst_s11_db
+        s11_note = (
+            f"  (reflection trade-off: +{s11_delta:.2f} dB worse for S21 fit)"
+            if s11_delta > 0.05
+            else ""
+        )
         lines = [
             f"Discrete Fit Optimizer (Lock L={self.series_l}, Optimize C={c_tag}):",
             f"  Passband max |ΔS21| : {self.before_pb_delta_db:.3f} dB  ->  {self.after_pb_delta_db:.3f} dB",
-            f"  Worst Passband |S11|: {self.before_worst_s11_db:.2f} dB  ->  {self.after_worst_s11_db:.2f} dB",
+            f"  Worst Passband |S11|: {self.before_worst_s11_db:.2f} dB  ->  {self.after_worst_s11_db:.2f} dB{s11_note}",
         ]
         if self.before_notch_err_pct > 0.0 or self.after_notch_err_pct > 0.0:
             lines.append(
@@ -461,7 +467,9 @@ def discrete_fit_optimize(
 
     # Edge indices get extra weight to hold exact -3 dB / -Rp corner
     edge_mask = np.isin(f_eval, f_edge)
+    pb_mask = ~edge_mask if np.any(~edge_mask) else np.ones_like(edge_mask, dtype=bool)
     weights = np.where(edge_mask, 3.0, 1.0)
+    worst_s11_ref = float(np.max(s11_ref_abs[pb_mask]))
 
     def _cost(cand_lossless: LCLadder) -> float:
         cand = _apply_realworld(cand_lossless, **rw_kw)
@@ -470,8 +478,10 @@ def discrete_fit_optimize(
         s11_c_abs = np.abs(s11_c)
         err_s21 = float(np.mean(weights * (s21_c_db - s21_ref_db) ** 2))
         err_s11 = float(np.mean(weights * (s11_c_abs - s11_ref_abs) ** 2)) * 18.0
+        s11_excess = max(0.0, float(np.max(s11_c_abs[pb_mask])) - worst_s11_ref)
+        err_s11_peak = 12.0 * (s11_excess ** 2)
         n_err = _notch_error_pct(ideal_ladder, cand_lossless)
-        return err_s21 + err_s11 + 2.5 * (n_err ** 2)
+        return err_s21 + err_s11 + err_s11_peak + 2.5 * (n_err ** 2)
 
     c_init = np.array([_get_cap_val(pre_lad.elements[idx], is_v2) for idx, is_v2, _ in slots], dtype=float)
 
