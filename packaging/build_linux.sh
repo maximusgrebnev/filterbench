@@ -168,6 +168,10 @@ export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/s
 exec "${HERE}/usr/lib/filterbench/FilterBench" "$@"
 APPRUN_EOF
             chmod +x "$APPDIR/AppRun"
+            # mktemp -d creates mode 0700; modern appimagetool enforces >=0755 across AppDir
+            chmod 0755 "$APPDIR"
+            chmod -R a+rX "$APPDIR"
+            chmod a+rx "$APPDIR/AppRun"
 
             APPIMAGE_NAME="FilterBench-v${VERSION}-linux-${ARCH}.AppImage"
             APPIMAGE_PATH="$RELEASE_DIR/$APPIMAGE_NAME"

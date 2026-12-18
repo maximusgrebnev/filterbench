@@ -295,4 +295,36 @@ def test_linux_packaging_spec_desktop_mime_and_ci_present():
     tree = ET.parse(mime_path)
     globs = {el.attrib.get("pattern") for el in tree.getroot().iter() if el.tag.endswith("glob")}
     assert {"*.fbench.json", "*.ftr", "*.tfr"}.issubset(globs)
+    # AppDir must be chmodded to >=0755 for modern appimagetool permission checks
+    assert 'chmod 0755 "$APPDIR"' in sh_txt and 'chmod -R a+rX "$APPDIR"' in sh_txt
+
+
+def test_macos_workflow_uses_dynamic_matrix_not_job_level_matrix_if():
+    """build-macos.yml must not reference matrix.* in a job-level if: expression."""
+    root = Path(__file__).resolve().parents[1]
+    yml_txt = (root / ".github" / "workflows" / "build-macos.yml").read_text(encoding="utf-8")
+    assert "fromJSON(needs.prepare.outputs.matrix)" in yml_txt
+    for line in yml_txt.splitlines():
+        if line.lstrip().startswith("if:"):
+            assert "matrix." not in line
+
+
+def test_cli_handles_windows_cp1252_stdout_with_unicode_omega(monkeypatch):
+    """CLI synthesis printing Ω/±/µ must never fail with charmap UnicodeEncodeError on cp1252 stdout."""
+    import io
+    from filterbench import cli
+
+    buf = io.BytesIO()
+    cp1252_stdout = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", cp1252_stdout)
+
+    rc = cli.main([
+        "design", "--approx", "butterworth", "--type", "lowpass",
+        "--order", "5", "--cutoff", "1e6", "--lc", "--r0", "50", "--no-plot-file",
+    ])
+    cp1252_stdout.flush()
+    assert rc == 0
+    out = buf.getvalue().decode("utf-8")
+    assert "50 Ω" in out
+
 

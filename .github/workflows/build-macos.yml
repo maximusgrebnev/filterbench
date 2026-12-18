@@ -20,20 +20,33 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Select macOS build matrix
+        id: set-matrix
+        shell: bash
+        run: |
+          ARCH_IN="${{ github.event_name == 'workflow_dispatch' && inputs.arch || 'both' }}"
+          case "$ARCH_IN" in
+            arm64)
+              echo 'matrix={"include":[{"arch":"arm64","runner":"macos-15"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            x86_64)
+              echo 'matrix={"include":[{"arch":"x86_64","runner":"macos-15-intel"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'matrix={"include":[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   build-macos:
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      github.event.inputs.arch == 'both' ||
-      github.event.inputs.arch == '' ||
-      github.event.inputs.arch == matrix.arch
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository

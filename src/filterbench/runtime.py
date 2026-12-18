@@ -27,6 +27,7 @@ __all__ = [
     "executable_dir",
     "ui_assets_dir",
     "portable_data_dir",
+    "ensure_utf8_stdio",
     "configure_portable_environment",
 ]
 
@@ -139,8 +140,33 @@ def ui_assets_dir() -> Path:
     return Path(__file__).resolve().parent / "ui" / "assets"
 
 
+def ensure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr for UTF-8 (with safe fallback) on legacy consoles.
+
+    Prevents ``UnicodeEncodeError`` (e.g., ``'charmap' codec can't encode '\\u03a9'``)
+    when printing engineering symbols (Ω, µ, ±, π, ✓) or Cyrillic text on
+    Windows consoles/pipes configured with single-byte code pages (cp1252/cp437).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        enc = (getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+        if enc in ("utf-8", "utf8"):
+            continue
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                try:
+                    reconf(errors="replace")
+                except (OSError, ValueError):
+                    pass
+
+
 def configure_portable_environment() -> Path | None:
     """Keep Matplotlib's font cache inside the portable, macOS, or Linux XDG cache directory when frozen."""
+    ensure_utf8_stdio()
     data_dir = portable_data_dir()
     if data_dir is not None and "MPLCONFIGDIR" not in os.environ:
         mpl_dir = data_dir / "mplconfig"

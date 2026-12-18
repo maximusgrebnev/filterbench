@@ -1690,6 +1690,9 @@ def cmd_allpass(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .runtime import ensure_utf8_stdio
+
+    ensure_utf8_stdio()
     args = _build_parser().parse_args(argv)
     if args.cmd == "design":
         return cmd_design(args)
