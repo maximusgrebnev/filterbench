@@ -302,7 +302,7 @@ def lc_lowpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadder
             els.append(LCElement("C_shunt", float(gk) / (r0 * wc)))
         else:
             els.append(LCElement("L_series", float(gk) * r0 / wc))
-    return LCLadder(els, float(r0), float(r0), float(fc), int(n), "lowpass")
+    return LCLadder(els, float(r0), float(r0), float(fc), int(n), "lowpass", approx="Butterworth")
 
 
 def lc_highpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadder:
@@ -327,7 +327,7 @@ def lc_highpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadde
             els.append(LCElement("L_shunt", r0 / (float(gk) * wc)))
         else:
             els.append(LCElement("C_series", 1.0 / (float(gk) * r0 * wc)))
-    return LCLadder(els, float(r0), float(r0), float(fc), int(n), "highpass")
+    return LCLadder(els, float(r0), float(r0), float(fc), int(n), "highpass", approx="Butterworth")
 
 
 # ---------------------------------------------------------------------------

@@ -624,7 +624,7 @@ def _architecture_html() -> str:
       <li><b>Layer 3 — Independent Physics &amp; Math Oracles</b>: Passive LC verified via ABCD (<code>&lt; 1e-10 dB</code>), SPICE MNA (<code>&lt; 1e-9 dB</code>), and passivity <code>|S11|²+|S21|² ≤ 1+1e-9</code>; active cascades via 3-leg identity + disk-round-trip SPICE MNA (<code>≤ 1e-10</code>); digital IIR/FIR via SciPy &amp; sample-exact time responses (<code>&lt; 1e-12</code>); matching &amp; all-pass (<code>&lt; 1e-10</code>); companion +1% tamper tests prove every gate fails loudly.</li>
       <li><b>Layer 4 — Boundary &amp; Adversarial Fuzzing</b>: Clean <code>rc = 2</code> refusals on <code>NaN/inf</code>, negatives, orphan/incompatible flags, Hz–GHz scaling, and float64 ULP-tolerant <code>R_S ≈ R_L</code> exports.</li>
       <li><b>Layer 5 — CLI ↔ GUI Parity &amp; State Isolation</b>: Automated offscreen execution of all 34 built-in presets and complex GUI states verifying every generated CLI command succeeds (<code>rc = 0</code>) with zero cross-preset state leakage.</li>
-      <li><b>Layer 6 — EN/RU Localization &amp; Visual Checks</b>: Automated English-leak scanning on Russian logs/PDFs and offscreen Qt visual verification (<code>QT_QPA_PLATFORM=offscreen</code>).</li>
+      <li><b>Layer 6 — EN/RU Localization &amp; Visual Checks</b>: Automated English-leak scanning across all 34 presets and 5 active topologies (schematic titles/subtitles/stage boxes, SVG, BOM, banners, TF, charts, logs, and RU PDFs) plus offscreen Qt visual verification (<code>QT_QPA_PLATFORM=offscreen</code>).</li>
     </ul>
 
     <h2>Standalone Repository Documentation Bundle (<code>docs/</code>)</h2>

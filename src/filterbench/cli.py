@@ -1000,7 +1000,7 @@ def _print_lc(spec: FilterSpec, r0: float, q: float | None = None,
                         f"  Warning: inductor SRF ({srf_hz:g} Hz) is below operating edge "
                         f"({f_op_hi:g} Hz) — inductors behave capacitively above SRF"
                     )
-                elif srf_hz < 1.5 * f_op_hi:
+                elif srf_hz <= 1.5 * f_op_hi:
                     print(
                         f"  Warning: inductor SRF ({srf_hz:g} Hz) is close to operating edge "
                         f"({f_op_hi:g} Hz) — self-resonance will significantly shift response"

@@ -438,6 +438,16 @@ def _allpole_unequal_g(
     return g_arr
 
 
+def _approx_display_name(ap: Approximation) -> str:
+    return {
+        Approximation.BUTTERWORTH: "Butterworth",
+        Approximation.CHEBYSHEV1: "Chebyshev-I",
+        Approximation.BESSEL: "Bessel",
+        Approximation.GAUSSIAN: "Gaussian",
+        Approximation.LEGENDRE: "Legendre",
+    }.get(ap, ap.value.title())
+
+
 def allpole_lc_ladder(
     approx: Approximation | str,
     ftype: FilterType | str,
@@ -534,7 +544,10 @@ def allpole_lc_ladder(
                         else LCElement("C_series", 1.0 / (float(gk) * r0 * wc))
                     )
             r_l_out = r0 / rl if shunt_first else r0 * rl
-            return LCLadder(els, float(r0), float(r_l_out), float(fc_hz), int(n), ft.value, balanced=bool(balanced))
+            return LCLadder(
+                els, float(r0), float(r_l_out), float(fc_hz), int(n), ft.value,
+                balanced=bool(balanced), approx=_approx_display_name(ap),
+            )
 
         if cutoff2_hz is None:
             raise ValueError(f"{ft.value} requires cutoff2_hz")
@@ -544,7 +557,10 @@ def allpole_lc_ladder(
             for k, gk in enumerate(g, start=1)
         ]
         r_l_out = (r0 / rl) if shunt_first else (r0 * rl)
-        proto_lad = LCLadder(proto_els, float(r0), float(r_l_out), 1.0 / _W2PI, int(n), "lowpass")
+        proto_lad = LCLadder(
+            proto_els, float(r0), float(r_l_out), 1.0 / _W2PI, int(n), "lowpass",
+            approx=_approx_display_name(ap),
+        )
         lad = band_transform(proto_lad, float(fc_hz), float(cutoff2_hz), ft.value)
         return to_balanced_ladder(lad, balanced)
 
@@ -605,7 +621,10 @@ def allpole_lc_ladder(
 
     if ft is FilterType.LOWPASS:
         els = _build_lp_elements(_W2PI * fc_hz)
-        return LCLadder(els, r_s, r_l, float(fc_hz), n, "lowpass", balanced=bool(balanced))
+        return LCLadder(
+            els, r_s, r_l, float(fc_hz), n, "lowpass",
+            balanced=bool(balanced), approx=_approx_display_name(ap),
+        )
 
     if ft is FilterType.HIGHPASS:
         wc = _W2PI * fc_hz
@@ -619,12 +638,15 @@ def allpole_lc_ladder(
             )
         if reverse:
             els.reverse()
-        return LCLadder(els, r_s, r_l, float(fc_hz), n, "highpass", balanced=bool(balanced))
+        return LCLadder(
+            els, r_s, r_l, float(fc_hz), n, "highpass",
+            balanced=bool(balanced), approx=_approx_display_name(ap),
+        )
 
     if cutoff2_hz is None:
         raise ValueError(f"{ft.value} requires cutoff2_hz")
     proto_els = _build_lp_elements(1.0)
-    proto_lad = LCLadder(proto_els, r_s, r_l, 1.0 / _W2PI, n, "lowpass")
+    proto_lad = LCLadder(proto_els, r_s, r_l, 1.0 / _W2PI, n, "lowpass", approx=_approx_display_name(ap))
     lad = band_transform(proto_lad, float(fc_hz), float(cutoff2_hz), ft.value)
     return to_balanced_ladder(lad, balanced)
 
@@ -1402,6 +1424,7 @@ def coupled_shunt_c_bandpass(
         response="bandpass",
         band=(f1, f2),
         balanced=bool(balanced),
+        approx=_approx_display_name(ap),
     )
     if max_err_out is None:
         _, s21_chk = ladder_s_params(lad, wn_grid * f0)
@@ -1806,6 +1829,7 @@ def coupled_series_c_bandpass(
         response="bandpass",
         band=(f1, f2),
         balanced=bool(balanced),
+        approx=_approx_display_name(ap),
     )
     if max_err_out is None:
         _, s21_chk = ladder_s_params(lad, wn_se_grid * f0)
@@ -1871,15 +1895,7 @@ def _equal_l_norton_core(
             split_els.append(raw[i])
             i += 1
 
-    cur = LCLadder(
-        split_els,
-        base_lad.r_source,
-        base_lad.r_load,
-        base_lad.cutoff_hz,
-        base_lad.order,
-        base_lad.response,
-        band=base_lad.band,
-    )
+    cur = _dc_replace(base_lad, elements=split_els, approx=_approx_display_name(ap))
     l_target = next(e.value for e in cur.elements if e.kind == "L_shunt")
 
     idx = 0

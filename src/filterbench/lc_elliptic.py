@@ -1250,7 +1250,8 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
     n = int(n)
     if n < 1:
         raise StopbandLCError("order must be >= 1")
-    _parse_stopband_family(approx)
+    is_cheb2 = _parse_stopband_family(approx)
+    ap_lbl = "Chebyshev-II" if is_cheb2 else "Elliptic"
     if ftype not in ("lowpass", "highpass"):
         raise StopbandLCError(_refusal_text(n, ftype, approx, rp_db, rs_db))
     if n % 2 == 0 or n == 1 or n > _MAX_ODD_STOPBAND_ORDER:
@@ -1307,7 +1308,6 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
         for kind, value in arms:
             k2, v, v2 = xf(value, r_s, wc, kind)
             els.append(LCElement(k2, float(v), 0.0, float(v2)))
-        ap_lbl = "Elliptic" if approx == "elliptic" else "Chebyshev-II"
         lad = LCLadder(els, r_s, r_s, float(fc), n, ftype, approx=ap_lbl)
     else:
         ratio = r_l / r_s
@@ -1340,7 +1340,6 @@ def stopband_lc_ladder(n: int, approx: str, ftype: str, r0: float,
             els.append(LCElement(k2, float(v), 0.0, float(v2)))
         if reverse:
             els.reverse()
-        ap_lbl = "Elliptic" if approx == "elliptic" else "Chebyshev-II"
         lad = LCLadder(els, r_s, r_l, float(fc), n, ftype, approx=ap_lbl)
 
     # engine gate: the shipped ladder must reproduce its target

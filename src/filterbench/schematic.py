@@ -1089,8 +1089,13 @@ def schematic_from_active_cascade(
     )
 
 
-def to_svg(doc: SchematicDocument, *, dark: bool = False) -> str:
+def to_svg(doc: SchematicDocument, *, dark: bool = False, lang: str = "en") -> str:
     """Render *doc* as a standalone, crisp SVG 1.1 string."""
+    _loc = None
+    if str(lang or "en").strip().lower().startswith("ru"):
+        from .pdf_report import localize_engineering_phrase as _loc
+    def _tr_txt(s: str) -> str:
+        return _loc(s, "ru") if _loc is not None else s
     bg = "#0F172A" if dark else "#FFFFFF"
     fg = "#E2E8F0" if dark else "#0F172A"
     wire_col = "#94A3B8" if dark else "#1E293B"
@@ -1233,7 +1238,7 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False) -> str:
                 f'<rect x="{x - bw/2:.1f}" y="{y - bh/2:.1f}" width="{bw:.1f}" height="{bh:.1f}" '
                 f'rx="8" fill="{box_fill}" stroke="{sym_col}" stroke-width="1.6"/>'
             )
-            parts.append(f'<text x="{x:.1f}" y="{y - 18:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
+            parts.append(f'<text x="{x:.1f}" y="{y - 18:.1f}" text-anchor="middle" class="ref">{esc(_tr_txt(s.refdes))}</text>')
             if s.value_str:
                 parts.append(f'<text x="{x:.1f}" y="{y + 4:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
             if s.extra_str:
@@ -1242,11 +1247,12 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False) -> str:
     for a in doc.annotations:
         cls = {"title": "title", "subtitle": "sub", "freq": "freq"}.get(a.role, "sub")
         anchor = {"left": "start", "center": "middle", "right": "end"}.get(a.align, "middle")
-        parts.append(f'<text x="{a.x:.1f}" y="{a.y:.1f}" text-anchor="{anchor}" class="{cls}">{esc(a.text)}</text>')
+        ann_txt = a.text if a.role == "freq" else _tr_txt(a.text)
+        parts.append(f'<text x="{a.x:.1f}" y="{a.y:.1f}" text-anchor="{anchor}" class="{cls}">{esc(ann_txt)}</text>')
 
     if doc.badge:
         bx = doc.width - 18.0
-        parts.append(f'<text x="{bx:.1f}" y="24.0" text-anchor="end" class="q">{esc(doc.badge)}</text>')
+        parts.append(f'<text x="{bx:.1f}" y="24.0" text-anchor="end" class="q">{esc(_tr_txt(doc.badge))}</text>')
 
     parts.append("</svg>")
     return "\n".join(parts)

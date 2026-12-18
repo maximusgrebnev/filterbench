@@ -62,9 +62,7 @@ def _perturbed(ladder: LCLadder, factors: np.ndarray) -> LCLadder:
         else:
             els.append(_dc_replace(el, value=float(el.value) * float(factors[i])))
             i += 1
-    return LCLadder(els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz, ladder.order, ladder.response,
-                    band=ladder.band)
+    return _dc_replace(ladder, elements=els)
 
 
 def _draw(rng: np.random.Generator, n_elem: int, tol_pct: float,
@@ -118,9 +116,7 @@ def sensitivity(ladder: LCLadder, f_hz, rel_pert: float = 1e-3) -> np.ndarray:
                     els[_idx] = _dc_replace(e, value=e.value * (1.0 + sign))
                 else:
                     els[_idx] = _dc_replace(e, value2=e.value2 * (1.0 + sign))
-                return LCLadder(els, ladder.r_source, ladder.r_load,
-                                ladder.cutoff_hz, ladder.order,
-                                ladder.response, band=ladder.band)
+                return _dc_replace(ladder, elements=els)
             up, dn = _ladder(rel_pert), _ladder(-rel_pert)
             d = (ladder_gt_db(up, f_hz) - ladder_gt_db(dn, f_hz)) / (2.0 * rel_pert)
             out[row] = d

@@ -260,7 +260,7 @@ UI_RU: dict[str, str] = {
     "MFB (Inverting)": "MFB (Инвертирующий)",
     "Tow-Thomas Biquad (3 OA)": "Тау–Томас (3 ОУ)",
     "Akerberg-Mossberg (3 OA)": "Акерберг–Моссберг (3 ОУ)",
-    "State-Variable SVF (3 OA)": "С перемеными сост. SVF (3 ОУ)",
+    "State-Variable SVF (3 OA)": "С переменными сост. SVF (3 ОУ)",
     "Select the 2nd-order op-amp biquad architecture (Sallen-Key, MFB, Tow-Thomas, Akerberg-Mossberg, or State-Variable SVF)": "Выберите схемотехнику звена 2-го порядка на ОУ (Саллен–Ки, MFB, Тау–Томас, Акерберг–Моссберг или SVF)",
     "Base Cap": "Баз. конд.",
     "Res E-Ser": "Ряд R",
@@ -1554,7 +1554,7 @@ def docs_architecture_ru() -> str:
       <li><b>Уровень 3 — Независимые оракулы</b>: пассивные LC — ABCD (<code>&lt; 1e-10 dB</code>), MNA SPICE (<code>&lt; 1e-9 dB</code>) и пассивность <code>|S11|²+|S21|² ≤ 1+1e-9</code>; активные — 3-этапная проверка + MNA SPICE с диска (<code>≤ 1e-10</code>); цифровые IIR/FIR — SciPy / точная инвариантность ИХ и ПХ (<code>&lt; 1e-12</code>); matching и all-pass — <code>&lt; 1e-10</code>; обязательные tamper-тесты (+1% искажение элемента должно вызывать отказ).</li>
       <li><b>Уровень 4 — Граничный фаззинг</b>: отказ с кодом <code>rc = 2</code> на <code>NaN/inf</code>, отрицательных параметрах, сиротских и несовместимых флагах, крайних масштабах (Hz–GHz) и Float64 ULP-дрейфе <code>R_S ≈ R_L</code>.</li>
       <li><b>Уровень 5 — Паритет CLI ↔ GUI</b>: автоматический прогон всех 34 встроенных пресетов и сложных состояний GUI с проверкой изоляции состояния и запуска сгенерированных команд CLI (<code>rc = 0</code>).</li>
-      <li><b>Уровень 6 — Локализация EN/RU и графика</b>: автоматический сканер утечек английских строк в русском журнале и PDF, плюс проверка рендера Qt в режиме <code>QT_QPA_PLATFORM=offscreen</code>.</li>
+      <li><b>Уровень 6 — Локализация EN/RU и графика</b>: автоматический сканер утечек английских строк по всем 34 пресетам и 5 активным топологиям (заголовки/подзаголовки/блоки схемы, SVG, BOM, баннеры, TF, графики, журнал и PDF), плюс проверка рендера Qt в режиме <code>QT_QPA_PLATFORM=offscreen</code>.</li>
     </ul>
 
     <h2>Комплект документации репозитория (<code>docs/</code>)</h2>

@@ -862,8 +862,9 @@ class STLadder:
         undefined for this termination.  For side="current" use
         :meth:`transfer_zt`, which reads the ABCD directly.
         """
+        ap_lbl = "Chebyshev-I" if self.approx == "chebyshev1" else self.approx.title()
         return LCLadder(list(self.elements), self.r_source, self.r_load,
-                        self.cutoff_hz, self.order, self.response)
+                        self.cutoff_hz, self.order, self.response, approx=ap_lbl)
 
     def transfer(self, s) -> np.ndarray:
         """H(s) = V_out / V_src — the voltage-driven sides' metric.
@@ -1176,9 +1177,10 @@ class STBandLadder:
         and ``ladder_s_params`` assume a matched reference impedance and are
         undefined for this termination.
         """
+        ap_lbl = "Chebyshev-I" if self.approx == "chebyshev1" else self.approx.title()
         return LCLadder(list(self.elements), self.r_source, self.r_load,
                         self.f0, self.realized_order, self.response,
-                        band=(self.band[0], self.band[1]))
+                        band=(self.band[0], self.band[1]), approx=ap_lbl)
 
     def transfer(self, s) -> np.ndarray:
         """H(s) = V_out / V_src = 1/P(Omega(s)) — grid-free exact

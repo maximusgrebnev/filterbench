@@ -410,3 +410,491 @@ def test_low_srf_warning_localized_in_ru(ru_win):
     assert "DCR = 500 µΩ" in log
     leaks = _find_ru_english_leaks(log)
     assert not leaks, "Low-SRF RU leaks:\n  " + "\n  ".join(leaks)
+
+
+_GUI_SURFACE_ALLOWED_ASCII = frozenset({
+    *_RU_ALLOWED_ASCII,
+    "FilterBench", "mHz", "fF", "deg", "s2p", "s1p", "R0", "Z0", "BW", "OA",
+    "Vin", "Vout", "GND", "VS", "IS", "Vdiff", "RSa", "RSb", "Rint", "Rq", "Rb", "Ra", "Cint",
+    "ST", "OS", "GD", "TF", "PZ", "EN", "RU", "Re", "Im", "val", "ref", "nbsp", "tau",
+    "matched-z", "I-src", "V-src", "Bode",
+    "flattop", "bartlett", "bohman", "parzen", "nuttall",
+})
+_GUI_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
+
+
+def _find_ru_gui_leaks(text: str) -> list[str]:
+    """Scan rendered Russian GUI / SVG / PDF surface text for untranslated English words."""
+    clean = re.sub(r"<[^>]+>", " ", text or "")
+    leaks: list[str] = []
+    for m in _GUI_WORD_RE.finditer(clean):
+        tok = m.group(0).rstrip("-_")
+        if len(tok) < 3 or tok in _GUI_SURFACE_ALLOWED_ASCII:
+            continue
+        if re.fullmatch(r"(?:[A-Z]\d+[ab]?|(?:fz|RC|SOS|E)\d+|[pz]\d+|\d*e[+-]?\d+j?)", tok, re.I):
+            continue
+        leaks.append(tok)
+    return sorted(set(leaks))
+
+
+def _scan_all_ru_gui_surfaces(win: FilterBenchWindow, tag: str) -> list[str]:
+    """Inspect every visible RU GUI text surface + SVG export for untranslated English."""
+    from filterbench.pdf_report import localize_engineering_phrase, localize_network_report
+    from filterbench.schematic import to_svg
+
+    failures: list[str] = []
+
+    def _chk(surface: str, txt: str) -> None:
+        lk = _find_ru_gui_leaks(txt)
+        if lk:
+            failures.append(f"[{tag}] {surface}: {lk} in {txt!r}")
+
+    doc = getattr(win.schematic_view, "_doc", None)
+    if doc is not None:
+        for a in doc.annotations:
+            if a.role != "freq":
+                _chk(f"schematic.ann.{a.role}", localize_engineering_phrase(a.text, "ru"))
+        if doc.badge:
+            _chk("schematic.badge", localize_engineering_phrase(doc.badge, "ru"))
+        for s in doc.symbols:
+            if s.kind == "opamp_block":
+                _chk("schematic.opamp.refdes", localize_engineering_phrase(s.refdes, "ru"))
+                _chk("schematic.opamp.value", s.value_str)
+                _chk("schematic.opamp.extra", s.extra_str)
+            elif s.kind == "port":
+                _chk("schematic.port.refdes", s.refdes)
+            else:
+                _chk("schematic.sym.refdes", s.refdes)
+                _chk("schematic.sym.value", s.value_str)
+                _chk("schematic.sym.q", s.q_str)
+        svg = to_svg(doc, lang="ru")
+        for m in re.finditer(r"<text[^>]*>([^<]+)</text>", svg):
+            _chk("schematic.svg_ru", m.group(1))
+    else:
+        empty_msg = getattr(win.schematic_view, "_empty_message", "")
+        if empty_msg:
+            _chk("schematic.empty_msg", localize_network_report(empty_msg, "ru"))
+
+    for c in range(win.bom_table.columnCount()):
+        hi = win.bom_table.horizontalHeaderItem(c)
+        if hi is not None:
+            _chk(f"bom.header.{c}", hi.text())
+    for r in range(win.bom_table.rowCount()):
+        for c in range(win.bom_table.columnCount()):
+            it = win.bom_table.item(r, c)
+            if it is not None:
+                _chk(f"bom.r{r}c{c}", it.text())
+
+    for name, lbl in (
+        ("lbl_verify", win.lbl_verify),
+        ("lbl_activity", win.lbl_activity),
+        ("lbl_info", win.lbl_info),
+        ("lbl_tf_title", getattr(win, "lbl_tf_title", None)),
+        ("lbl_chart_desc", getattr(win, "lbl_chart_desc", None)),
+    ):
+        if lbl is not None:
+            _chk(name, lbl.text())
+
+    if hasattr(win, "tf_view"):
+        for ln in win.tf_view.toPlainText().splitlines():
+            _chk("tf_view", ln)
+
+    for cname, canvas in getattr(win, "canvases", {}).items():
+        fig = getattr(canvas, "fig", None)
+        if fig is None:
+            continue
+        if fig._suptitle is not None:
+            _chk(f"chart.{cname}.suptitle", fig._suptitle.get_text())
+        for ax in fig.get_axes():
+            _chk(f"chart.{cname}.title", ax.get_title())
+            _chk(f"chart.{cname}.xlabel", ax.get_xlabel())
+            _chk(f"chart.{cname}.ylabel", ax.get_ylabel())
+            leg = ax.get_legend()
+            if leg is not None:
+                for lt in leg.get_texts():
+                    _chk(f"chart.{cname}.legend", lt.get_text())
+            for tx in ax.texts:
+                _chk(f"chart.{cname}.text", tx.get_text())
+
+    return failures
+
+
+def test_all_34_presets_and_active_topologies_ru_gui_surfaces(ru_win, tmp_path):
+    """Assert zero English prose leaks across Schematic, SVG, BOM, banners, TF, charts & RU PDF."""
+    from PySide6.QtPdf import QPdfDocument
+
+    all_failures: list[str] = []
+
+    # 1. All 34 built-in presets
+    for preset in BUILTIN_PRESETS:
+        key = preset["key"]
+        ru_win._load_example(key)
+        all_failures.extend(_scan_all_ru_gui_surfaces(ru_win, key))
+
+    # 2. All 5 active biquad architectures across LP, HP & asymmetrical BP
+    for base_key in ("active_bessel4_20k", "active_asym", "active_cheb2_5_80hz_hp"):
+        ru_win._load_example(base_key)
+        for ti in range(ru_win.cb_active_stage_topo.count()):
+            tval = ru_win.cb_active_stage_topo.itemData(ti)
+            ru_win.cb_active_stage_topo.setCurrentIndex(ti)
+            ru_win.on_design()
+            all_failures.extend(_scan_all_ru_gui_surfaces(ru_win, f"{base_key}:{tval}"))
+
+    # 3. Spot-check Active Asymmetric RU BOM CSV & RU PDF report (schematic header, subtitle, op-amp blocks, BOM)
+    from PySide6.QtWidgets import QApplication
+
+    ru_win._load_example("active_asym")
+    ru_win._on_copy_bom_csv()
+    bom_csv_ru = QApplication.clipboard().text()
+    assert "Поз.,Элемент,Номинал,Q / Потери,Резонанс,Кол-во,Идеал,Δ / Статус" in bom_csv_ru
+    assert "Буфериз." in bom_csv_ru
+    assert "Усиление (инверт.)" in bom_csv_ru
+    for leaked_csv in ("Buffered", "(inverting)", "RefDes,Element"):
+        assert leaked_csv not in bom_csv_ru, f"Leaked {leaked_csv!r} in RU BOM CSV"
+
+    pdf_out = ru_win.export_pdf(tmp_path / "active_asym_ru.pdf")
+    pdf_doc = QPdfDocument()
+    pdf_doc.load(str(pdf_out))
+    try:
+        p1_text = pdf_doc.getAllText(0).text()
+    finally:
+        pdf_doc.close()
+    assert "Активный Саллен–Ки / Авто" in p1_text
+    assert "6 каскадов" in p1_text and "10 ОУ" in p1_text and "Базовый C = 10 nF" in p1_text
+    assert "К1: CR ФВЧ 1-го пор." in p1_text
+    assert "К6: Усиление (инверт.)" in p1_text
+    assert "Буфериз." in p1_text
+    for leaked in ("Active Sallen-Key", "6 stages", "10 op-amps", "Base C =", "Buffered", "(inverting)"):
+        assert leaked not in p1_text, f"Leaked {leaked!r} in active_asym RU PDF"
+
+    # 4. Spot-check Digital FIR & IIR RU PDF headers/titles (zero 'tap'/'windowed-sinc'/'cutoff'/'edges' leaks)
+    ru_win._load_example("fir_kaiser_bp")
+    fir_pdf = ru_win.export_pdf(tmp_path / "fir_kaiser_bp_ru.pdf")
+    pdf_fir = QPdfDocument()
+    pdf_fir.load(str(fir_pdf))
+    try:
+        fir_p12 = pdf_fir.getAllText(0).text() + "\n" + pdf_fir.getAllText(1).text()
+    finally:
+        pdf_fir.close()
+    assert "99 отв." in fir_p12
+    for leaked_fir in ("99-tap", "windowed-sinc", "kaiser window", "edges "):
+        assert leaked_fir not in fir_p12, f"Leaked {leaked_fir!r} in FIR RU PDF"
+
+    assert not all_failures, (
+        f"Found {len(all_failures)} RU GUI surface leak(s):\n  " + "\n  ".join(all_failures[:30])
+    )
+
+
+_PDF_EXTRA_ALLOWED_ASCII = frozenset({
+    *_GUI_SURFACE_ALLOWED_ASCII,
+    "Open-Source", "EDA", "Apache", "Apache-2", "SK", "Sallen-Key", "Tow-Thomas",
+    "Optimum-L", "Twin-T", "L-C", "f_c", "f_2", "f_s", "inf",
+    "step-invariant", "impulse-invariant",
+})
+
+
+def _scan_ru_pdf_text(txt: str) -> list[str]:
+    """Scan extracted RU PDF page text (ignoring CLI command lines) for English prose leaks."""
+    leaks: list[str] = []
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("$ ") or s.startswith("--"):
+            continue
+        # Strip inline or wrapped CLI invocations/flags printed in cover CLI box or logs
+        if "filterbench " in s or re.search(r"--[a-z0-9-]+", s):
+            s = re.sub(r"\$?\s*filterbench.*$", "", s)
+            s = re.sub(r"--[a-z0-9-\ufffe]+(?:\s+\S+)?", "", s)
+        # Skip pure CLI continuation line like "source --r0 600" or "50 --lc-topology pi"
+        if re.fullmatch(r"(?:load|source|current)\s*", s):
+            continue
+        s = re.sub(r"\b\d+(?:\.\d+)?[eE][+-]?\d+\b", " ", s)
+        s = re.sub(r"\b(?:RL|RS)\d+\b", " ", s)  # PDF text extractor joining "RL" + "50 Ω"
+        for m in _GUI_WORD_RE.finditer(s):
+            tok = m.group(0).rstrip("-_")
+            if len(tok) < 3 or tok in _PDF_EXTRA_ALLOWED_ASCII:
+                continue
+            if re.fullmatch(r"(?:[A-Z]\d+[ab]?|(?:fz|RC|SOS|E)\d+|[pz]\d+)", tok):
+                continue
+            leaks.append(f"{tok!r} in: {ln.strip()[:120]}")
+    return leaks
+
+
+def test_all_34_presets_ru_bom_csv_and_pdf_reports(ru_win, tmp_path):
+    """Validate RU BOM CSV (all 24 analog presets) and multi-page RU PDF reports across ALL 34 presets,
+    plus EN single-language (zero Cyrillic) verification across every filter domain."""
+    from PySide6.QtPdf import QPdfDocument
+    from PySide6.QtWidgets import QApplication
+
+    bom_csv_checked = 0
+    pdf_checked = 0
+    failures: list[str] = []
+
+    for preset in BUILTIN_PRESETS:
+        key = preset["key"]
+        ru_win._load_example(key)
+        # Keep only current preset's log entries so each PDF tests its own preset cleanly
+        ru_win._raw_log_blocks = ru_win._raw_log_blocks[-2:]
+        ru_win._refresh_logs_view()
+
+        # 1. RU BOM CSV clipboard export for every preset with a schematic/BOM (24/24 analog presets)
+        if ru_win._last_doc is not None and ru_win._last_doc.bom:
+            bom_csv_checked += 1
+            ru_win._on_copy_bom_csv()
+            csv_txt = QApplication.clipboard().text()
+            if "Поз.,Элемент,Номинал,Q / Потери,Резонанс,Кол-во,Идеал,Δ / Статус" not in csv_txt:
+                failures.append(f"[{key}] RU BOM CSV missing localized headers")
+            csv_rows = [ln for ln in csv_txt.splitlines() if ln.strip()]
+            if len(csv_rows) != len(ru_win._last_doc.bom) + 1:
+                failures.append(f"[{key}] RU BOM CSV row count mismatch: {len(csv_rows)} vs {len(ru_win._last_doc.bom) + 1}")
+            lk_csv = _find_ru_gui_leaks(csv_txt)
+            if lk_csv:
+                failures.append(f"[{key}] RU BOM CSV leaks: {lk_csv}")
+
+        # 2. Multi-page RU PDF report across ALL 34/34 presets
+        pdf_path = ru_win.export_pdf(tmp_path / f"{key}_ru.pdf")
+        pdoc = QPdfDocument()
+        pdoc.load(str(pdf_path))
+        try:
+            pdf_checked += 1
+            if pdoc.pageCount() < 4:
+                failures.append(f"[{key}] RU PDF expected >=4 pages, got {pdoc.pageCount()}")
+            full_ru_txt = []
+            for pg in range(pdoc.pageCount()):
+                ptxt = pdoc.getAllText(pg).text()
+                full_ru_txt.append(ptxt)
+                cleaned_nf = re.sub(r"\b(?:Q_L|Q_C|R_S|R_L|SRF)\s*=\s*inf\b", "", ptxt, flags=re.I)
+                if _has_unexpected_nonfinite(cleaned_nf):
+                    failures.append(f"[{key}] RU PDF p{pg + 1} unexpected nan/inf")
+                lk_pdf = _scan_ru_pdf_text(ptxt)
+                if lk_pdf:
+                    failures.append(f"[{key}] RU PDF p{pg + 1} leaks: {lk_pdf[:3]}")
+            if key == "active_gauss5_10k":
+                p3 = full_ru_txt[2] if len(full_ru_txt) > 2 else ""
+                if "Нет (апериодический)" not in p3 or "None (Aperiodic)" in p3:
+                    failures.append(f"[{key}] RU PDF p3 missing aperiodic RU severity: {p3[-200:]!r}")
+        finally:
+            pdoc.close()
+
+    assert bom_csv_checked == 24
+    assert pdf_checked == 34
+    assert not failures, f"RU BOM CSV / PDF failures ({len(failures)}):\n  " + "\n  ".join(failures[:25])
+
+    # 3. Single-language EN PDF check (zero Cyrillic) across all 5 filter domains
+    try:
+        ru_win.set_language("en", persist=False)
+        for key in ("ellip7_58m", "st_cheb1_5_1m_cur", "active_bessel4_20k", "iir_bessel4_4k_step", "fir_kaiser_bp"):
+            ru_win._load_example(key)
+            en_pdf = ru_win.export_pdf(tmp_path / f"{key}_en.pdf")
+            pdoc = QPdfDocument()
+            pdoc.load(str(en_pdf))
+            try:
+                en_all = "\n".join(pdoc.getAllText(i).text() for i in range(pdoc.pageCount()))
+                cyr = [ch for ch in en_all if "\u0400" <= ch <= "\u04FF"]
+                assert not cyr, f"[{key}] Unexpected Cyrillic in EN PDF: {''.join(cyr[:20])!r}"
+            finally:
+                pdoc.close()
+    finally:
+        ru_win.set_language("ru", persist=False)
+
+
+def test_all_lc_presets_approx_metadata_norton_esl_and_srf_boundaries(ru_win):
+    """Across ALL 13 doubly-terminated LC presets verify:
+    1. LCLadder.approx matches the true filter family (Elliptic != Chebyshev-II, Coupled Cheb-I != Butterworth).
+    2. split_element, scale_impedance, scale_frequency, and norton_transform preserve approx, balanced,
+       ESL on series/shunt capacitors, DCR/SRF on inductors, and S21 invariance (< 1e-9 dB lossless).
+    3. Exact boundary SRF == 1.5 * f_max and below-band SRF == 0.5 * f_max emit clean RU warnings."""
+    from filterbench.lc import with_component_q, with_parasitics
+    from filterbench.lc_transforms import norton_transform, scale_frequency
+
+    _EXPECTED_APPROX_PREFIX = {
+        "butterworth": "butterworth",
+        "chebyshev1": "chebyshev",
+        "chebyshev2": "chebyshev-ii",
+        "elliptic": "elliptic",
+        "bessel": "bessel",
+        "gaussian": "gaussian",
+        "legendre": "legendre",
+    }
+
+    lc_checked = 0
+    norton_c_checked = 0
+    norton_l_checked = 0
+
+    for preset in BUILTIN_PRESETS:
+        key = preset["key"]
+        if preset["params"].get("domain", "analog") != "analog":
+            continue
+        ru_win._load_example(key)
+        if ru_win._last_lc_ideal is None:
+            continue
+        lc_checked += 1
+
+        lad_id = ru_win._last_lc_ideal
+        spec = ru_win._last_spec
+        assert lad_id.approx is not None, f"[{key}] lad_id.approx must never be None"
+        want_pfx = _EXPECTED_APPROX_PREFIX[spec.approx.value]
+        assert lad_id.approx.lower().startswith(want_pfx), (
+            f"[{key}] wrong lad_id.approx={lad_id.approx!r} for spec.approx={spec.approx.value!r}"
+        )
+        if spec.approx.value == "elliptic":
+            assert "chebyshev" not in lad_id.approx.lower(), f"[{key}] Elliptic mislabeled as {lad_id.approx!r}"
+
+        f_op = lad_id.band[1] if (lad_id.is_band and lad_id.band) else lad_id.cutoff_hz
+        f_chk = np.geomspace(f_op / 6.0, f_op * 2.5, 80)
+        lad_par = with_component_q(lad_id, q_coil=130.0, q_cap=300.0, freq_dependent=True)
+        lad_par = with_parasitics(lad_par, dcr_ohm=0.01, srf_hz=10.0 * f_op, esl_h=5e-12)
+        assert lad_par.approx == lad_id.approx
+
+        # Transforms preserve approx, balanced, ESL, DCR, SRF
+        for tname, res_lad in (
+            ("split", split_element(lad_par, 0, 2)),
+            ("scale_z", scale_impedance(lad_par, 1.5)),
+            ("scale_f", scale_frequency(lad_par, 2.0)),
+        ):
+            assert res_lad.approx == lad_par.approx, f"[{key}] {tname} lost approx"
+            assert res_lad.balanced == lad_par.balanced, f"[{key}] {tname} lost balanced"
+            if spec.approx.value != "butterworth":
+                assert "Butterworth" not in res_lad.describe(), f"[{key}] {tname} reverted to Butterworth"
+            for e in res_lad.elements:
+                if e.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt"):
+                    assert e.esl_h > 0.0, f"[{key}] {tname} lost ESL on {e.kind}"
+                if e.kind in ("L_series", "L_shunt", "LpCp_series", "LsCs_shunt"):
+                    assert e.dcr_ohm > 0.0 and e.srf_hz is not None, f"[{key}] {tname} lost DCR/SRF on {e.kind}"
+
+        # Norton transform on every realizable pure C_series & L_series arm (both ESL preservation and lossless S21 invariance)
+        _, s21_ref = ladder_s_params(lad_id, f_chk)
+        db_ref = 20.0 * np.log10(np.maximum(np.abs(s21_ref), 1e-12))
+        for idx, el in enumerate(lad_par.elements):
+            if el.kind not in ("C_series", "L_series"):
+                continue
+            for n_cand in (1.05, 0.95, 1.25, 0.8):
+                try:
+                    nt_par = norton_transform(lad_par, idx, n_cand, side="load")
+                    nt_id = norton_transform(lad_id, idx, n_cand, side="load")
+                except ValueError:
+                    continue
+                if el.kind == "C_series":
+                    norton_c_checked += 1
+                    # Verify exact ESL scaling on newly created series capacitor CB (n * esl_h);
+                    # if source-side CA was not absorbed into a left shunt, CA sits at idx and CB at idx+1.
+                    cb_idx = idx if nt_par.absorbed_ca else idx + 1
+                    c_arm = nt_par.ladder.elements[cb_idx]
+                    assert c_arm.kind == "C_series" and c_arm.esl_h == pytest.approx(el.esl_h * n_cand, rel=1e-12)
+                else:
+                    norton_l_checked += 1
+                assert nt_par.ladder.approx == lad_par.approx
+                for ne in nt_par.ladder.elements:
+                    if ne.kind in ("C_series", "C_shunt", "LpCp_series", "LsCs_shunt"):
+                        assert ne.esl_h > 0.0, f"[{key}] Norton(idx={idx}, n={n_cand}) dropped ESL on {ne.kind}"
+                    if ne.kind in ("L_series", "L_shunt", "LpCp_series", "LsCs_shunt"):
+                        assert ne.dcr_ohm > 0.0 and ne.srf_hz is not None
+                _, s21_nt = ladder_s_params(nt_id.ladder, f_chk)
+                db_nt = 20.0 * np.log10(np.maximum(np.abs(s21_nt), 1e-12))
+                ok = np.isfinite(db_ref) & np.isfinite(db_nt) & (db_ref > -80.0)
+                assert float(np.max(np.abs(db_ref[ok] - db_nt[ok]))) < 1e-9
+                break
+
+        # Exact SRF == 1.5 * f_max (close-to-edge warning) & SRF == 0.5 * f_max (below-edge warning) in RU GUI
+        has_ind = any(e.kind.startswith("L") for e in lad_id.elements)
+        if has_ind:
+            ru_win.ck_parasitics.setChecked(True)
+            ru_win.ck_srf.setChecked(True)
+            for srf_val, expected_ru in (
+                (1.5 * f_op, "близка к рабочей границе"),
+                (0.5 * f_op, "ниже рабочей границы"),
+            ):
+                ru_win.sp_srf.setValue(srf_val)
+                n0 = len(ru_win.log_view.toPlainText().splitlines())
+                ru_win.on_design()
+                log_srf = "\n".join(ru_win.log_view.toPlainText().splitlines()[n0:])
+                assert expected_ru in log_srf, f"[{key}] Missing RU SRF warning ({expected_ru!r}):\n{log_srf}"
+                leaks_srf = _find_ru_english_leaks(log_srf)
+                assert not leaks_srf, f"[{key}] SRF RU log leaks: {leaks_srf}"
+
+    assert lc_checked == 13
+    assert norton_c_checked >= 8 and norton_l_checked >= 3
+
+
+def test_ru_manual_edit_undo_redo_mfb_refusal_and_s11_tradeoff(ru_win):
+    """Verify RU localization of manual component edit badges, Undo/Redo transaction names,
+    Active MFB BP sane-range refusal, and Discrete Fit reflection trade-off wording."""
+    from filterbench.lc_tuning import DiscreteFitReport
+    from filterbench.pdf_report import localize_log_text
+    from filterbench.ui.component_dialog import ComponentEditResult
+
+    # 1. Passive LC manual component edit + Undo/Redo in RU mode
+    ru_win._load_example("bw5_1k")
+    row_c1 = next(r for r in ru_win._last_doc.bom if r.refdes == "C1")
+    ok = ru_win.apply_component_edit(
+        "C1", ComponentEditResult(value=row_c1.raw_value * 1.1, q_value=None, apply_all_q=False, sync_r0=False)
+    )
+    assert ok
+    assert "Ручная подстр." in ru_win.lbl_verify.text()
+    assert "Manual Tune" not in ru_win.lbl_verify.text()
+
+    n_u = len(ru_win.log_view.toPlainText().splitlines())
+    assert ru_win.undo()
+    undo_log = "\n".join(ru_win.log_view.toPlainText().splitlines()[n_u:])
+    assert "Отменено" in undo_log and "Правка C1" in undo_log
+    assert not _find_ru_english_leaks(undo_log), f"Undo RU leaks: {undo_log}"
+
+    # Trigger a real 'Parameter Change' undo entry and verify RU translation
+    ru_win.sp_cutoff.setValue(2000.0)
+    ru_win.on_design()
+    ru_win._record_undo_step("Parameter Change")
+    n_p = len(ru_win.log_view.toPlainText().splitlines())
+    assert ru_win.undo()
+    undo_param_log = "\n".join(ru_win.log_view.toPlainText().splitlines()[n_p:])
+    assert "Отменено 'Изменение параметров'" in undo_param_log
+    assert "'Parameter Change'" not in undo_param_log
+    assert not _find_ru_english_leaks(undo_param_log), f"Param undo RU leaks: {undo_param_log}"
+
+    # Verify undoing a preset load also localizes the preset title cleanly (zero English words)
+    ru_win._load_example("bw5_1k")
+    n_pr = len(ru_win.log_view.toPlainText().splitlines())
+    assert ru_win.undo()
+    undo_preset_log = "\n".join(ru_win.log_view.toPlainText().splitlines()[n_pr:])
+    assert "Отменено 'Пресет: " in undo_preset_log
+    assert "5th-order" not in undo_preset_log and "E24 parts" not in undo_preset_log
+    assert not _find_ru_english_leaks(undo_preset_log), f"Preset undo RU leaks: {undo_preset_log}"
+
+    # 2. Singly-Terminated LC manual edit badge in RU mode
+    ru_win._load_example("st_bessel5_1m")
+    row_st = next(r for r in ru_win._last_doc.bom if r.editable and r.sub_part == "primary")
+    ok_st = ru_win.apply_component_edit(
+        row_st.refdes,
+        ComponentEditResult(value=row_st.raw_value * 1.05, q_value=None, apply_all_q=False, sync_r0=False),
+    )
+    assert ok_st
+    assert "Ручная подстр. (однонагр.)" in ru_win.lbl_verify.text()
+    assert "Manual Tune" not in ru_win.lbl_verify.text()
+
+    # 3. Active MFB BP sane-range refusal localized cleanly in RU
+    mfb_raw = (
+        "Active cascade unavailable: MFB BP stage 3 (w0 = 62831.9 rad/s, Q = 25.0): "
+        "R2 = 12.5 Ω outside the sane range [100, 1e+07] at cap = 1e-08 F — "
+        "refused rather than shipped with absurd resistors; try a different --cap"
+    )
+    mfb_ru = localize_log_text(mfb_raw, "ru")
+    assert "Активный каскад недоступен:" in mfb_ru
+    assert "вне допустимого диапазона" in mfb_ru
+    assert not _find_ru_english_leaks(mfb_ru), f"MFB refusal RU leaks: {mfb_ru}"
+
+    # 4. Discrete Fit reflection trade-off localized cleanly in RU
+    ru_win._load_example("bw5_1k")
+    lad = ru_win._last_lc_ideal
+    rep = DiscreteFitReport(
+        ideal_ladder=lad, naive_ladder=lad, fitted_ladder=lad,
+        series_l="E96", series_c="E6",
+        before_pb_delta_db=6.518, after_pb_delta_db=1.384,
+        before_worst_s11_db=-6.88, after_worst_s11_db=-2.42,
+        before_notch_err_pct=1.25, after_notch_err_pct=0.10,
+        before_cost=8.832, after_cost=2.218, changes=(),
+    )
+    fit_ru = localize_log_text(rep.describe(), "ru")
+    assert "Оптимизатор ряда E (фикс. L=E96, подбор C=E6):" in fit_ru
+    assert "Худший |S11| в полосе:" in fit_ru
+    assert "компромисс по отражению: хуже на 4.46 dB ради АЧХ S21" in fit_ru
+    assert "Макс. ошибка частоты нуля:" in fit_ru
+    assert "Итоговая невязка" in fit_ru
+    assert not _find_ru_english_leaks(fit_ru), f"Discrete Fit RU leaks: {fit_ru}"

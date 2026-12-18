@@ -90,7 +90,7 @@ _PDF_RU: dict[str, str] = {
     "base_delay": "Идеал ГВЗ",
     # RF & Time page
     "smith_title": "Диаграмма Смита (R0 = {r0:g} Ω)",
-    "smith_na": "Диаграмма Смита применима к пассивным LC-цепям",
+    "smith_na": "Диаграмма Смита применима\nк пассивным LC-цепям",
     "base_s11_short": "Идеал S11",
     "polar_title": "Полярная характеристика H(jω)",
     "fir_title": "Отводы ИХ FIR ({n}, {win})",
@@ -113,6 +113,7 @@ _PDF_RU: dict[str, str] = {
     "ring_pre": " · предзвон {pre:.1f}%",
     "ring_settle": "±{pct}% устан. {val:.3g} {unit}",
     # Ringing severities
+    "sev_None (Aperiodic)": "Нет (апериодический)",
     "sev_Minimal": "Минимальный",
     "sev_Low": "Низкий",
     "sev_Moderate": "Умеренный",
@@ -154,6 +155,13 @@ _PDF_RU: dict[str, str] = {
     "bom_Notch Summer (3 OA)": "Режектор-сумматор (3 ОУ)",
     "bom_1st-Order RC LP": "RC ФНЧ 1-го порядка",
     "bom_1st-Order CR HP": "CR ФВЧ 1-го порядка",
+    "bom_Gain (inverting)": "Усиление (инверт.)",
+    "bom_Gain (noninverting)": "Усиление (неинверт.)",
+    "bom_Gain (divider)": "Усиление (делитель)",
+    "bom_Gain (unity)": "Усиление (1×)",
+    "bom_Buffered": "Буфериз.",
+    "bom_Transformed": "Трансф.",
+    "bom_Edited": "Правка",
     "bom_Ideal": "Идеал",
     "bom_Exact": "Точно",
     "bom_Unity": "1×",
@@ -229,20 +237,60 @@ def _pt(key: str, lang: str, **kwargs) -> str:
 _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     # Longest phrases first so shorter words never split longer phrases
     ("FilterBench Engineering Design Report", "Инженерный отчёт FilterBench"),
+    ("Digital IIR filter — inspect z-plane poles/zeros in Charts and CLI output in App Logs.", "Цифровой IIR-фильтр — полюсы/нули z-плоскости на вкладке «Графики», команда CLI в «Журнале»."),
+    ("Digital FIR filter — inspect impulse taps in Charts and CLI output in App Logs.", "Цифровой FIR-фильтр — отводы ИХ на вкладке «Графики», команда CLI в «Журнале»."),
+    ("Singly-terminated LC ladders apply to symmetric filters only.", "Однонагруженные LC-цепи применимы только к симметричным фильтрам."),
+    ("Asymmetrical LP·HP bandpass is an active/digital construction. Switch Topology to 'Active Op-Amp Cascade' to view its schematic.", "Асимметричный ПФ (ФНЧ·ФВЧ) реализуется активно или цифрово. Выберите «Активный каскад ОУ» для просмотра схемы."),
     ("Coupled Shunt-C LC Ladder", "LC-цепь (связ. Шунт C)"),
     ("Coupled Series-C LC Ladder", "LC-цепь (связ. Послед. C)"),
     ("Equal Inductors LC Ladder", "LC-цепь (равные L)"),
+    ("Equal-L LC Ladder", "LC-цепь (равные L)"),
     ("Singly Terminated at Load", "Одност. нагрузка (выход)"),
     ("Singly Terminated at Source", "Одност. нагрузка (вход)"),
     ("Singly Terminated (Current)", "Одност. нагрузка (ток)"),
     ("Singly Terminated", "Одност. нагрузка"),
+    ("Singly-Terminated (load)", "Однонагруж. (нагрузка)"),
+    ("Singly-Terminated (source)", "Однонагруж. (источник)"),
+    ("Singly-Terminated (current)", "Однонагруж. (ток)"),
+    ("Singly-Terminated", "Однонагруж."),
     ("Coupled Shunt-C Verified", "Связ. Шунт C проверено"),
     ("Coupled Series-C Verified", "Связ. Послед. C проверено"),
     ("Coupled Shunt-C", "Связ. Шунт C"),
     ("Coupled Series-C", "Связ. Послед. C"),
     ("Equal Inductors", "Равные индуктивности"),
+    ("Equal-L", "Равные L"),
+    ("Active Sallen-Key / Auto", "Активный Саллен–Ки / Авто"),
+    ("Active MFB (Inverting)", "Активный MFB (инвертир.)"),
+    ("Active Tow-Thomas Biquad (3 OA)", "Активный Тау–Томас (3 ОУ)"),
+    ("Active Akerberg-Mossberg (3 OA)", "Активный Акерберг–Моссберг (3 ОУ)"),
+    ("Active State-Variable SVF (3 OA)", "Активный SVF с перем. сост. (3 ОУ)"),
+    ("Sallen-Key / Auto", "Саллен–Ки / Авто"),
+    ("MFB (Inverting)", "MFB (инвертир.)"),
+    ("Tow-Thomas Biquad (3 OA)", "Тау–Томас (3 ОУ)"),
+    ("Akerberg-Mossberg (3 OA)", "Акерберг–Моссберг (3 ОУ)"),
+    ("State-Variable SVF (3 OA)", "С переменными сост. SVF (3 ОУ)"),
     ("Active Op-Amp Cascade", "Активный каскад ОУ"),
     ("Active Cascade", "Активный каскад"),
+    ("SK Low-Pass", "Саллен–Ки ФНЧ"),
+    ("SK High-Pass", "Саллен–Ки ФВЧ"),
+    ("MFB Low-Pass", "MFB ФНЧ"),
+    ("MFB Band-Pass", "MFB ПФ"),
+    ("Tow-Thomas LP", "Тау–Томас ФНЧ"),
+    ("Tow-Thomas HP", "Тау–Томас ФВЧ"),
+    ("Tow-Thomas BP", "Тау–Томас ПФ"),
+    ("Akerberg-M. LP", "Акерберг–М. ФНЧ"),
+    ("Akerberg-M. HP", "Акерберг–М. ФВЧ"),
+    ("Akerberg-M. BP", "Акерберг–М. ПФ"),
+    ("SVF LP", "SVF ФНЧ"),
+    ("SVF HP", "SVF ФВЧ"),
+    ("SVF BP", "SVF ПФ"),
+    ("Active Notch", "Активн. режектор"),
+    ("1st-Order CR HP", "CR ФВЧ 1-го пор."),
+    ("1st-Order RC LP", "RC ФНЧ 1-го пор."),
+    ("Gain (inverting)", "Усиление (инверт.)"),
+    ("Gain (noninverting)", "Усиление (неинв.)"),
+    ("Gain (divider)", "Усиление (делит.)"),
+    ("Gain (unity)", "Усиление (1×)"),
     ("LC Ladder", "LC-цепь"),
     ("ABCD Verified", "ABCD проверено"),
     ("Darlington Verified", "Дарлингтон проверено"),
@@ -258,6 +306,7 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("ideal:", "идеал:"),
     ("Discrete Fit", "Подбор E"),
     ("LC Transformed", "LC трансформ."),
+    ("Manual Tune (ST)", "Ручная подстр. (однонагр.)"),
     ("Manual Tune", "Ручная подстр."),
     ("Prototype Only (Asym BP)", "Только прототип (асимм. ПФ)"),
     ("Prototype Only", "Только прототип"),
@@ -267,6 +316,17 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("[Balanced Differential]", "[Симметричн. дифф.]"),
     ("Balanced Differential (Z/2 per rail)", "Симметричн. дифф. (Z/2 на шину)"),
     ("Balanced", "Симметричн."),
+    ("Base C =", "Базовый C ="),
+    ("E-series snapping", "Подбор ряда E"),
+    ("E-series", "ряд E"),
+    ("totals:", "итого:"),
+    ("(LP·HP cascade)", "(каскад ФНЧ·ФВЧ)"),
+    ("(band edge = -Rs point)", "(граница полосы = точка −Rs)"),
+    ("(at cutoff)", "(на частоте среза)"),
+    ("(bilinear, prewarped)", "(билинейн., с преддыск.)"),
+    ("(step-invariant)", "(инвар. ПХ)"),
+    ("(impulse-invariant)", "(инвар. ИХ)"),
+    ("asym-bandpass", "асим. ПФ"),
     ("Topology:", "Топология:"),
     ("Prototype ", "Прототип "),
     ("Realized ", "Реализ. "),
@@ -282,6 +342,8 @@ _RU_PHRASE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Butterworth", "Баттерворт"),
     ("Chebyshev II", "Чебышёв II"),
     ("Chebyshev I", "Чебышёв I"),
+    ("Chebyshev2", "Чебышёв II"),
+    ("Chebyshev1", "Чебышёв I"),
     ("Elliptic (Cauer)", "Эллиптический (Кауэр)"),
     ("Elliptic", "Эллиптический"),
     ("Bessel", "Бессель"),
@@ -362,14 +424,50 @@ _RU_LOG_TAG_MAP: dict[str, str] = {
 }
 
 
+def _ru_plural_stages(n: int) -> str:
+    n_abs = abs(int(n))
+    if n_abs % 10 == 1 and n_abs % 100 != 11:
+        return f"{n} каскад"
+    if 2 <= (n_abs % 10) <= 4 and not (12 <= (n_abs % 100) <= 14):
+        return f"{n} каскада"
+    return f"{n} каскадов"
+
+
 def _localize_phrase(text: str, lang: str) -> str:
-    """Localize known English engineering phrases for Russian PDF output."""
+    """Localize known English engineering phrases for Russian GUI and PDF output."""
     if lang != "ru" or not text:
         return text
     out = text
     for en, ru in _RU_PHRASE_REPLACEMENTS:
         if en in out:
             out = out.replace(en, ru)
+    # Active schematic stage prefix (e.g. "S1: Саллен–Ки ФНЧ" -> "К1: Саллен–Ки ФНЧ")
+    if out.startswith("S") and ": " in out[:6]:
+        out = re.sub(r"^S(\d+):\s+", r"К\1: ", out)
+    # Active schematic subtitle counts ("6 stages   10 op-amps" -> "6 каскадов   10 ОУ")
+    if "stage" in out:
+        out = re.sub(r"\b(\d+)\s+stages?\b", lambda m: _ru_plural_stages(int(m.group(1))), out)
+    if "op-amp" in out:
+        out = re.sub(r"\b(\d+)\s+op-amps?\b", r"\1 ОУ", out)
+    # Lowercase approximation & response names (e.g. from FilterSpec.describe())
+    for pat, repl in (
+        (r"\blowpass\b", "ФНЧ"),
+        (r"\bhighpass\b", "ФВЧ"),
+        (r"\bbandpass\b", "ПФ"),
+        (r"\bbandstop\b", "РФ"),
+        (r"\bbutterworth\b", "Баттерворт"),
+        (r"\bchebyshev1\b", "Чебышёв I"),
+        (r"\bchebyshev2\b", "Чебышёв II"),
+        (r"\belliptic\b", "Эллиптический"),
+        (r"\bbessel\b", "Бессель"),
+        (r"\bgaussian\b", "Гауссов"),
+        (r"\blegendre\b", "Лежандр"),
+        (r"\b(\d+)-tap windowed-sinc\b", r"\1 отв. (оконный sinc)"),
+        (r"\b([a-zA-Z0-9_-]+) window\b", r"окно \1"),
+        (r"\bcutoff\b", "срез"),
+        (r"\bedges\b", "границы"),
+    ):
+        out = re.sub(pat, repl, out)
     if "then " in out and " applied" in out:
         out = re.sub(
             r"then (.+?) applied\b",
@@ -377,6 +475,7 @@ def _localize_phrase(text: str, lang: str) -> str:
                 "затем учтены "
                 + m.group(1)
                 .replace(" & ", " и ")
+                .replace("E-series", "ряд E")
                 .replace("parasitics", "паразитные пар.")
             ),
             out,
@@ -391,14 +490,44 @@ def _localize_bom_field(text: str, lang: str) -> str:
     if direct is not None:
         return direct
     if text.startswith("Tow-Thomas "):
-        return text.replace("Tow-Thomas ", "Тоу-Томас ").replace("(3 OA)", "(3 ОУ)")
+        return (
+            text.replace("Tow-Thomas ", "Тау–Томас ")
+            .replace(" LP ", " ФНЧ ")
+            .replace(" HP ", " ФВЧ ")
+            .replace(" BP ", " ПФ ")
+            .replace("(3 OA)", "(3 ОУ)")
+        )
     if text.startswith("Akerberg-Mossberg "):
-        return text.replace("Akerberg-Mossberg ", "Акерберг-Моссберг ").replace("(3 OA)", "(3 ОУ)")
+        return (
+            text.replace("Akerberg-Mossberg ", "Акерберг–Моссберг ")
+            .replace(" LP ", " ФНЧ ")
+            .replace(" HP ", " ФВЧ ")
+            .replace(" BP ", " ПФ ")
+            .replace("(3 OA)", "(3 ОУ)")
+        )
     if text.startswith("State-Variable "):
-        return text.replace("State-Variable ", "С перем. сост. ").replace("(3 OA)", "(3 ОУ)")
+        return (
+            text.replace("State-Variable ", "SVF с перем. сост. ")
+            .replace(" LP ", " ФНЧ ")
+            .replace(" HP ", " ФВЧ ")
+            .replace(" BP ", " ПФ ")
+            .replace("(3 OA)", "(3 ОУ)")
+        )
     if text.startswith("Gain ("):
-        return text.replace("Gain (", "Усиление (")
-    return _localize_phrase(text, lang)
+        return (
+            text.replace("Gain (", "Усиление (")
+            .replace("(inverting)", "(инверт.)")
+            .replace("(noninverting)", "(неинверт.)")
+            .replace("(divider)", "(делитель)")
+            .replace("(unity)", "(1×)")
+        )
+    out = (
+        text.replace("(Edited)", "(Правка)")
+        .replace("(Xform)", "(Трансф.)")
+        .replace("(Fit·", "(Подбор·")
+        .replace("(Fit)", "(Подбор)")
+    )
+    return _localize_phrase(out, lang)
 
 
 def _localize_network_report(text: str, lang: str) -> str:
@@ -593,7 +722,7 @@ def _localize_logs(text: str, lang: str) -> str:
             if en_tag in ln:
                 ln = ln.replace(en_tag, ru_tag, 1)
                 break
-        if "Loaded preset:" in ln:
+        if "Loaded preset:" in ln or "'Preset:" in ln:
             from .presets import BUILTIN_PRESETS, BUILTIN_PRESETS_RU
             for _bp in BUILTIN_PRESETS:
                 _en_t = _bp.get("title", "")
@@ -1076,7 +1205,7 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
                 facecolor="#FFFFFF", edgecolor=_PRINT["sym"], lw=1.3, zorder=3,
             )
             ax.add_patch(box)
-            ax.text(x, y - 22, s.refdes, ha="center", va="center",
+            ax.text(x, y - 22, _localize_phrase(s.refdes, lang), ha="center", va="center",
                     fontsize=6.2, fontweight="bold", family="monospace", color=_PRINT["ink"], zorder=4)
             if s.value_str:
                 ax.text(x, y - 1, s.value_str, ha="center", va="center",
@@ -1107,10 +1236,11 @@ _BOM_COL_CHARS = [9, 16, 18, 13, 11, 4, 12, 16]
 
 
 def _wrap_bom_row(r: BOMRow, *, lang: str = "en") -> list[str]:
+    val_txt = _localize_bom_field(r.value, lang) if r.value == "Unity" else r.value
     raw = [
         r.refdes,
         _localize_bom_field(r.kind, lang),
-        r.value,
+        val_txt,
         _localize_bom_field(r.loss_q, lang),
         r.resonance,
         str(r.qty),
@@ -1200,7 +1330,7 @@ def _build_cover_and_bom_pages(data: PDFReportData, lang: str) -> list[Figure]:
                 fontsize=9.1, fontweight="bold", color=_PRINT["ink"], transform=banner.transAxes, va="center")
     if data.verify_badge:
         badge_loc = _localize_phrase(data.verify_badge, lang)
-        banner.text(0.975, 0.50, _clip_line(badge_loc, 34), fontsize=8.1, fontweight="bold",
+        banner.text(0.975, 0.50, _clip_line(badge_loc, 38), fontsize=7.9, fontweight="bold",
                     color=_PRINT["badge_fg"], ha="right", va="center",
                     bbox=dict(boxstyle="round,pad=0.35", facecolor=_PRINT["badge_bg"],
                               edgecolor="#86EFAC", lw=0.8),

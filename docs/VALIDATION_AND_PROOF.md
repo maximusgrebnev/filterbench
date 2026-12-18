@@ -169,10 +169,10 @@ Permanently enforced by `tests/test_cli_audit.py` and `tests/test_all_presets_wo
 **Goal:** Prevent English string leaks in Russian UI/logs/PDFs, Cyrillic leaks in English mode, and visual regressions (clipped axes, overlapping chart callouts, truncated widgets).
 
 **Automated RU Leak Scan:**
-1. Generate full GUI synthesis logs across all 34 built-in presets + complex states (coupled resonators, active E-series, auto-order bumps, Discrete Fit, unequal `R_S ≠ R_L`, singly-terminated, digital IIR/FIR).
-2. Pass every log through `localize_log_text(raw, "ru")`.
-3. Scan for residual ASCII English prose words (excluding the explicit technical allowlist: SI units `Hz/kHz/MHz/GHz/dB/Ω/nH/µH/mH/pF/nF/µF/ns/µs/ms`, E-series `E6..E96`, CLI flags, file extensions, and standard RF/EDA tokens like `SPICE`, `BOM`, `SRF`, `DCR`, `ESL`, `S21`, `S11`, `Optimum-L`).
-4. Verify both EN and RU PDF reports (`export_pdf_report(..., language="en" | "ru")`) render cleanly without overlapping text or missing glyphs.
+1. Generate full GUI states and synthesis logs across all 34 built-in presets + all 5 active biquad topologies + complex states (coupled resonators, active E-series, auto-order bumps, Discrete Fit, unequal `R_S ≠ R_L`, singly-terminated, digital IIR/FIR).
+2. Inspect every rendered Russian surface: schematic headers/subtitles/badges/op-amp stage boxes/empty messages, `to_svg(..., lang="ru")`, BOM table cells, verification/activity/summary banners, `H(s)/H(z)` view, Matplotlib charts, and logs passed through `localize_log_text(raw, "ru")` (`tests/test_all_presets_workflow.py`).
+3. Scan for residual ASCII English prose words (excluding the explicit technical allowlist: SI units `Hz/kHz/MHz/GHz/dB/Ω/nH/µH/mH/pF/nF/µF/ns/µs/ms`, E-series `E6..E96`, RefDes, CLI flags, file extensions, and standard RF/EDA tokens like `SPICE`, `BOM`, `SRF`, `DCR`, `ESL`, `S21`, `S11`, `MFB`, `SVF`).
+4. Verify both EN and RU PDF reports (`export_pdf_report(..., language="en" | "ru")`) render cleanly without overlapping text, English leaks in RU, Cyrillic leaks in EN, or missing glyphs.
 
 **Quick RU leak-scan recipe:**
 

@@ -8,7 +8,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
-from ..pdf_report import localize_bom_field, localize_engineering_phrase
+from ..pdf_report import localize_bom_field, localize_engineering_phrase, localize_network_report
 from ..schematic import SchematicDocument, Symbol, to_svg
 from .i18n import get_language, tr
 from .theme import DARK_PALETTE
@@ -194,14 +194,19 @@ class SchematicWidget(QWidget):
             self._hovered_symbol = hit
             if hit is not None:
                 self.setCursor(Qt.PointingHandCursor)
-                parts = [f"{hit.refdes}: {hit.value_str}" if hit.value_str else hit.refdes]
+                lang = get_language()
+                hit_ref = (
+                    localize_engineering_phrase(hit.refdes, lang)
+                    if hit.kind == "opamp_block"
+                    else hit.refdes
+                )
+                parts = [f"{hit_ref}: {hit.value_str}" if hit.value_str else hit_ref]
                 bom_match = None
                 if self._doc is not None and hit.element_index is not None:
                     for b in self._doc.bom:
                         if b.element_index == hit.element_index and b.sub_part == hit.sub_part:
                             bom_match = b
                             break
-                lang = get_language()
                 if bom_match is not None:
                     if bom_match.qty > 1:
                         qty_lbl = "Кол-во" if lang == "ru" else "Qty"
@@ -279,7 +284,7 @@ class SchematicWidget(QWidget):
             dark = bool(self._pal.get("is_dark", self._pal.get("name") == "dark"))
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(to_svg(self._doc, dark=dark), encoding="utf-8")
+        p.write_text(to_svg(self._doc, dark=dark, lang=get_language()), encoding="utf-8")
         return p
 
     def export_png(self, path: str | Path, scale: float = 2.0) -> Path:
@@ -313,7 +318,7 @@ class SchematicWidget(QWidget):
             f = QFont()
             f.setPointSize(11)
             p.setFont(f)
-            empty_txt = localize_engineering_phrase(tr(self._empty_message, lang), lang)
+            empty_txt = localize_network_report(tr(self._empty_message, lang), lang)
             p.drawText(self.rect().adjusted(24, 16, -24, -16),
                        Qt.AlignCenter | Qt.TextWordWrap,
                        empty_txt)
@@ -343,10 +348,14 @@ class SchematicWidget(QWidget):
             zoom_pct = int(round(self._zoom * 100.0))
             zoom_tag = f" ({zoom_pct}%)" if abs(self._zoom - 1.0) >= 0.01 else ""
             hint_txt = tr("Click any component to edit value / Q · Scroll or +/− to zoom")
+            hint_full = f"{hint_txt}{zoom_tag}"
+            elided_hint = p.fontMetrics().elidedText(
+                hint_full, Qt.ElideRight, max(40, self.width() - 16)
+            )
             p.drawText(
                 QRectF(8, self.height() - 20, self.width() - 16, 16),
                 Qt.AlignRight | Qt.AlignVCenter,
-                f"{hint_txt}{zoom_tag}",
+                elided_hint,
             )
         p.end()
 
@@ -440,6 +449,7 @@ class SchematicWidget(QWidget):
             p.drawEllipse(QPointF(j.x, j.y), 2.8, 2.8)
 
         # Symbols
+        lang = get_language()
         for s in doc.symbols:
             x, y, sp = s.x, s.y, s.span
             h = sp * 0.5
@@ -574,7 +584,8 @@ class SchematicWidget(QWidget):
                 p.setPen(QPen(QColor(pal["sym_color"]), 1.6))
                 p.drawRoundedRect(rect, 8.0, 8.0)
                 p.setPen(text_col); p.setFont(font_ref)
-                p.drawText(QRectF(x - bw * 0.48, y - 34, bw * 0.96, 18), Qt.AlignCenter, s.refdes)
+                op_ref = localize_engineering_phrase(s.refdes, lang)
+                p.drawText(QRectF(x - bw * 0.48, y - 34, bw * 0.96, 18), Qt.AlignCenter, op_ref)
                 if s.value_str:
                     p.setPen(text_col); p.setFont(font_val)
                     p.drawText(QRectF(x - bw * 0.48, y - 10, bw * 0.96, 18), Qt.AlignCenter, s.value_str)
@@ -583,7 +594,6 @@ class SchematicWidget(QWidget):
                     p.drawText(QRectF(x - bw * 0.48, y + 12, bw * 0.96, 20), Qt.AlignCenter, s.extra_str)
 
         # Annotations
-        lang = get_language()
         for a in doc.annotations:
             if not draw_header and a.role in ("title", "subtitle"):
                 continue

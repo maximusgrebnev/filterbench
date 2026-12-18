@@ -99,7 +99,7 @@ derivations — no balanced-circuit model yet.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -358,9 +358,7 @@ def _norton_load_side(lad: LCLadder, index: int, n: float):
         right.insert(0, LCElement(shunt_kind, cc, **_branch_kw(n * n / (1.0 - n))))
 
     new_els = left + [LCElement(el.kind, cb, **_branch_kw(n))] + right
-    new_lad = LCLadder(new_els, lad.r_source, lad.r_load * k,
-                       lad.cutoff_hz, lad.order, lad.response, lad.band,
-                       balanced=lad.balanced, approx=lad.approx)
+    new_lad = replace(lad, elements=new_els, r_load=lad.r_load * k)
     return new_lad, ca, cb, cc, absorbed_ca, absorbed_cc
 
 
@@ -396,16 +394,20 @@ def norton_transform(ladder: LCLadder, index: int, ratio: float, *,
         return NortonTransform(new_lad, ca, cb, cc, a_ca, a_cc)
 
     # side == "source": reverse → transform at the mirrored index → reverse.
-    rev = LCLadder(list(reversed(ladder.elements)),
-                   ladder.r_load, ladder.r_source,
-                   ladder.cutoff_hz, ladder.order, ladder.response,
-                   ladder.band, balanced=ladder.balanced, approx=ladder.approx)
+    rev = replace(
+        ladder,
+        elements=list(reversed(ladder.elements)),
+        r_source=ladder.r_load,
+        r_load=ladder.r_source,
+    )
     rev_lad, ca, cb, cc, a_ca, a_cc = _norton_load_side(
         rev, len(ladder.elements) - 1 - index, n)
-    new_lad = LCLadder(list(reversed(rev_lad.elements)),
-                       rev_lad.r_load, rev_lad.r_source,
-                       rev_lad.cutoff_hz, rev_lad.order, rev_lad.response,
-                       rev_lad.band, balanced=ladder.balanced, approx=ladder.approx)
+    new_lad = replace(
+        rev_lad,
+        elements=list(reversed(rev_lad.elements)),
+        r_source=rev_lad.r_load,
+        r_load=rev_lad.r_source,
+    )
     return NortonTransform(new_lad, ca, cb, cc, a_ca, a_cc)
 
 
@@ -484,9 +486,7 @@ def pi_to_t(ladder: LCLadder, index: int) -> LCLadder:
                   LCElement(f"{family}_shunt", g_val, **q_kw),
                   LCElement(f"{family}_series", r_val, **q_kw)]
                + ladder.elements[index + 3:])
-    return LCLadder(new_els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
+    return replace(ladder, elements=new_els)
 
 
 def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
@@ -519,9 +519,7 @@ def t_to_pi(ladder: LCLadder, index: int) -> LCLadder:
                   LCElement(f"{family}_series", b_val, **q_kw),
                   LCElement(f"{family}_shunt", c_val, **q_kw)]
                + ladder.elements[index + 3:])
-    return LCLadder(new_els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
+    return replace(ladder, elements=new_els)
 
 
 # ---------------------------------------------------------------------------
@@ -622,9 +620,7 @@ def split_element(ladder: LCLadder, index: int, count: int) -> LCLadder:
         )
 
     new_els = ladder.elements[:index] + copies + ladder.elements[index + 1:]
-    return LCLadder(new_els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
+    return replace(ladder, elements=new_els)
 
 
 def scale_impedance(ladder: LCLadder, k: float) -> LCLadder:
@@ -641,9 +637,12 @@ def scale_impedance(ladder: LCLadder, k: float) -> LCLadder:
         raise ValueError(f"scale_impedance: k must be positive and finite, "
                          f"got {k!r}")
     new_els = [_scaled_element(e, kf) for e in ladder.elements]
-    return LCLadder(new_els, ladder.r_source * kf, ladder.r_load * kf,
-                    ladder.cutoff_hz, ladder.order, ladder.response,
-                    ladder.band, balanced=ladder.balanced, approx=ladder.approx)
+    return replace(
+        ladder,
+        elements=new_els,
+        r_source=ladder.r_source * kf,
+        r_load=ladder.r_load * kf,
+    )
 
 
 def scale_frequency(ladder: LCLadder, k: float) -> LCLadder:
@@ -675,6 +674,9 @@ def scale_frequency(ladder: LCLadder, k: float) -> LCLadder:
     ]
     band = ((ladder.band[0] * kf, ladder.band[1] * kf)
             if ladder.band is not None else None)
-    return LCLadder(new_els, ladder.r_source, ladder.r_load,
-                    ladder.cutoff_hz * kf, ladder.order, ladder.response,
-                    band, balanced=ladder.balanced, approx=ladder.approx)
+    return replace(
+        ladder,
+        elements=new_els,
+        cutoff_hz=ladder.cutoff_hz * kf,
+        band=band,
+    )

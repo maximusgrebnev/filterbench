@@ -663,7 +663,11 @@ _FTYPE_CHART_RU: dict[str, str] = {
 
 _IIR_METHOD_RU: dict[str, str] = {
     "bilinear": "билинейн., предыскаж.",
-    "impulse_invariant": "импульсно-инвар.",
+    "impulse-invariant": "инвар. ИХ",
+    "impulse_invariant": "инвар. ИХ",
+    "step-invariant": "инвар. ПХ (ZOH)",
+    "step_invariant": "инвар. ПХ (ZOH)",
+    "matched-z": "matched-z",
     "matched_z": "matched-z",
 }
 
@@ -3765,8 +3769,9 @@ class FilterBenchWindow(QMainWindow):
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
-                self.lbl_verify.setText(v_lbl)
-                self.lbl_verify.setToolTip(badge)
+                self._raw_verify_badge = v_lbl
+                self.lbl_verify.setText(localize_engineering_phrase(v_lbl, self._language))
+                self.lbl_verify.setToolTip(localize_engineering_phrase(badge, self._language))
                 self._sync_bom_variant_ui()
                 self._update_activity_pill()
                 self._update_info_label_analog()
@@ -3780,7 +3785,8 @@ class FilterBenchWindow(QMainWindow):
                 self._last_doc = doc
                 self.schematic_view.set_document(doc)
                 self._populate_bom(doc)
-                self.lbl_verify.setText(badge)
+                self._raw_verify_badge = badge
+                self.lbl_verify.setText(localize_engineering_phrase(badge, self._language))
             self._set_pending_synthesis(False)
             self._current_snapshot = self._capture_snapshot(snap.get("label", "Edit"))
         finally:
@@ -4765,13 +4771,27 @@ class FilterBenchWindow(QMainWindow):
         import csv as _csv
         import io as _io
 
+        lang = self._language
         buf = _io.StringIO()
         w = _csv.writer(buf)
-        w.writerow(["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Delta / Status"])
+        if lang == "ru":
+            w.writerow([tr(h, lang) for h in _BOM_HEADERS_EN])
+        else:
+            w.writerow(["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Delta / Status"])
         for r in self._last_doc.bom:
-            w.writerow([r.refdes, r.kind, r.value, r.loss_q, r.resonance, r.qty, r.ideal_value, r.delta_status])
+            val_txt = localize_bom_field(r.value, lang) if r.value == "Unity" else r.value
+            w.writerow([
+                r.refdes,
+                localize_bom_field(r.kind, lang),
+                val_txt,
+                localize_bom_field(r.loss_q, lang),
+                r.resonance,
+                r.qty,
+                r.ideal_value,
+                localize_bom_field(r.delta_status, lang),
+            ])
         QApplication.clipboard().setText(buf.getvalue())
-        self.show_toast(tr("Copied BOM CSV to clipboard", self._language))
+        self.show_toast(tr("Copied BOM CSV to clipboard", lang))
 
     def _ideal_value_for_bom(self, row: BOMRow) -> float | None:
         lad = self._last_lc_ideal
@@ -4814,15 +4834,17 @@ class FilterBenchWindow(QMainWindow):
             default_sync = True
 
         extra_hint = ""
+        row_kind_loc = localize_bom_field(row.kind, self._language)
         if is_active and row.sub_part == "active_cap":
             extra_hint = tr(
                 "Editing the stage capacitor updates Active Base Cap in the Left Panel and "
                 "re-scales all stage resistors while preserving exact prototype poles & zeros.",
                 self._language,
             )
-            kind_lbl = f"{row.kind} — Base Capacitor"
+            base_cap_lbl = "Базовый конденсатор" if self._language == "ru" else "Base Capacitor"
+            kind_lbl = f"{row_kind_loc} — {base_cap_lbl}"
         else:
-            kind_lbl = row.kind
+            kind_lbl = row_kind_loc
 
         q_lbl = tr("Inductor Q_L" if row.unit == "H" else "Capacitor Q_C", self._language)
         dlg = ComponentEditDialog(
@@ -5007,7 +5029,8 @@ class FilterBenchWindow(QMainWindow):
             self.schematic_view.set_document(doc)
             self._populate_bom(doc)
             self._set_pending_synthesis(False)
-            self.lbl_verify.setText(badge)
+            self._raw_verify_badge = badge
+            self.lbl_verify.setText(localize_engineering_phrase(badge, self._language))
             self._sync_bom_variant_ui()
             self._update_activity_pill()
             self._update_info_label_analog()
@@ -5052,7 +5075,8 @@ class FilterBenchWindow(QMainWindow):
             self.schematic_view.set_document(doc)
             self._populate_bom(doc)
             self._set_pending_synthesis(False)
-            self.lbl_verify.setText(badge)
+            self._raw_verify_badge = badge
+            self.lbl_verify.setText(localize_engineering_phrase(badge, self._language))
             self._mark_dirty()
             self._append_log("EDIT", f"{row.refdes}: {old_str} -> {new_str} (Singly-Terminated LC updated)")
             self._record_undo_step(f"Edit {row.refdes}")
@@ -6079,7 +6103,9 @@ class FilterBenchWindow(QMainWindow):
         self._on_tab_changed(self.tabs.currentIndex())
         self._set_pending_synthesis(self._pending_synthesis)
         if not self._pending_synthesis and self._raw_verify_badge:
-            self.lbl_verify.setText(localize_engineering_phrase(self._raw_verify_badge, lang))
+            loc_badge = localize_engineering_phrase(self._raw_verify_badge, lang)
+            self.lbl_verify.setText(loc_badge)
+            self.lbl_verify.setToolTip(loc_badge)
         self._sync_undo_ui()
         self._sync_bom_variant_ui()
         self._update_preset_actions()
@@ -6620,10 +6646,11 @@ class FilterBenchWindow(QMainWindow):
         lang = self._language
         self.bom_table.setRowCount(len(doc.bom))
         for r, row in enumerate(doc.bom):
+            val_txt = localize_bom_field(row.value, lang) if row.value == "Unity" else row.value
             cols = (
                 row.refdes,
                 localize_bom_field(row.kind, lang),
-                row.value,
+                val_txt,
                 localize_bom_field(row.loss_q, lang),
                 row.resonance,
                 str(row.qty),
@@ -7224,7 +7251,7 @@ class FilterBenchWindow(QMainWindow):
                                 f"Warning: inductor SRF ({format_si(srf_v, 'Hz', 3)}) is below operating "
                                 f"edge ({format_si(f_op_hi, 'Hz', 3)}) — inductors behave capacitively above SRF"
                             )
-                        elif srf_v < 1.5 * f_op_hi:
+                        elif srf_v <= 1.5 * f_op_hi:
                             extra_notes.append(
                                 f"Warning: inductor SRF ({format_si(srf_v, 'Hz', 3)}) is close to operating "
                                 f"edge ({format_si(f_op_hi, 'Hz', 3)}) — self-resonance will significantly shift response"
@@ -7486,7 +7513,9 @@ class FilterBenchWindow(QMainWindow):
 
             self._raw_verify_badge = self.lbl_verify.text()
             if self._language == "ru":
-                self.lbl_verify.setText(localize_engineering_phrase(self._raw_verify_badge, "ru"))
+                loc_badge = localize_engineering_phrase(self._raw_verify_badge, "ru")
+                self.lbl_verify.setText(loc_badge)
+                self.lbl_verify.setToolTip(loc_badge)
             self._redraw_plots()
             if self._last_ringing is not None:
                 self._append_log("RINGING", self._last_ringing.short_summary(), details=self._last_ringing.describe())
@@ -8058,7 +8087,9 @@ class FilterBenchWindow(QMainWindow):
             proto=self._last_proto,
             default_f1_hz=max(1e-3, f1),
             default_f2_hz=max(f1 * 1.1, f2),
-            filter_title=spec.describe(),
+            filter_title=(
+                _format_spec_summary_ru(spec) if self._language == "ru" else spec.describe()
+            ),
             palette=self._pal,
             parent=self,
         )
@@ -8430,7 +8461,11 @@ class FilterBenchWindow(QMainWindow):
             self.on_design()
             self._mark_dirty()
             self._record_undo_step(f"Zero Seq {self._zero_order}")
-            self.show_toast(f"Applied zero sequence {self._zero_order}")
+            self.show_toast(
+                f"Применён порядок нулей {self._zero_order}"
+                if self._language == "ru"
+                else f"Applied zero sequence {self._zero_order}"
+            )
 
     def _on_open_lc_transforms(self) -> None:
         if self._last_lc_real is None:
