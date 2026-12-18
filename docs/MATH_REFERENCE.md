@@ -6,12 +6,12 @@ This document catalogs every mathematical formulation, normalization convention,
 
 ## 1. Analog Prototype Approximations (`core/`)
 
-All normalized low-pass prototypes operate in $\omega_n = \omega / \omega_c$ with cutoff $\omega_c = 2\pi f_c$ and strictly left-half-plane poles $\operatorname{Re}(p_k) < 0$.
+All normalized low-pass prototypes operate in $\omega_n = \omega / \omega_c$ with cutoff $\omega_c = 2\pi f_c$ and strictly left-half-plane poles $\mathrm{Re}(p_k) < 0$.
 
 | Family | Squared Magnitude $\|H(j\omega)\|^2$ | Band-Edge Convention at $\omega = 1$ | Key Numerical Notes & Limits |
 |---|---|---|---|
 | **Butterworth** | $\dfrac{1}{1 + \omega^{2N}}$ | $-3.0103\text{ dB}$ ($1/\sqrt{2}$) | Poles on left unit semicircle $p_k = e^{j\pi(2k+N-1)/(2N)}$ |
-| **Chebyshev I** | $\dfrac{1}{1 + \varepsilon^2 T_N^2(\omega)}$, $\varepsilon = \sqrt{10^{R_p/10}-1}$ | $-R_p\text{ dB}$ | Poles on ellipse $p_k = -\sinh\beta\sin\theta_k + j\cosh\beta\cos\theta_k$, $\beta = \frac{1}{N}\operatorname{asinh}(1/\varepsilon)$; even-$N$ DC gain $= 1/\sqrt{1+\varepsilon^2}$ |
+| **Chebyshev I** | $\dfrac{1}{1 + \varepsilon^2 T_N^2(\omega)}$, $\varepsilon = \sqrt{10^{R_p/10}-1}$ | $-R_p\text{ dB}$ | Poles on ellipse $p_k = -\sinh\beta\sin\theta_k + j\cosh\beta\cos\theta_k$, $\beta = \frac{1}{N}\mathrm{asinh}(1/\varepsilon)$; even-$N$ DC gain $= 1/\sqrt{1+\varepsilon^2}$ |
 | **Chebyshev II** | $\dfrac{1}{1 + \left[\varepsilon_s^2 T_N^2(1/\omega)\right]^{-1}}$, $\varepsilon_s = (10^{R_s/10}-1)^{-1/2}$ | **$-R_s\text{ dB}$** (SciPy convention) | Finite $j\omega$ stopband zeros $\omega_{z,k} = \sec\frac{(2k-1)\pi}{2N}$; maximally flat passband |
 | **Elliptic (Cauer)** | $\dfrac{1}{1 + \varepsilon^2 R_N^2(\xi, \omega)}$ | $-R_p\text{ dB}$ | Jacobi elliptic rational function $R_N$; equiripple in both passband ($R_p$) and stopband ($R_s$); $\lfloor N/2 \rfloor$ finite stopband $j\omega$ zeros |
 | **Bessel–Thomson** | $H(s) = \dfrac{\theta_N(0)}{\theta_N(s / \omega_{3\text{dB}})}$ | $-3.0103\text{ dB}$ (`norm='mag'`) | Reverse Bessel polynomial $\theta_N(s)$; maximally flat group delay; **explicit core guard at $N \le 26$** (`np.roots` loses roots above $N=26$ due to $(2N-1)!!$ coefficient spread) |
@@ -99,7 +99,7 @@ Cauer method-I continued-fraction expansion of the even/odd split of the normali
 | Mode (`--st`) | Port Terminations | Defining Transfer Metric | Structural Notes |
 |---|---|---|---|
 | `load` | $R_S = 0$, $R_L = R_0$ | $H(s) = V_{\text{out}}/V_{\text{src}} = 1/(A + B/R_0)$ | Starts series (voltage source absorbs input shunt) |
-| `source` | $R_S = R_0$, $R_L = \infty$ | $H(s) = V_{\text{out}}/V_{\text{src}} = 1/(A + R_0 C)$ | Exact mirror: $g_{\text{source}} = \operatorname{reverse}(g_{\text{load}})$ |
+| `source` | $R_S = R_0$, $R_L = \infty$ | $H(s) = V_{\text{out}}/V_{\text{src}} = 1/(A + R_0 C)$ | Exact mirror: $g_{\text{source}} = \mathrm{reverse}(g_{\text{load}})$ |
 | `current` | $R_S = \infty$, $R_L = R_0$ | $Z_t(s) = V_{\text{out}}/I_{\text{src}} = 1/(C + D/R_0)$ | **Exact $J$-dual of `load`:** identical $g$-table, dualized element kinds, always starts shunt; $Z_t(s) \equiv R_0 H_{\text{load}}(s)$ commutes with BP/BS transforms |
 
 - **DC Theorem:** Lossless LC ladders satisfy $\text{ABCD}(0) = I \implies |H(0)| = 1$. Therefore even-order singly-terminated Chebyshev I (demanding $1/\sqrt{1+\varepsilon^2} < 1$) is structurally impossible and refused.
@@ -141,7 +141,7 @@ All transforms preserve $G_T(f)$ to `< 1e-10 dB` and propagate/scale parasitic f
 
 ### 4.1 Verified Stage Topologies
 
-Every 2nd-order complex pole pair $(p, p^*)$ has natural frequency $\omega_0 = |p|$ and quality factor $Q = \frac{\omega_0}{-2\operatorname{Re}(p)}$:
+Every 2nd-order complex pole pair $(p, p^*)$ has natural frequency $\omega_0 = |p|$ and quality factor $Q = \frac{\omega_0}{-2\mathrm{Re}(p)}$:
 
 | Topology | Realizable Responses | Key Design Equations & Constraints |
 |---|---|---|
@@ -170,7 +170,7 @@ Every 2nd-order complex pole pair $(p, p^*)$ has natural frequency $\omega_0 = |
 |---|---|---|
 | **`bilinear`** (default) | $s = 2 f_s \dfrac{1 - z^{-1}}{1 + z^{-1}}$, prewarped $\Omega = 2 f_s \tan\!\left(\dfrac{\pi f}{f_s}\right)$ | Preserves exact magnitude at prewarped edges; zero aliasing; maps full $j\omega$ axis onto unit circle |
 | **`impulse-invariant`** | $H_a(s) = k + \sum_i \frac{r_i}{s - p_i} \mapsto k + \sum_i \frac{r_i T}{1 - e^{p_i T} z^{-1}}$ | Sample-exact $h_d[n] = T\cdot h_a(nT)$; refuses Nyquist edges ($\ge f_s/2$) and repeated poles |
-| **`step-invariant`** (ZOH) | $H_d(z) = (1 - z^{-1})\,\mathcal{Z}\!\left\{\mathcal{L}^{-1}\!\left[\frac{H_a(s)}{s}\right]\Big|_{t=nT}\right\}$ | Sample-exact step response $s_d[n] = s_a(nT)$; uses custom degree-safe SOS sectionizer (avoiding SciPy `zpk2sos` degree-short bug) |
+| **`step-invariant`** (ZOH) | $H_d(z) = (1 - z^{-1})\,\mathcal{Z}\!\left\{\mathcal{L}^{-1}\!\left[\frac{H_a(s)}{s}\right]\Big\vert_{t=nT}\right\}$ | Sample-exact step response $s_d[n] = s_a(nT)$; uses custom degree-safe SOS sectionizer (avoiding SciPy `zpk2sos` degree-short bug) |
 | **`matched-z`** | $z_k = e^{s_k T}$ for every finite pole & zero | Maps singularities directly; normalizes gain to match analog peak at a disclosed `gain_anchor_hz` |
 
 ### 5.2 Windowed-Sinc Linear-Phase FIR (`design_fir`)

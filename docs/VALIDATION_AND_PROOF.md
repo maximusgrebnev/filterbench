@@ -17,7 +17,7 @@ Every verification test or audit in FilterBench follows five axioms:
 2. **Physical-Law Axiom:** Every passive realization must obey physics across the full sweep:
    - **Passivity:** $|S_{11}(f)|^2 + |S_{21}(f)|^2 \le 1 + 10^{-9}$ (equality $= 1 \pm 10^{-9}$ when lossless).
    - **Reciprocity:** $S_{12}(f) = S_{21}(f)$.
-   - **Causality / Stability:** All analog poles strictly in LHP ($\operatorname{Re}(p_k) < 0$); all digital IIR poles strictly inside the unit circle ($|p_k| < 1$).
+   - **Causality / Stability:** All analog poles strictly in LHP ($\mathrm{Re}(p_k) < 0$); all digital IIR poles strictly inside the unit circle ($|p_k| < 1$).
    - **Limiting Continuity:** $Q \to \infty$, $\text{DCR/ESL} \to 0$, $\text{SRF} \to \infty$, and $\text{tol} \to 0\%$ must continuously recover the exact ideal baseline.
 3. **Non-Decorative Gate Axiom (Tamper Testing):** A verification gate is only trusted once a companion *negative test* proves it catches real defects — e.g., perturbing one element by `+1%`, applying a resonance-preserving tamper (`L × 1.01, C ÷ 1.01`), forcing an invalid termination, or tampering an exported SPICE resistor MUST trigger a loud failure.
 4. **Honest-Refusal Axiom:** Structural impossibilities (even-order doubly-terminated lossless Elliptic/Cheb-II LC ladders, even-order singly-terminated Chebyshev-I, Nyquist exceedance, repeated poles in sampled transforms) and measured float64 conditioning ceilings (`N > 33` ST Cheb-I, `N > 26` Bessel, `N > 21` ST Bessel, `N > 19` ST Gaussian, `N > 25` ST Legendre) MUST raise explicit exceptions citing the theorem or measured degradation curve — never silently clip or substitute another filter.
@@ -126,7 +126,7 @@ PY
 | **Digital IIR (`impulse-invariant` / `step-invariant`)** | Pointwise time-domain match: $h_d[n] = c \cdot h_a(nT)$ and $s_d[n] = s_a(nT)$ (`sosfilt`) | `< 1e-12` | `test_digital.py`, `test_cli_audit.py` |
 | **Digital FIR (Windowed-Sinc)** | `scipy.signal.firwin` tap-by-tap comparison + symmetric linear phase | `< 1e-12` | `test_digital.py`, `test_cli_audit.py` |
 | **Impedance Matching (L / Pi / T)** | Direct complex impedance evaluation $\|Z_{\text{in}}(f_0) - R_S\|$ | `< 1e-10 Ω` | `test_matching.py` |
-| **All-Pass & Delay Equalizers** | Unit magnitude $\||H(j\omega)| - 1\|$ + analytic $\tau(\omega_0) = 4Q/\omega_0$ | `< 1e-12` | `test_allpass.py`, `test_delayeq.py` |
+| **All-Pass & Delay Equalizers** | Unit magnitude $\vert \vert H(j\omega)\vert - 1\vert$ + analytic $\tau(\omega_0) = 4Q/\omega_0$ | `< 1e-12` | `test_allpass.py`, `test_delayeq.py` |
 | **Time Domain & Ringing Metrics** | Step final value = DC gain; `ringing_cycles == settle_duration / T_ring`; aperiodic 0% 1st lobe | `< 1e-4` (grid) / exact formula match | `test_readout.py`, `test_audit_regressions.py` |
 | **Touchstone `.s2p` Export/Import** | Asymmetric even-$N$ ladder ($S_{11} \neq S_{22}$) write → read round-trip; column-major order | `< 1e-9` | `test_touchstone.py`, `test_exports.py` |
 
