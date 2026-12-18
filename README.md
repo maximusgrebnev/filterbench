@@ -1,8 +1,10 @@
 # FilterBench
 
-**Multi-Domain Filter Synthesis, Analysis & Verification Suite** — open-source
-desktop & CLI workbench for passive LC, active op-amp, RF matching, and digital
-IIR/FIR filters.
+**Electronic Filter Synthesis & Analog/RF EDA Workbench** — open-source
+desktop & CLI tool for passive LC ladders, active op-amp SPICE circuits, RF
+impedance matching, and digital IIR/FIR signal processing.
+
+**Website:** https://filterbench.org · **Releases:** [v0.1.4 Downloads](https://github.com/maximusgrebnev/filterbench/releases/latest) · **Docs:** [Documentation Bundle](docs/README.md) · **Roadmap:** [v0.2 → v1.0](docs/ROADMAP.md) · **License:** [Apache-2.0](LICENSE)
 
 > **Engineering contract:** every synthesized circuit is *self-verifying* —
 > passive LC ladders (doubly- and singly-terminated) are re-analyzed through an

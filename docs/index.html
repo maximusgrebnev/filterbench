@@ -3,13 +3,50 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FilterBench — RF, Analog &amp; Digital Filter Synthesis Workbench</title>
-<meta name="description" content="Open-source, self-verifying multi-domain filter synthesis workbench for passive LC ladders, active op-amp cascades, RF impedance matching, and digital IIR/FIR filters.">
-<meta property="og:title" content="FilterBench — Self-Verifying Multi-Domain Filter Synthesis">
-<meta property="og:description" content="Passive LC ladders, active op-amp cascades, RF impedance matching, and digital IIR/FIR filters — verified via ABCD chain-matrix &amp; linear-AC MNA SPICE simulation.">
+<title>FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Workbench</title>
+<meta name="description" content="Open-source electronic filter synthesis and Analog &amp; RF filter design EDA tool for passive LC ladders, active op-amp SPICE circuits, impedance matching, and digital IIR/FIR signal processing — self-verified via ABCD and MNA.">
+<meta name="keywords" content="FilterBench, electronic filter synthesis, analog filter design, RF filter design, EDA tool, passive LC ladder, active op-amp filter, SPICE MNA, digital IIR FIR, Touchstone s2p, signal processing">
+<meta name="robots" content="index, follow">
+<meta property="og:site_name" content="FilterBench">
+<meta property="og:title" content="FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Tool">
+<meta property="og:description" content="Open-source EDA workbench for passive LC ladders, active op-amp SPICE cascades, RF impedance matching, and digital IIR/FIR filter design — verified via ABCD chain-matrix &amp; linear-AC MNA simulation.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://filterbench.org/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Tool">
+<meta name="twitter:description" content="Self-verifying open-source EDA workbench for passive LC, active op-amp SPICE, RF matching, and digital IIR/FIR filters.">
 <link rel="canonical" href="https://filterbench.org/">
+<link rel="alternate" hreflang="en" href="https://filterbench.org/?lang=en">
+<link rel="alternate" hreflang="ru" href="https://filterbench.org/?lang=ru">
+<link rel="alternate" hreflang="x-default" href="https://filterbench.org/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "FilterBench",
+  "alternateName": "FilterBench Electronic Filter Synthesis EDA Workbench",
+  "applicationCategory": "EngineeringApplication",
+  "applicationSubCategory": "Electronic Design Automation (EDA)",
+  "operatingSystem": "macOS, Windows, Linux",
+  "softwareVersion": "0.1.4",
+  "url": "https://filterbench.org/",
+  "downloadUrl": "https://github.com/maximusgrebnev/filterbench/releases/latest",
+  "codeRepository": "https://github.com/maximusgrebnev/filterbench",
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "description": "Open-source electronic filter synthesis and Analog & RF filter design EDA tool for passive LC ladders, active op-amp SPICE circuits, RF impedance matching, and digital IIR/FIR signal processing.",
+  "keywords": "electronic filter synthesis, analog filter design, RF filter design, EDA tool, passive LC ladder, active op-amp filter, SPICE, Touchstone s2p, IIR, FIR, signal processing",
+  "author": {
+    "@type": "Person",
+    "name": "Max Grebnev",
+    "url": "https://github.com/maximusgrebnev"
+  },
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  }
+}
+</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='25' y1='25' x2='231' y2='231' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%232D2D2F'/%3E%3Cstop offset='100%25' stop-color='%23111113'/%3E%3C/linearGradient%3E%3CclipPath id='sq'%3E%3Crect x='25' y='25' width='206' height='206' rx='46'/%3E%3C/clipPath%3E%3C/defs%3E%3Crect x='25' y='25' width='206' height='206' rx='46' fill='url(%23bg)'/%3E%3Cg clip-path='url(%23sq)'%3E%3Cpath d='M26 110 C64 110,88 104,114 74 C130 56,146 56,159 80 C174 108,192 146,230 151 L230 170 C190 166,170 128,152 98 C142 82,130 82,116 97 C89 125,64 129,26 129 Z' fill='%23F3F4F6'/%3E%3Cpath d='M26 132 C64 132,89 127,116 99 C130 84,142 84,152 100 C170 130,190 168,230 172 L230 189 C188 186,166 149,148 121 C138 106,128 106,114 120 C87 147,62 151,26 151 Z' fill='%23D1D5DB'/%3E%3Cpath d='M26 154 C62 154,87 149,114 122 C128 108,138 108,148 123 C166 151,188 188,229 191 L224 205 C184 202,160 168,142 143 C133 130,123 130,110 142 C83 167,58 171,26 171 Z' fill='%239CA3AF'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 (function () {
@@ -1131,8 +1168,8 @@ footer {
 <script>
 (function () {
   var TITLES = {
-    en: 'FilterBench — RF, Analog & Digital Filter Synthesis Workbench',
-    ru: 'FilterBench — Среда синтеза ВЧ, аналоговых и цифровых фильтров'
+    en: 'FilterBench — Electronic Filter Synthesis & Analog/RF EDA Workbench',
+    ru: 'FilterBench — САПР синтеза электронных, ВЧ, аналоговых и цифровых фильтров'
   };
   var COMMANDS = {
     lc: 'filterbench design --approx elliptic --type lowpass --order 7 --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-dcr 0.01 --lc-srf 500e6 --lc-esl 50e-12 --lc-eseries-l E24 --lc-eseries-c E24 --lc-s2p out/lpf58.s2p --lc-spice out/lpf58.cir',
