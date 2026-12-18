@@ -3,18 +3,25 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Workbench</title>
-<meta name="description" content="Open-source electronic filter synthesis and Analog &amp; RF filter design EDA tool for passive LC ladders, active op-amp SPICE circuits, impedance matching, and digital IIR/FIR signal processing — self-verified via ABCD and MNA.">
+<title>FilterBench — Electronic Filter Synthesis &amp; RF EDA Tool</title>
+<meta name="description" content="Open-source electronic filter synthesis &amp; analog/RF EDA tool: passive LC ladders, active op-amp SPICE, matching &amp; IIR/FIR — ABCD &amp; MNA verified.">
 <meta name="keywords" content="FilterBench, electronic filter synthesis, analog filter design, RF filter design, EDA tool, passive LC ladder, active op-amp filter, SPICE MNA, digital IIR FIR, Touchstone s2p, signal processing">
 <meta name="robots" content="index, follow">
 <meta property="og:site_name" content="FilterBench">
-<meta property="og:title" content="FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Tool">
-<meta property="og:description" content="Open-source EDA workbench for passive LC ladders, active op-amp SPICE cascades, RF impedance matching, and digital IIR/FIR filter design — verified via ABCD chain-matrix &amp; linear-AC MNA simulation.">
+<meta property="og:title" content="FilterBench — Electronic Filter Synthesis &amp; RF EDA Tool">
+<meta property="og:description" content="Open-source analog/RF &amp; digital filter EDA: passive LC, active SPICE, matching &amp; IIR/FIR — ABCD &amp; MNA self-verified.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://filterbench.org/">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Tool">
-<meta name="twitter:description" content="Self-verifying open-source EDA workbench for passive LC, active op-amp SPICE, RF matching, and digital IIR/FIR filters.">
+<meta property="og:image" content="https://filterbench.org/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Workbench with 7th-order Elliptic LC ladder and S21/S11 Bode plot">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="FilterBench — Electronic Filter Synthesis &amp; RF EDA Tool">
+<meta name="twitter:description" content="Open-source analog/RF &amp; digital filter EDA: passive LC, active SPICE, matching &amp; IIR/FIR — ABCD &amp; MNA self-verified.">
+<meta name="twitter:image" content="https://filterbench.org/og-card.png">
+<meta name="twitter:image:alt" content="FilterBench — Electronic Filter Synthesis &amp; Analog/RF EDA Workbench">
 <link rel="canonical" href="https://filterbench.org/">
 <link rel="alternate" hreflang="en" href="https://filterbench.org/?lang=en">
 <link rel="alternate" hreflang="ru" href="https://filterbench.org/?lang=ru">
@@ -30,6 +37,7 @@
   "operatingSystem": "macOS, Windows, Linux",
   "softwareVersion": "0.1.4",
   "url": "https://filterbench.org/",
+  "image": "https://filterbench.org/og-card.png",
   "downloadUrl": "https://github.com/maximusgrebnev/filterbench/releases/latest",
   "codeRepository": "https://github.com/maximusgrebnev/filterbench",
   "license": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -1168,8 +1176,8 @@ footer {
 <script>
 (function () {
   var TITLES = {
-    en: 'FilterBench — Electronic Filter Synthesis & Analog/RF EDA Workbench',
-    ru: 'FilterBench — САПР синтеза электронных, ВЧ, аналоговых и цифровых фильтров'
+    en: 'FilterBench — Electronic Filter Synthesis & RF EDA Tool',
+    ru: 'FilterBench — САПР электронных, ВЧ и цифровых фильтров'
   };
   var COMMANDS = {
     lc: 'filterbench design --approx elliptic --type lowpass --order 7 --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-dcr 0.01 --lc-srf 500e6 --lc-esl 50e-12 --lc-eseries-l E24 --lc-eseries-c E24 --lc-s2p out/lpf58.s2p --lc-spice out/lpf58.cir',
