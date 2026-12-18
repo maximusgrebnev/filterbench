@@ -164,6 +164,15 @@ FilterBench supports native Linux packaging (Ubuntu/Debian/Fedora/Arch, X11 & Wa
 - **Data persistence:** Extracted portable tarballs store `settings.json`, `presets.json`, and Matplotlib caches inside `FilterBench_Data/` beside the binary; `.AppImage` builds store user data persistently under `~/.filterbench/` and `~/.cache/filterbench/` across upgrades.
 - **Automated Cloud Build (from macOS/Windows):** trigger the GitHub Actions workflow [.github/workflows/build-linux.yml](.github/workflows/build-linux.yml) (`Run workflow` or push a `v*` tag) to build and smoke-test Linux x86_64 `.AppImage` and `.tar.gz` artifacts on `ubuntu-24.04`.
 
+## First Launch & Verification Notes
+
+- **Windows Defender SmartScreen:** Until Authenticode signing is active, Windows may display *"Unknown publisher"* on newly downloaded releases. Verify the binary against `SHA256SUMS.txt` from the [GitHub Release](https://github.com/maximusgrebnev/filterbench/releases/latest), then choose **More info → Run anyway**.
+- **macOS Gatekeeper:** macOS `.dmg` builds are ad-hoc signed (not yet notarized). After dragging `FilterBench.app` to `/Applications`, clear the download quarantine attribute if prompted: `xattr -cr /Applications/FilterBench.app`.
+
+## Code Signing Policy & Security
+
+Free Windows code signing is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (application in progress). FilterBench runs 100% offline with zero telemetry. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [SECURITY.md](SECURITY.md) for build provenance, team roles, privacy, and vulnerability reporting.
+
 ## License
 
 Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and
