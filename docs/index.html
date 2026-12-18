@@ -64,55 +64,57 @@
   var nav = (navigator.language || '').toLowerCase().indexOf('ru') === 0 ? 'ru' : 'en';
   var lang = (q === 'en' || q === 'ru') ? q : ((s === 'en' || s === 'ru') ? s : nav);
   document.documentElement.lang = lang;
+  document.documentElement.classList.add('js');
 })();
 </script>
 <style>
 :root {
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-alt: #f1f5f9;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --muted: #475569;
-  --subtle: #64748b;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #eff6ff;
-  --emerald: #10b981;
-  --emerald-soft: rgba(16, 185, 129, 0.14);
-  --hero-a: #090e1a;
-  --hero-b: #0f1e3d;
-  --hero-c: #132854;
+  --obs: #060709;
+  --obs-2: #0b0d12;
+  --obs-3: #11141c;
+  --line-dark: rgba(255, 255, 255, 0.11);
+  --line-dark-hi: rgba(255, 255, 255, 0.24);
+  --ink-dark: #f4f5f7;
+  --muted-dark: #939aa8;
+  --dim-dark: #5c6370;
+
+  --paper: #f3f4f2;
+  --paper-card: #ffffff;
+  --line-light: #d7dadf;
+  --line-light-hi: #9aa2b1;
+  --ink-light: #0a0c10;
+  --muted-light: #4b5260;
+  --dim-light: #6b7280;
+
+  --sig-cyan: #38bdf8;
+  --sig-blue: #60a5fa;
+  --sig-green: #10b981;
+  --sig-amber: #f59e0b;
+
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
-  --radius: 14px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; background: var(--obs); }
 body {
   font-family: var(--sans);
-  background: var(--bg);
-  color: var(--text);
+  background: var(--obs);
+  color: var(--ink-dark);
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
 }
 a { color: inherit; text-decoration: none; }
 
-/* Zero-reflow, zero-blink bilingual grid slots:
-   both EN and RU stay in layout at grid-area 1/1 so container height & width never shift */
+/* Zero-reflow, zero-blink bilingual CSS Grid slots:
+   EN and RU share grid-area 1/1 so container height & width stay invariant (0.00 px CLS) */
 .i18n {
   display: grid;
   align-items: start;
   justify-items: start;
-  min-width: 0;
-  max-width: 100%;
-}
-.i18n-center {
-  display: grid;
-  place-items: center;
   min-width: 0;
   max-width: 100%;
 }
@@ -132,7 +134,6 @@ a { color: inherit; text-decoration: none; }
   max-width: 100%;
 }
 .i18n > .en, .i18n > .ru,
-.i18n-center > .en, .i18n-center > .ru,
 .i18n-inline > .en, .i18n-inline > .ru,
 .i18n-inline-start > .en, .i18n-inline-start > .ru {
   grid-area: 1 / 1;
@@ -147,579 +148,823 @@ html[lang="ru"] .en {
 }
 
 .w {
-  max-width: 1120px;
+  max-width: 1200px;
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 0 28px;
 }
 
-/* Hero & Navigation */
+/* Top Sticky Editorial Bar */
+.nav-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(6, 7, 9, 0.82);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line-dark);
+}
+.topbar {
+  height: 64px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+.brand svg {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.brand-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line-dark-hi);
+}
+.brand-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-dark);
+}
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-family: var(--mono);
+  color: var(--muted-dark);
+}
+.nav-links a {
+  position: relative;
+  padding: 4px 0;
+  transition: color 180ms var(--ease);
+}
+.nav-links a::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: #ffffff;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 240ms var(--ease);
+}
+.nav-links a:hover { color: #ffffff; }
+.nav-links a:hover::after { transform: scaleX(1); }
+
+/* Fixed-size monochrome EN | RU switch */
+.lang-switch {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  width: 78px;
+  border: 1px solid var(--line-dark-hi);
+  background: rgba(255, 255, 255, 0.03);
+}
+.lang-opt {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted-dark);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 6px 0;
+  cursor: pointer;
+  text-align: center;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.lang-opt:hover { color: #ffffff; }
+html[lang="en"] .lang-opt[data-lang="en"],
+html[lang="ru"] .lang-opt[data-lang="ru"] {
+  background: #ffffff;
+  color: #060709;
+}
+
+/* ============================================================
+   HERO — OBSIDIAN MISSION-CONTROL ARCHITECTURE
+   ============================================================ */
 .hero {
   position: relative;
-  background:
-    radial-gradient(900px 420px at 82% 18%, rgba(59, 130, 246, 0.22), transparent 65%),
-    radial-gradient(600px 360px at 12% 80%, rgba(16, 185, 129, 0.10), transparent 60%),
-    linear-gradient(135deg, var(--hero-a) 0%, var(--hero-b) 55%, var(--hero-c) 100%);
-  color: #f8fafc;
-  padding: 22px 0 74px;
+  background: var(--obs);
+  border-bottom: 1px solid var(--line-dark);
   overflow: hidden;
+  padding: 64px 0 72px;
+}
+.hero-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.55;
+  pointer-events: none;
 }
 .hero::before {
   content: "";
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.75), rgba(0, 0, 0, 0.05));
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 35%, #000 35%, transparent 100%);
   pointer-events: none;
 }
-.hero > .w { position: relative; z-index: 1; }
-
-.topbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 44px;
-  flex-wrap: wrap;
-}
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 11px;
-  font-weight: 700;
-  font-size: 17px;
-  letter-spacing: -0.02em;
-  color: #fff;
-}
-.brand svg {
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35));
-}
-.brand-ver {
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.10);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #bfdbfe;
-  letter-spacing: 0.01em;
-}
-
-.nav-right {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-.nav-links {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  font-size: 13.5px;
-  font-weight: 500;
-  color: #cbd5e1;
-}
-.nav-links a {
-  transition: color 120ms ease;
-}
-.nav-links a:hover { color: #ffffff; }
-
-/* Fixed-size EN | RU segmented switch (zero width jump) */
-.lang-switch {
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 3px;
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  width: 84px;
-}
-.lang-opt {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: #94a3b8;
-  font-family: var(--sans);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 5px 0;
-  border-radius: 7px;
-  cursor: pointer;
-  text-align: center;
-}
-.lang-opt:hover { color: #e2e8f0; }
-html[lang="en"] .lang-opt[data-lang="en"],
-html[lang="ru"] .lang-opt[data-lang="ru"] {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
-}
+.hero > .w { position: relative; z-index: 2; }
 
 .hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-  gap: 36px;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  gap: 48px;
   align-items: center;
 }
 .hero-grid > * { min-width: 0; }
 
-.eyebrow {
+.sys-line {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 12px;
-  border-radius: 99px;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(96, 165, 250, 0.30);
-  color: #bfdbfe;
-  margin-bottom: 18px;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted-dark);
+  padding: 6px 12px;
+  border: 1px solid var(--line-dark);
+  background: rgba(11, 13, 18, 0.85);
+  margin-bottom: 24px;
   max-width: 100%;
   flex-wrap: wrap;
 }
-.eyebrow-dot {
-  width: 7px;
-  height: 7px;
+.pulse-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+  background: var(--sig-green);
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.9);
+  animation: pulse 2.4s ease-in-out infinite;
   flex-shrink: 0;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
 }
 
 h1 {
-  font-size: clamp(1.72rem, 3.15vw, 2.55rem);
-  font-weight: 800;
-  line-height: 1.14;
-  letter-spacing: -0.025em;
-  margin-bottom: 16px;
+  font-size: clamp(1.95rem, 3.55vw, 3.05rem);
+  font-weight: 500;
+  line-height: 1.09;
+  letter-spacing: -0.04em;
   color: #ffffff;
+  margin-bottom: 22px;
   overflow-wrap: anywhere;
 }
-h1 .hl {
-  background: linear-gradient(90deg, #60a5fa, #93c5fd);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+h1 .muted {
+  color: var(--muted-dark);
+  font-weight: 400;
 }
 
-.sub {
+.hero-sub {
   font-size: 15.5px;
-  color: #cbd5e1;
-  line-height: 1.62;
-  max-width: 560px;
-  margin-bottom: 26px;
+  line-height: 1.65;
+  color: var(--muted-dark);
+  max-width: 540px;
+  margin-bottom: 30px;
 }
 
 .cta-row {
   display: flex;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 10px;
   margin-bottom: 14px;
 }
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 10px 18px;
-  border-radius: 10px;
+  gap: 10px;
+  padding: 12px 20px;
+  font-family: var(--mono);
+  font-size: 12px;
   font-weight: 600;
-  font-size: 14px;
-  line-height: 1.25;
-  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
   cursor: pointer;
+  transition: background-color 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease), transform 180ms var(--ease);
 }
-.btn:active { transform: translateY(1px); }
-.btn-primary {
-  background: #2563eb;
-  color: #ffffff;
-  border: 1px solid #3b82f6;
-  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.36);
+.btn .arr {
+  display: inline-block;
+  transition: transform 220ms var(--ease);
 }
-.btn-primary:hover { background: #1d4ed8; }
-.btn-ghost {
+.btn:hover .arr { transform: translateX(4px); }
+.btn-white {
+  background: #ffffff;
+  color: #060709;
+  border-color: #ffffff;
+}
+.btn-white:hover { background: #e2e8f0; border-color: #e2e8f0; }
+.btn-outline {
+  background: rgba(255, 255, 255, 0.02);
+  color: #f4f5f7;
+  border-color: var(--line-dark-hi);
+}
+.btn-outline:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: #f1f5f9;
-  border: 1px solid rgba(255, 255, 255, 0.20);
-}
-.btn-ghost:hover {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.34);
-}
-.btn-pdf {
-  font-size: 13px;
-  padding: 7px 13px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.42);
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-}
-.btn-pdf:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  border-color: #ffffff;
 }
 .pdf-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 18px;
+  padding-top: 8px;
+}
+.link-subtle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  color: var(--muted-dark);
+  border-bottom: 1px solid transparent;
+  padding-bottom: 2px;
+  transition: color 160ms ease, border-color 160ms ease;
+}
+.link-subtle:hover {
+  color: #ffffff;
+  border-bottom-color: rgba(255, 255, 255, 0.45);
 }
 
-/* Hero Preview Card (Vector Schematic + Bode Response) */
-.preview-card {
-  background: rgba(10, 16, 30, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 16px;
-  padding: 16px;
-  box-shadow: 0 24px 56px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+/* Live Interactive Verification Console (Hero Right) */
+.console {
+  position: relative;
+  background: rgba(11, 13, 18, 0.92);
+  border: 1px solid var(--line-dark-hi);
+  padding: 18px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.72);
 }
-.preview-head {
+.console::before, .console::after {
+  content: "+";
+  position: absolute;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.35);
+  line-height: 1;
+  pointer-events: none;
+}
+.console::before { top: -7px; left: -5px; }
+.console::after { bottom: -7px; right: -5px; }
+
+.con-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+  padding-bottom: 12px;
   margin-bottom: 12px;
+  border-bottom: 1px solid var(--line-dark);
   flex-wrap: wrap;
 }
-.preview-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #e2e8f0;
-  font-family: var(--mono);
+.con-modes {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
 }
-.badge-ok {
+.con-mode {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--line-dark);
+  color: var(--muted-dark);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 4px 9px;
+  cursor: pointer;
+  transition: all 160ms var(--ease);
+}
+.con-mode:hover { color: #ffffff; border-color: var(--line-dark-hi); }
+.con-mode.active {
+  background: #ffffff;
+  color: #060709;
+  border-color: #ffffff;
+}
+.con-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 3px 9px;
-  border-radius: 99px;
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(52, 211, 153, 0.35);
-  color: #6ee7b7;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #34d399;
 }
-.preview-box {
-  background: #0b1222;
-  border: 1px solid rgba(148, 163, 184, 0.15);
-  border-radius: 10px;
+.con-pane {
+  background: #07090e;
+  border: 1px solid var(--line-dark);
   padding: 10px 10px 6px;
   margin-bottom: 10px;
 }
-.preview-box:last-child { margin-bottom: 0; }
-.preview-box svg { display: block; width: 100%; height: auto; }
-.preview-cap {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 11px;
-  color: #94a3b8;
+.con-pane:last-of-type { margin-bottom: 10px; }
+.con-pane svg { display: block; width: 100%; height: auto; }
+.con-schem-stack { display: grid; }
+.con-schem-stack > svg {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transition: opacity 260ms var(--ease);
+  pointer-events: none;
+}
+.con-schem-stack > svg.active { opacity: 1; }
+
+.con-telemetry {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line-dark);
+  border: 1px solid var(--line-dark);
+}
+.tel-cell {
+  background: #080a10;
+  padding: 8px 10px;
   font-family: var(--mono);
-  margin-top: 4px;
-  padding: 0 4px;
+}
+.tel-k {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--dim-dark);
+  margin-bottom: 2px;
+}
+.tel-v {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f4f5f7;
+  font-variant-numeric: tabular-nums;
+}
+.tel-v.cyan { color: var(--sig-cyan); }
+.tel-v.green { color: #34d399; }
+
+/* ============================================================
+   CONTINUOUS MARQUEE SPECIFICATION STRIP
+   ============================================================ */
+.marquee {
+  border-bottom: 1px solid var(--line-dark);
+  background: var(--obs-2);
+  overflow: hidden;
+  padding: 13px 0;
+  mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+}
+.marquee-track {
+  display: flex;
+  width: max-content;
+  gap: 28px;
+  animation: marquee 38s linear infinite;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted-dark);
+}
+.marquee:hover .marquee-track { animation-play-state: paused; }
+.marquee-item { display: inline-flex; align-items: center; gap: 28px; white-space: nowrap; }
+.marquee-item::after { content: "—"; color: var(--dim-dark); }
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
 }
 
-/* KPI Strip */
-.kpis {
+/* ============================================================
+   KPI TELEMETRY BAND (DARK HAIRLINE GRID)
+   ============================================================ */
+.band-dark {
+  background: var(--obs);
+  color: var(--ink-dark);
+  border-bottom: 1px solid var(--line-dark);
+  padding: 76px 0;
+}
+.band-dark-tight {
+  background: var(--obs);
+  border-bottom: 1px solid var(--line-dark);
+  padding: 0;
+}
+.kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin: -38px 0 46px;
-  position: relative;
-  z-index: 2;
+  background: var(--line-dark);
+  gap: 1px;
+  border-left: 1px solid var(--line-dark);
+  border-right: 1px solid var(--line-dark);
 }
-.kpi {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 18px 18px 16px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.07);
+.kpi-cell {
+  background: var(--obs);
+  padding: 30px 24px;
+  transition: background-color 220ms var(--ease);
+}
+.kpi-cell:hover { background: var(--obs-2); }
+.kpi-idx {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  color: var(--dim-dark);
+  margin-bottom: 14px;
+  display: block;
 }
 .kpi-val {
   display: block;
-  font-size: 1.38rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--text);
-  margin-bottom: 5px;
   font-family: var(--mono);
+  font-size: clamp(1.35rem, 2.2vw, 1.75rem);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+  margin-bottom: 8px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .kpi-val.i18n { display: grid; }
 .kpi-lbl {
   font-size: 13px;
-  color: var(--muted);
-  line-height: 1.45;
+  line-height: 1.5;
+  color: var(--muted-dark);
 }
 
-/* Sections */
-section { margin-bottom: 52px; }
-.sec-head { margin-bottom: 20px; }
-.sec-tag {
-  font-size: 11.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--accent);
-  margin-bottom: 6px;
+/* ============================================================
+   EDITORIAL ALABASTER BAND (PALANTIR SIGNATURE CONTRAST)
+   ============================================================ */
+.band-paper {
+  background: var(--paper);
+  color: var(--ink-light);
+  border-bottom: 1px solid var(--line-light);
+  padding: 88px 0;
 }
-h2 {
-  font-size: clamp(1.35rem, 2.4vw, 1.75rem);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--text);
-  margin-bottom: 6px;
-}
-.sec-sub {
-  font-size: 14.5px;
-  color: var(--muted);
-  max-width: 680px;
-}
-
-/* Feature Cards */
-.grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 22px;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-.card:hover {
-  border-color: var(--border-strong);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.05);
-}
-.card-head {
+.sec-meta {
   display: flex;
-  align-items: center;
-  gap: 11px;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 24px;
+  margin-bottom: 36px;
+  flex-wrap: wrap;
+}
+.eyebrow-mono {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   margin-bottom: 10px;
 }
-.card-ico {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--accent-soft);
-  color: var(--accent);
+.band-paper .eyebrow-mono { color: var(--dim-light); }
+.band-dark .eyebrow-mono { color: var(--muted-dark); }
+
+h2 {
+  font-size: clamp(1.65rem, 3vw, 2.4rem);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  max-width: 680px;
+}
+.sec-desc {
+  font-size: 14.5px;
+  max-width: 420px;
+  line-height: 1.6;
+}
+.band-paper .sec-desc { color: var(--muted-light); }
+.band-dark .sec-desc { color: var(--muted-dark); }
+
+/* Hairline Architectural Matrix (Capabilities) */
+.matrix-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line-light);
+  border: 1px solid var(--line-light);
+}
+.m-card {
+  background: var(--paper-card);
+  padding: 32px 30px;
+  transition: background-color 220ms var(--ease);
+}
+.m-card:hover { background: #fbfbfa; }
+.m-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.m-num {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--dim-light);
+}
+.m-ico {
+  width: 32px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
+  border: 1px solid var(--line-light);
+  color: var(--ink-light);
 }
-.card h3 {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text);
+.m-card h3 {
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  margin-bottom: 10px;
+  color: var(--ink-light);
 }
-.card p {
+.m-card p {
   font-size: 14px;
-  color: var(--muted);
-  line-height: 1.58;
+  line-height: 1.62;
+  color: var(--muted-light);
 }
 
-/* Interactive CLI Showcase */
-.cli-panel {
-  background: #0b1220;
-  border: 1px solid #1e293b;
-  border-radius: 16px;
-  overflow: hidden;
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+/* ============================================================
+   INTERACTIVE CLI & INSTALL TERMINAL (DARK BAND)
+   ============================================================ */
+.terminal {
+  border: 1px solid var(--line-dark-hi);
+  background: var(--obs-2);
 }
-.cli-bar {
+.term-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  background: #0f172a;
-  border-bottom: 1px solid #1e293b;
+  border-bottom: 1px solid var(--line-dark);
+  background: var(--obs-3);
   flex-wrap: wrap;
 }
-.cli-tabs {
+.term-tabs {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 .tab-btn {
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
-  color: #94a3b8;
-  font-family: var(--sans);
-  font-size: 12.5px;
+  color: var(--muted-dark);
+  font-family: var(--mono);
+  font-size: 11.5px;
   font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   padding: 6px 12px;
-  border-radius: 8px;
   cursor: pointer;
+  transition: all 160ms var(--ease);
 }
-.tab-btn:hover { color: #e2e8f0; background: rgba(255, 255, 255, 0.05); }
+.tab-btn:hover { color: #ffffff; border-color: var(--line-dark); }
 .tab-btn.active {
-  background: rgba(37, 99, 235, 0.22);
-  border-color: rgba(96, 165, 250, 0.40);
-  color: #dbeafe;
+  background: #ffffff;
+  color: #060709;
+  border-color: #ffffff;
 }
 .copy-btn {
   appearance: none;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  color: #e2e8f0;
-  font-family: var(--sans);
-  font-size: 12.5px;
+  background: transparent;
+  border: 1px solid var(--line-dark-hi);
+  color: #f4f5f7;
+  font-family: var(--mono);
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 6px 12px;
-  min-width: 126px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 6px 14px;
+  min-width: 132px;
   text-align: center;
-  border-radius: 8px;
   cursor: pointer;
+  transition: all 160ms var(--ease);
 }
-.copy-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.copy-btn:hover { background: rgba(255, 255, 255, 0.08); border-color: #ffffff; }
 .copy-btn.copied {
-  background: rgba(16, 185, 129, 0.20);
-  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.16);
+  border-color: #34d399;
   color: #6ee7b7;
 }
-.cli-stack {
-  display: grid;
-  min-width: 0;
-}
+.cli-stack { display: grid; min-width: 0; }
 .cli-code {
   grid-area: 1 / 1;
   min-width: 0;
   max-width: 100%;
-  padding: 20px 22px;
+  padding: 24px 24px;
   font-family: var(--mono);
   font-size: 13px;
-  line-height: 1.65;
-  color: #e2e8f0;
+  line-height: 1.7;
+  color: #e5e7eb;
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
   visibility: hidden;
   pointer-events: none;
 }
-.cli-code.active {
-  visibility: visible;
-  pointer-events: auto;
-}
-.cli-code .cmd-prompt { color: #34d399; user-select: none; }
-.cli-code .cmd-flag { color: #93c5fd; }
-.cli-code .cmd-comment { color: #64748b; }
+.cli-code.active { visibility: visible; pointer-events: auto; }
+.cmd-prompt { color: #34d399; user-select: none; }
+.cmd-flag { color: #7dd3fc; }
+.cmd-comment { color: #64748b; }
 
-/* Proof Pillars */
-.grid-3 {
+/* ============================================================
+   VERIFICATION ORACLES (DARK SPOTLIGHT HAIRLINE GRID)
+   ============================================================ */
+.oracle-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 1px;
+  background: var(--line-dark);
+  border: 1px solid var(--line-dark);
 }
-.pillar {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
+.oracle-card {
+  position: relative;
+  background: var(--obs-2);
+  padding: 30px 26px;
+  overflow: hidden;
+  --mx: 50%;
+  --my: 50%;
 }
-.pillar-num {
+.oracle-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(360px circle at var(--mx) var(--my), rgba(56, 189, 248, 0.10), transparent 60%);
+  opacity: 0;
+  transition: opacity 260ms ease;
+  pointer-events: none;
+}
+.oracle-card:hover::before { opacity: 1; }
+.oracle-tag {
   display: inline-block;
   font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #047857;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  padding: 2px 8px;
-  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  background: rgba(16, 185, 129, 0.08);
+  padding: 3px 9px;
+  margin-bottom: 18px;
+}
+.oracle-card h3 {
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: #ffffff;
   margin-bottom: 10px;
 }
-.pillar h3 {
-  font-size: 15px;
-  font-weight: 700;
-  margin-bottom: 7px;
-  color: var(--text);
-}
-.pillar p {
+.oracle-card p {
   font-size: 13.5px;
-  color: var(--muted);
-  line-height: 1.55;
+  line-height: 1.62;
+  color: var(--muted-dark);
 }
 
-/* Docs Strip */
-.docs-grid {
+/* ============================================================
+   DOCUMENTATION INDEX (ALABASTER BAND)
+   ============================================================ */
+.docs-matrix {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 1px;
+  background: var(--line-light);
+  border: 1px solid var(--line-light);
 }
-.doc-link {
+.doc-cell {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 15px 16px;
-  transition: border-color 140ms ease, transform 120ms ease;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--paper-card);
+  padding: 24px;
+  transition: background-color 180ms var(--ease);
 }
-.doc-link:hover {
-  border-color: #93c5fd;
-  transform: translateY(-1px);
+.doc-cell:hover { background: #0a0c10; color: #ffffff; }
+.doc-cell-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
 }
-.doc-link strong {
-  font-size: 14px;
-  color: var(--accent);
-}
-.doc-link span {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-/* Footer */
-footer {
-  border-top: 1px solid var(--border);
-  padding: 26px 0 38px;
+.doc-cell strong {
+  font-family: var(--mono);
   font-size: 13px;
-  color: var(--subtle);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.doc-arr {
+  font-family: var(--mono);
+  font-size: 14px;
+  transition: transform 200ms var(--ease);
+}
+.doc-cell:hover .doc-arr { transform: translate(3px, -3px); }
+.doc-cell span {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted-light);
+  transition: color 180ms var(--ease);
+}
+.doc-cell:hover span { color: #cbd5e1; }
+
+/* ============================================================
+   FOOTER
+   ============================================================ */
+footer {
+  background: var(--obs);
+  color: var(--muted-dark);
+  padding: 40px 0 48px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.foot-inner {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 18px;
 }
 .foot-links {
   display: flex;
-  align-items: center;
-  gap: 18px;
   flex-wrap: wrap;
+  gap: 22px;
 }
-.foot-links a:hover { color: var(--text); }
+.foot-links a { transition: color 160ms ease; }
+.foot-links a:hover { color: #ffffff; }
+.foot-signpath {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line-dark);
+  font-size: 11px;
+  color: var(--dim-dark);
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.foot-signpath a { color: var(--muted-dark); border-bottom: 1px solid rgba(255, 255, 255, 0.2); }
+.foot-signpath a:hover { color: #ffffff; }
 
-@media (max-width: 960px) {
-  .hero-grid { grid-template-columns: 1fr; }
-  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .grid-3, .docs-grid { grid-template-columns: 1fr; }
+/* ============================================================
+   SCROLL-REVEAL MOTION (ZERO CLS — only below-fold elements arm)
+   ============================================================ */
+.reveal.will-reveal {
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity 480ms var(--ease), transform 480ms var(--ease);
 }
-@media (max-width: 640px) {
+.reveal.will-reveal.in {
+  opacity: 1;
+  transform: translateY(0);
+}
+.reveal.will-reveal.reveal-d1 { transition-delay: 55ms; }
+.reveal.will-reveal.reveal-d2 { transition-delay: 110ms; }
+.reveal.will-reveal.reveal-d3 { transition-delay: 165ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot, .marquee-track { animation: none !important; }
+  .reveal.will-reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
+}
+
+@media (max-width: 1020px) {
+  .hero-grid { grid-template-columns: 1fr; gap: 36px; }
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .oracle-grid, .docs-matrix { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
   .w { padding: 0 16px; }
-  .nav-links { display: none; }
-  .grid-2, .kpis { grid-template-columns: 1fr; }
-  .kpis { margin-top: -26px; }
-  h1 { font-size: 1.58rem; }
-  .preview-cap { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .cli-code { padding: 14px 14px; font-size: 12px; }
+  .nav-links, .brand-sep, .brand-tag { display: none; }
+  .hero { padding: 38px 0 48px; }
+  .band-paper, .band-dark { padding: 56px 0; }
+  .matrix-2, .kpi-grid { grid-template-columns: 1fr; }
+  h1 { font-size: 1.85rem; }
+  .cli-code { padding: 16px 14px; font-size: 12px; }
 }
 </style>
 </head>
 <body>
 
-<header class="hero">
+<div class="nav-wrap">
   <div class="w">
     <nav class="topbar" aria-label="Primary">
       <a class="brand" href="https://filterbench.org/">
@@ -730,10 +975,6 @@ footer {
               <stop offset="50%" stop-color="#1E1E20"/>
               <stop offset="100%" stop-color="#111113"/>
             </linearGradient>
-            <linearGradient id="fb-rim" x1="25" y1="25" x2="231" y2="231" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
-              <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12"/>
-            </linearGradient>
             <clipPath id="fb-sq"><rect x="25" y="25" width="206" height="206" rx="46"/></clipPath>
           </defs>
           <rect x="25" y="25" width="206" height="206" rx="46" fill="url(#fb-bg)"/>
@@ -743,18 +984,18 @@ footer {
             <path d="M26 150 C62 150,87 145,114 118 C128 104,138 104,148 119 C166 147,188 184,229 187 L226 200 C186 197,162 164,144 139 C135 126,125 126,112 138 C85 163,60 167,26 167 Z" fill="#B2B2B2"/>
             <path d="M26 168 C60 168,85 163,112 138 C125 126,135 126,144 139 C162 164,186 197,226 200 L217 210 C178 208,158 180,140 158 C132 147,122 147,110 158 C83 180,58 183,26 183 Z" fill="#929292"/>
           </g>
-          <rect x="26.5" y="26.5" width="203" height="203" rx="44.5" fill="none" stroke="url(#fb-rim)" stroke-width="3"/>
         </svg>
         <span>FilterBench</span>
-        <span class="brand-ver">v0.1.4 · Apache-2.0</span>
+        <span class="brand-sep" aria-hidden="true"></span>
+        <span class="brand-tag">v0.1.4 · Apache-2.0</span>
       </a>
 
       <div class="nav-right">
         <div class="nav-links">
-          <a href="#features"><span class="i18n-inline"><span class="en">Capabilities</span><span class="ru">Возможности</span></span></a>
+          <a href="#capabilities"><span class="i18n-inline"><span class="en">Capabilities</span><span class="ru">Возможности</span></span></a>
           <a href="#cli"><span class="i18n-inline"><span class="en">CLI</span><span class="ru">CLI</span></span></a>
-          <a href="#verification"><span class="i18n-inline"><span class="en">Verification</span><span class="ru">Верификация</span></span></a>
-          <a href="#docs"><span class="i18n-inline"><span class="en">Docs</span><span class="ru">Документация</span></span></a>
+          <a href="#verification"><span class="i18n-inline"><span class="en">Oracles</span><span class="ru">Оракулы</span></span></a>
+          <a href="#docs"><span class="i18n-inline"><span class="en">Docs</span><span class="ru">Доки</span></span></a>
           <a href="https://github.com/maximusgrebnev/filterbench" target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>
         <div class="lang-switch" role="group" aria-label="Language">
@@ -763,160 +1004,202 @@ footer {
         </div>
       </div>
     </nav>
+  </div>
+</div>
 
+<!-- HERO -->
+<header class="hero">
+  <canvas class="hero-canvas" id="heroWave" aria-hidden="true"></canvas>
+  <div class="w">
     <div class="hero-grid">
-      <div>
-        <div class="eyebrow">
-          <span class="eyebrow-dot" aria-hidden="true"></span>
-          <span class="i18n-inline-start">
-            <span class="en">macOS (arm64 / x86_64) · Windows x64 · Linux AppImage</span>
-            <span class="ru">macOS (arm64 / x86_64) · Windows x64 · Linux AppImage</span>
-          </span>
+      <div class="reveal in">
+        <div class="sys-line">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>SYS.EDA // MACOS · WIN64 · LINUX APPIMAGE</span>
         </div>
 
         <h1 class="i18n">
-          <span class="en">Self-Verifying <span class="hl">Multi-Domain Filter Synthesis</span> from Math to Hardware</span>
-          <span class="ru">Самопроверяемый <span class="hl">синтез фильтров</span> — от математики к схеме</span>
+          <span class="en">Electronic Filter Synthesis.<br><span class="muted">Self-Verified Before Hardware.</span></span>
+          <span class="ru">Синтез фильтров.<br><span class="muted">Доказано до сборки платы.</span></span>
         </h1>
 
-        <p class="sub i18n">
-          <span class="en">Passive LC ladders, active op-amp cascades, RF impedance matching, and digital IIR/FIR filters in one desktop &amp; headless CLI workbench — mathematically proven against ABCD chain-matrix &amp; linear-AC SPICE MNA simulation.</span>
-          <span class="ru">Пассивные LC-цепи, активные каскады на ОУ, ВЧ-согласование и цифровые IIR/FIR фильтры в едином настольном и консольном пакете — с доказательством точности через ABCD-матрицы и AC MNA SPICE-симуляцию.</span>
+        <p class="hero-sub i18n">
+          <span class="en">Open-source desktop &amp; headless CLI workbench for passive LC ladders, active op-amp SPICE cascades, RF impedance matching, and digital IIR/FIR design — proven against ABCD chain-matrix &amp; linear-AC MNA simulation.</span>
+          <span class="ru">Открытая настольная и консольная САПР для пассивных LC-цепей, активных каскадов на ОУ, ВЧ-согласования и цифровых IIR/FIR фильтров — с доказательством точности через ABCD и AC MNA SPICE.</span>
         </p>
 
         <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/maximusgrebnev/filterbench/releases/latest" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn-white" href="https://github.com/maximusgrebnev/filterbench/releases/latest" target="_blank" rel="noopener noreferrer">
             <span class="i18n-inline"><span class="en">Download v0.1.4</span><span class="ru">Скачать v0.1.4</span></span>
+            <span class="arr" aria-hidden="true">→</span>
           </a>
-          <a class="btn btn-ghost" href="https://github.com/maximusgrebnev/filterbench" target="_blank" rel="noopener noreferrer">
-            <span class="i18n-inline"><span class="en">View on GitHub</span><span class="ru">Открыть GitHub</span></span>
+          <a class="btn btn-outline" href="https://github.com/maximusgrebnev/filterbench" target="_blank" rel="noopener noreferrer">
+            <span class="i18n-inline"><span class="en">GitHub Source</span><span class="ru">Код на GitHub</span></span>
           </a>
-          <a class="btn btn-ghost" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">
-            <span class="i18n-inline"><span class="en">Roadmap v0.2 → v1.0</span><span class="ru">План v0.2 → v1.0</span></span>
+          <a class="btn btn-outline" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">
+            <span class="i18n-inline"><span class="en">Roadmap</span><span class="ru">План v1.0</span></span>
           </a>
         </div>
 
         <div class="pdf-row">
-          <a class="btn btn-pdf" href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure.pdf" target="_blank" rel="noopener noreferrer">
+          <a class="link-subtle" href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure.pdf" target="_blank" rel="noopener noreferrer">
+            <span>↗</span>
             <span class="i18n-inline"><span class="en">Overview Brochure PDF (EN)</span><span class="ru">Обзорная брошюра PDF (EN)</span></span>
           </a>
-          <a class="btn btn-pdf" href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure_RU.pdf" target="_blank" rel="noopener noreferrer">
+          <a class="link-subtle" href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure_RU.pdf" target="_blank" rel="noopener noreferrer">
+            <span>↗</span>
             <span class="i18n-inline"><span class="en">Overview Brochure PDF (RU)</span><span class="ru">Обзорная брошюра PDF (RU)</span></span>
           </a>
         </div>
       </div>
 
-      <!-- Precision Vector Preview Card -->
-      <div class="preview-card" aria-label="FilterBench synthesized elliptic LC ladder and S-parameter response preview">
-        <div class="preview-head">
-          <span class="preview-title">Elliptic LPF · N=7 · 58 MHz · 50 Ω</span>
-          <span class="badge-ok">✓ ABCD &lt; 10⁻¹⁰ dB</span>
+      <!-- LIVE INTERACTIVE VERIFICATION CONSOLE -->
+      <div class="console reveal in reveal-d1" aria-label="Interactive FilterBench verification console">
+        <div class="con-top">
+          <div class="con-modes" role="tablist" aria-label="Filter preview mode">
+            <button type="button" class="con-mode active" data-mode="lc" role="tab" aria-selected="true">LC RF N=7</button>
+            <button type="button" class="con-mode" data-mode="active" role="tab" aria-selected="false">MNA SPICE N=6</button>
+            <button type="button" class="con-mode" data-mode="iir" role="tab" aria-selected="false">CHEB-II IIR</button>
+          </div>
+          <span class="con-status" id="conBadge">● ABCD &lt; 10⁻¹⁰ dB</span>
         </div>
 
-        <!-- Schematic SVG -->
-        <div class="preview-box">
-          <svg viewBox="0 0 460 112" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="7th-order Elliptic Pi LC Ladder">
-            <!-- Ground rail -->
-            <line x1="22" y1="96" x2="438" y2="96" stroke="#334155" stroke-width="1.4"/>
-            <!-- Main signal rail -->
-            <line x1="22" y1="36" x2="94" y2="36" stroke="#93c5fd" stroke-width="1.6"/>
-            <line x1="156" y1="36" x2="196" y2="36" stroke="#93c5fd" stroke-width="1.6"/>
-            <line x1="258" y1="36" x2="298" y2="36" stroke="#93c5fd" stroke-width="1.6"/>
-            <line x1="360" y1="36" x2="438" y2="36" stroke="#93c5fd" stroke-width="1.6"/>
-            <!-- Port terminals -->
-            <circle cx="22" cy="36" r="3.2" fill="#38bdf8"/>
-            <circle cx="438" cy="36" r="3.2" fill="#38bdf8"/>
-            <text x="16" y="25" fill="#94a3b8" font-size="9" font-family="ui-monospace,monospace">R_S 50Ω</text>
-            <text x="398" y="25" fill="#94a3b8" font-size="9" font-family="ui-monospace,monospace">R_L 50Ω</text>
+        <!-- Topology Schematic Stack -->
+        <div class="con-pane">
+          <div class="con-schem-stack">
+            <!-- Mode 1: 7th-Order Elliptic Pi LC Ladder -->
+            <svg class="active" data-schem="lc" viewBox="0 0 460 108" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="7th-order Elliptic Pi LC Ladder">
+              <line x1="20" y1="92" x2="440" y2="92" stroke="#2d3340" stroke-width="1.4"/>
+              <line x1="20" y1="36" x2="94" y2="36" stroke="#e2e8f0" stroke-width="1.5"/>
+              <line x1="156" y1="36" x2="196" y2="36" stroke="#e2e8f0" stroke-width="1.5"/>
+              <line x1="258" y1="36" x2="298" y2="36" stroke="#e2e8f0" stroke-width="1.5"/>
+              <line x1="360" y1="36" x2="440" y2="36" stroke="#e2e8f0" stroke-width="1.5"/>
+              <circle cx="20" cy="36" r="3" fill="#38bdf8"/>
+              <circle cx="440" cy="36" r="3" fill="#38bdf8"/>
+              <text x="14" y="24" fill="#939aa8" font-size="8.5" font-family="ui-monospace,monospace">R_S 50Ω</text>
+              <text x="396" y="24" fill="#939aa8" font-size="8.5" font-family="ui-monospace,monospace">R_L 50Ω</text>
+              <g stroke="#34d399" stroke-width="1.5">
+                <line x1="68" y1="36" x2="68" y2="60"/><line x1="59" y1="60" x2="77" y2="60"/><line x1="59" y1="67" x2="77" y2="67"/><line x1="68" y1="67" x2="68" y2="92"/>
+                <line x1="176" y1="36" x2="176" y2="60"/><line x1="167" y1="60" x2="185" y2="60"/><line x1="167" y1="67" x2="185" y2="67"/><line x1="176" y1="67" x2="176" y2="92"/>
+                <line x1="278" y1="36" x2="278" y2="60"/><line x1="269" y1="60" x2="287" y2="60"/><line x1="269" y1="67" x2="287" y2="67"/><line x1="278" y1="67" x2="278" y2="92"/>
+                <line x1="386" y1="36" x2="386" y2="60"/><line x1="377" y1="60" x2="395" y2="60"/><line x1="377" y1="67" x2="395" y2="67"/><line x1="386" y1="67" x2="386" y2="92"/>
+              </g>
+              <g stroke="#38bdf8" stroke-width="1.5">
+                <line x1="94" y1="22" x2="94" y2="50"/><line x1="156" y1="22" x2="156" y2="50"/>
+                <path d="M94 22 H104 Q109 12 114 22 Q119 12 124 22 Q129 12 134 22 Q139 12 144 22 H156"/>
+                <line x1="94" y1="50" x2="121" y2="50"/><line x1="121" y1="43" x2="121" y2="57"/><line x1="128" y1="43" x2="128" y2="57"/><line x1="128" y1="50" x2="156" y2="50"/>
+                <line x1="196" y1="22" x2="196" y2="50"/><line x1="258" y1="22" x2="258" y2="50"/>
+                <path d="M196 22 H206 Q211 12 216 22 Q221 12 226 22 Q231 12 236 22 Q241 12 246 22 H258"/>
+                <line x1="196" y1="50" x2="223" y2="50"/><line x1="223" y1="43" x2="223" y2="57"/><line x1="230" y1="43" x2="230" y2="57"/><line x1="230" y1="50" x2="258" y2="50"/>
+                <line x1="298" y1="22" x2="298" y2="50"/><line x1="360" y1="22" x2="360" y2="50"/>
+                <path d="M298 22 H308 Q313 12 318 22 Q323 12 328 22 Q333 12 338 22 Q343 12 348 22 H360"/>
+                <line x1="298" y1="50" x2="325" y2="50"/><line x1="325" y1="43" x2="325" y2="57"/><line x1="332" y1="43" x2="332" y2="57"/><line x1="332" y1="50" x2="360" y2="50"/>
+              </g>
+              <g fill="#939aa8" font-size="8.5" font-family="ui-monospace,monospace" text-anchor="middle">
+                <text x="68" y="104">C1</text><text x="125" y="12">L2‖C2</text>
+                <text x="176" y="104">C3</text><text x="227" y="12">L4‖C4</text>
+                <text x="278" y="104">C5</text><text x="329" y="12">L6‖C6</text>
+                <text x="386" y="104">C7</text>
+              </g>
+            </svg>
 
-            <!-- Shunt C1, C3, C5, C7 -->
-            <g stroke="#34d399" stroke-width="1.5">
-              <!-- C1 x=68 -->
-              <line x1="68" y1="36" x2="68" y2="61"/><line x1="59" y1="61" x2="77" y2="61"/><line x1="59" y1="68" x2="77" y2="68"/><line x1="68" y1="68" x2="68" y2="96"/>
-              <!-- C3 x=176 -->
-              <line x1="176" y1="36" x2="176" y2="61"/><line x1="167" y1="61" x2="185" y2="61"/><line x1="167" y1="68" x2="185" y2="68"/><line x1="176" y1="68" x2="176" y2="96"/>
-              <!-- C5 x=278 -->
-              <line x1="278" y1="36" x2="278" y2="61"/><line x1="269" y1="61" x2="287" y2="61"/><line x1="269" y1="68" x2="287" y2="68"/><line x1="278" y1="68" x2="278" y2="96"/>
-              <!-- C7 x=386 -->
-              <line x1="386" y1="36" x2="386" y2="61"/><line x1="377" y1="61" x2="395" y2="61"/><line x1="377" y1="68" x2="395" y2="68"/><line x1="386" y1="68" x2="386" y2="96"/>
+            <!-- Mode 2: 6th-Order Active Op-Amp Cascade -->
+            <svg data-schem="active" viewBox="0 0 460 108" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="6th-order Active Op-Amp Cascade">
+              <line x1="16" y1="54" x2="46" y2="54" stroke="#e2e8f0" stroke-width="1.5"/>
+              <line x1="146" y1="54" x2="174" y2="54" stroke="#e2e8f0" stroke-width="1.5"/>
+              <line x1="274" y1="54" x2="302" y2="54" stroke="#e2e8f0" stroke-width="1.5"/>
+              <line x1="402" y1="54" x2="444" y2="54" stroke="#e2e8f0" stroke-width="1.5"/>
+              <circle cx="16" cy="54" r="3" fill="#38bdf8"/><circle cx="444" cy="54" r="3" fill="#34d399"/>
+              <rect x="46" y="24" width="100" height="60" stroke="#38bdf8" stroke-width="1.4" fill="#0b1018"/>
+              <rect x="174" y="24" width="100" height="60" stroke="#38bdf8" stroke-width="1.4" fill="#0b1018"/>
+              <rect x="302" y="24" width="100" height="60" stroke="#34d399" stroke-width="1.4" fill="#0b1018"/>
+              <g font-family="ui-monospace,monospace" text-anchor="middle">
+                <text x="96" y="46" fill="#ffffff" font-size="9">S1 · NOTCH SUM</text>
+                <text x="96" y="61" fill="#38bdf8" font-size="8.5">Q=0.69  fz=1.42k</text>
+                <text x="96" y="75" fill="#64748b" font-size="8">3 OP-AMPS</text>
+                <text x="224" y="46" fill="#ffffff" font-size="9">S2 · NOTCH SUM</text>
+                <text x="224" y="61" fill="#38bdf8" font-size="8.5">Q=1.91  fz=2.04k</text>
+                <text x="224" y="75" fill="#64748b" font-size="8">3 OP-AMPS</text>
+                <text x="352" y="46" fill="#ffffff" font-size="9">S3 · NOTCH SUM</text>
+                <text x="352" y="61" fill="#34d399" font-size="8.5">Q=5.62  fz=4.81k</text>
+                <text x="352" y="75" fill="#64748b" font-size="8">MNA VERIFIED</text>
+              </g>
+            </svg>
+
+            <!-- Mode 3: Digital Chebyshev-II Bandstop SOS -->
+            <svg data-schem="iir" viewBox="0 0 460 108" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Digital IIR SOS Z-plane and cascade">
+              <line x1="18" y1="54" x2="62" y2="54" stroke="#e2e8f0" stroke-width="1.4"/>
+              <line x1="138" y1="54" x2="164" y2="54" stroke="#e2e8f0" stroke-width="1.4"/>
+              <line x1="240" y1="54" x2="266" y2="54" stroke="#e2e8f0" stroke-width="1.4"/>
+              <line x1="342" y1="54" x2="366" y2="54" stroke="#e2e8f0" stroke-width="1.4"/>
+              <rect x="62" y="30" width="76" height="48" stroke="#38bdf8" stroke-width="1.3" fill="#0b1018"/>
+              <rect x="164" y="30" width="76" height="48" stroke="#38bdf8" stroke-width="1.3" fill="#0b1018"/>
+              <rect x="266" y="30" width="76" height="48" stroke="#38bdf8" stroke-width="1.3" fill="#0b1018"/>
+              <!-- Unit circle mini Z-plane -->
+              <circle cx="408" cy="54" r="34" stroke="#334155" stroke-width="1.2" stroke-dasharray="3 2"/>
+              <line x1="368" y1="54" x2="448" y2="54" stroke="#1e293b" stroke-width="1"/>
+              <line x1="408" y1="14" x2="408" y2="94" stroke="#1e293b" stroke-width="1"/>
+              <circle cx="424" cy="24" r="3" stroke="#34d399" stroke-width="1.4"/>
+              <circle cx="424" cy="84" r="3" stroke="#34d399" stroke-width="1.4"/>
+              <circle cx="388" cy="27" r="3" stroke="#34d399" stroke-width="1.4"/>
+              <circle cx="388" cy="81" r="3" stroke="#34d399" stroke-width="1.4"/>
+              <path d="M417 34 L423 40 M423 34 L417 40 M417 68 L423 74 M423 68 L417 74" stroke="#38bdf8" stroke-width="1.5"/>
+              <g font-family="ui-monospace,monospace" text-anchor="middle">
+                <text x="100" y="51" fill="#ffffff" font-size="9">SOS 1</text><text x="100" y="65" fill="#939aa8" font-size="8">BILINEAR</text>
+                <text x="202" y="51" fill="#ffffff" font-size="9">SOS 2</text><text x="202" y="65" fill="#939aa8" font-size="8">PREWARP</text>
+                <text x="304" y="51" fill="#ffffff" font-size="9">SOS 3..5</text><text x="304" y="65" fill="#34d399" font-size="8">|p| &lt; 1</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <!-- Live Animated Frequency Sweep Bode Scope -->
+        <div class="con-pane">
+          <svg id="bodeSvg" viewBox="0 0 460 158" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Live frequency sweep Bode response">
+            <g stroke="#1a1f2c" stroke-width="1">
+              <line x1="36" y1="18" x2="446" y2="18"/>
+              <line x1="36" y1="48" x2="446" y2="48"/>
+              <line x1="36" y1="78" x2="446" y2="78"/>
+              <line x1="36" y1="108" x2="446" y2="108"/>
+              <line x1="36" y1="138" x2="446" y2="138"/>
+              <line x1="120" y1="18" x2="120" y2="138"/>
+              <line x1="226" y1="18" x2="226" y2="138"/>
+              <line x1="334" y1="18" x2="334" y2="138"/>
             </g>
-            <!-- Series parallel-LC notch tanks: L2||C2, L4||C4, L6||C6 -->
-            <g stroke="#60a5fa" stroke-width="1.5">
-              <!-- Tank 1 (94..156) -->
-              <line x1="94" y1="22" x2="94" y2="50"/><line x1="156" y1="22" x2="156" y2="50"/>
-              <path d="M94 22 H104 Q109 12 114 22 Q119 12 124 22 Q129 12 134 22 Q139 12 144 22 H156"/>
-              <line x1="94" y1="50" x2="121" y2="50"/><line x1="121" y1="43" x2="121" y2="57"/><line x1="128" y1="43" x2="128" y2="57"/><line x1="128" y1="50" x2="156" y2="50"/>
-              <!-- Tank 2 (196..258) -->
-              <line x1="196" y1="22" x2="196" y2="50"/><line x1="258" y1="22" x2="258" y2="50"/>
-              <path d="M196 22 H206 Q211 12 216 22 Q221 12 226 22 Q231 12 236 22 Q241 12 246 22 H258"/>
-              <line x1="196" y1="50" x2="223" y2="50"/><line x1="223" y1="43" x2="223" y2="57"/><line x1="230" y1="43" x2="230" y2="57"/><line x1="230" y1="50" x2="258" y2="50"/>
-              <!-- Tank 3 (298..360) -->
-              <line x1="298" y1="22" x2="298" y2="50"/><line x1="360" y1="22" x2="360" y2="50"/>
-              <path d="M298 22 H308 Q313 12 318 22 Q323 12 328 22 Q333 12 338 22 Q343 12 348 22 H360"/>
-              <line x1="298" y1="50" x2="325" y2="50"/><line x1="325" y1="43" x2="325" y2="57"/><line x1="332" y1="43" x2="332" y2="57"/><line x1="332" y1="50" x2="360" y2="50"/>
-            </g>
-            <!-- Labels -->
-            <g fill="#cbd5e1" font-size="8.5" font-family="ui-monospace,monospace" text-anchor="middle">
-              <text x="68" y="108">C1</text><text x="125" y="12">L2‖C2</text>
-              <text x="176" y="108">C3</text><text x="227" y="12">L4‖C4</text>
-              <text x="278" y="108">C5</text><text x="329" y="12">L6‖C6</text>
-              <text x="386" y="108">C7</text>
+            <!-- Dynamic curves updated by JS -->
+            <path id="curveRef" stroke="#60a5fa" stroke-opacity="0.30" stroke-width="1.2" stroke-dasharray="4 3"/>
+            <path id="curveS11" stroke="#10b981" stroke-width="1.6" stroke-linecap="round"/>
+            <path id="curveS21" stroke="#38bdf8" stroke-width="2.1" stroke-linecap="round"/>
+            <!-- Live sweeping reticle -->
+            <line id="sweepLine" x1="140" y1="18" x2="140" y2="138" stroke="#ffffff" stroke-opacity="0.30" stroke-dasharray="2 2" stroke-width="1"/>
+            <circle id="dotS21" cx="140" cy="20" r="3.5" fill="#38bdf8" stroke="#060709" stroke-width="1.2"/>
+            <circle id="dotS11" cx="140" cy="48" r="3" fill="#10b981" stroke="#060709" stroke-width="1.2"/>
+            <g fill="#64748b" font-size="8.5" font-family="ui-monospace,monospace">
+              <text x="6" y="21">0 dB</text>
+              <text x="4" y="51">-20</text>
+              <text x="4" y="81">-40</text>
+              <text x="4" y="111">-60</text>
+              <text x="4" y="141">-80</text>
+              <text id="axisF1" x="108" y="152">10 MHz</text>
+              <text id="axisF2" x="208" y="152" fill="#e2e8f0">58 MHz</text>
+              <text id="axisF3" x="318" y="152">100 MHz</text>
             </g>
           </svg>
         </div>
 
-        <!-- Bode Response SVG -->
-        <div class="preview-box">
-          <svg viewBox="0 0 460 154" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="S21 transmission and S11 return loss Bode plot">
-            <!-- Plot grid -->
-            <g stroke="#1e293b" stroke-width="1">
-              <line x1="38" y1="18" x2="444" y2="18"/>
-              <line x1="38" y1="46" x2="444" y2="46"/>
-              <line x1="38" y1="74" x2="444" y2="74"/>
-              <line x1="38" y1="102" x2="444" y2="102"/>
-              <line x1="38" y1="130" x2="444" y2="130"/>
-              <line x1="120" y1="18" x2="120" y2="130"/>
-              <line x1="226" y1="18" x2="226" y2="130"/>
-              <line x1="334" y1="18" x2="334" y2="130"/>
-            </g>
-            <!-- fc marker -->
-            <line x1="226" y1="18" x2="226" y2="130" stroke="#475569" stroke-dasharray="3 3" stroke-width="1"/>
-            <!-- Ideal Base S21 (faint dashed) -->
-            <path d="M38 19 H220 C228 19 233 34 240 62 L252 108 C255 122 258 122 262 96 C268 84 275 84 281 102 L287 124 C290 130 293 122 298 94 C308 82 326 83 338 98 L348 127 C351 131 354 120 362 96 C377 84 408 84 444 92"
-                  stroke="#60a5fa" stroke-opacity="0.35" stroke-width="1.3" stroke-dasharray="4 3"/>
-            <!-- Real-world Q/Parasitics S11 (emerald) -->
-            <path d="M38 48 C82 38 114 38 134 52 C148 64 156 84 162 94 C168 72 178 46 194 44 C205 44 210 56 213 70 C216 54 221 26 232 20 L444 19"
-                  stroke="#34d399" stroke-width="1.8" stroke-linecap="round"/>
-            <!-- Real-world Q/Parasitics S21 (blue) -->
-            <path d="M38 20 H214 C224 20 231 30 238 56 L251 100 C255 112 258 110 263 94 C269 84 276 84 282 99 L287 116 C291 122 294 114 300 94 C310 83 326 84 338 98 L348 120 C352 124 356 113 364 96 C379 86 408 86 444 93"
-                  stroke="#38bdf8" stroke-width="2.1" stroke-linecap="round"/>
-            <!-- Special points -->
-            <circle cx="226" cy="24" r="3" fill="#38bdf8"/>
-            <circle cx="162" cy="94" r="3" fill="#34d399"/>
-            <circle cx="255" cy="109" r="2.6" fill="#f59e0b"/>
-            <circle cx="289" cy="119" r="2.6" fill="#f59e0b"/>
-            <circle cx="350" cy="122" r="2.6" fill="#f59e0b"/>
-            <!-- Axis labels & callouts -->
-            <g fill="#94a3b8" font-size="8.5" font-family="ui-monospace,monospace">
-              <text x="8" y="21">0 dB</text>
-              <text x="4" y="49">-20</text>
-              <text x="4" y="77">-40</text>
-              <text x="4" y="105">-60</text>
-              <text x="4" y="133">-80</text>
-              <text x="110" y="146">10 MHz</text>
-              <text x="208" y="146" fill="#93c5fd">58 MHz</text>
-              <text x="318" y="146">100 MHz</text>
-            </g>
-            <g font-size="8.5" font-family="ui-monospace,monospace">
-              <text x="128" y="110" fill="#6ee7b7">S11 min -46 dB</text>
-              <text x="262" y="76" fill="#fbbf24">fz1..fz3</text>
-              <text x="380" y="34" fill="#38bdf8">— S21 (Q/ESR)</text>
-              <text x="380" y="47" fill="#34d399">— S11 (RL)</text>
-            </g>
-          </svg>
-          <div class="preview-cap">
-            <span>Q_L=130 · Q_C=300 · DCR=10 mΩ · SRF=500 MHz · E24</span>
-            <span>S11 / S21</span>
+        <!-- Live Telemetry Readout Bar -->
+        <div class="con-telemetry">
+          <div class="tel-cell">
+            <span class="tel-k">FREQ SWEEP</span>
+            <span class="tel-v" id="telFreq">58.0 MHz</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-k" id="telK2">S21 / MAG</span>
+            <span class="tel-v cyan" id="telS21">-0.08 dB</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-k" id="telK3">ORACLE DELTA</span>
+            <span class="tel-v green" id="telErr">2.8e-14 dB</span>
           </div>
         </div>
       </div>
@@ -924,143 +1207,173 @@ footer {
   </div>
 </header>
 
-<main class="w">
-  <!-- KPI Strip -->
-  <div class="kpis">
-    <div class="kpi">
-      <b class="kpi-val">&lt; 10⁻¹⁰ dB</b>
-      <div class="kpi-lbl i18n">
-        <span class="en">Passive LC ABCD verification &amp; passivity gate</span>
-        <span class="ru">Точность синтеза LC по ABCD и контроль пассивности</span>
+<!-- CONTINUOUS ENGINEERING SPECIFICATION MARQUEE -->
+<div class="marquee" aria-hidden="true">
+  <div class="marquee-track">
+    <span class="marquee-item">BUTTERWORTH</span>
+    <span class="marquee-item">CHEBYSHEV I &amp; II</span>
+    <span class="marquee-item">ELLIPTIC CAUER</span>
+    <span class="marquee-item">BESSEL–THOMSON</span>
+    <span class="marquee-item">GAUSSIAN</span>
+    <span class="marquee-item">LEGENDRE CLASS L</span>
+    <span class="marquee-item">DARLINGTON R_S ≠ R_L</span>
+    <span class="marquee-item">SINGLY-TERMINATED N ≤ 33</span>
+    <span class="marquee-item">LINEAR-AC MNA SPICE</span>
+    <span class="marquee-item">TOUCHSTONE .S2P</span>
+    <span class="marquee-item">E6–E96 DISCRETE FIT</span>
+    <span class="marquee-item">MONTE CARLO YIELD</span>
+    <span class="marquee-item">BUTTERWORTH</span>
+    <span class="marquee-item">CHEBYSHEV I &amp; II</span>
+    <span class="marquee-item">ELLIPTIC CAUER</span>
+    <span class="marquee-item">BESSEL–THOMSON</span>
+    <span class="marquee-item">GAUSSIAN</span>
+    <span class="marquee-item">LEGENDRE CLASS L</span>
+    <span class="marquee-item">DARLINGTON R_S ≠ R_L</span>
+    <span class="marquee-item">SINGLY-TERMINATED N ≤ 33</span>
+    <span class="marquee-item">LINEAR-AC MNA SPICE</span>
+    <span class="marquee-item">TOUCHSTONE .S2P</span>
+    <span class="marquee-item">E6–E96 DISCRETE FIT</span>
+    <span class="marquee-item">MONTE CARLO YIELD</span>
+  </div>
+</div>
+
+<!-- KPI TELEMETRY BAND -->
+<div class="band-dark-tight">
+  <div class="w">
+    <div class="kpi-grid">
+      <div class="kpi-cell reveal">
+        <span class="kpi-idx">METRIC 01</span>
+        <b class="kpi-val">&lt; 10⁻¹⁰ dB</b>
+        <div class="kpi-lbl i18n">
+          <span class="en">Passive LC ABCD verification &amp; passivity gate</span>
+          <span class="ru">Точность синтеза LC по ABCD и контроль пассивности</span>
+        </div>
       </div>
-    </div>
-    <div class="kpi">
-      <b class="kpi-val">≤ 10⁻¹⁰ MNA</b>
-      <div class="kpi-lbl i18n">
-        <span class="en">Exported SPICE .cir re-parsed &amp; solved on 4,001 pts</span>
-        <span class="ru">Проверка SPICE .cir с диска на 4 001 частотной точке</span>
+      <div class="kpi-cell reveal reveal-d1">
+        <span class="kpi-idx">METRIC 02</span>
+        <b class="kpi-val">≤ 10⁻¹⁰ MNA</b>
+        <div class="kpi-lbl i18n">
+          <span class="en">Exported SPICE .cir re-parsed &amp; solved on 4,001 pts</span>
+          <span class="ru">Проверка SPICE .cir с диска на 4 001 частотной точке</span>
+        </div>
       </div>
-    </div>
-    <div class="kpi">
-      <b class="kpi-val">2–15 ms</b>
-      <div class="kpi-lbl i18n">
-        <span class="en">Headless CLI synthesis per filter for CI &amp; batch</span>
-        <span class="ru">Консольный расчёт одного фильтра для CI и скриптов</span>
+      <div class="kpi-cell reveal reveal-d2">
+        <span class="kpi-idx">METRIC 03</span>
+        <b class="kpi-val">2–15 ms</b>
+        <div class="kpi-lbl i18n">
+          <span class="en">Headless CLI synthesis per filter for CI &amp; batch</span>
+          <span class="ru">Консольный расчёт одного фильтра для CI и скриптов</span>
+        </div>
       </div>
-    </div>
-    <div class="kpi">
-      <b class="kpi-val i18n"><span class="en">$0 / Seat</span><span class="ru">$0 / место</span></b>
-      <div class="kpi-lbl i18n">
-        <span class="en">Apache-2.0 · 2,386 tests · portable native builds</span>
-        <span class="ru">Apache-2.0 · 2 386 тестов · без лицензий и привязки</span>
+      <div class="kpi-cell reveal reveal-d3">
+        <span class="kpi-idx">METRIC 04</span>
+        <b class="kpi-val i18n"><span class="en">$0 / Seat</span><span class="ru">$0 / место</span></b>
+        <div class="kpi-lbl i18n">
+          <span class="en">Apache-2.0 · 2,388 tests · native cross-platform builds</span>
+          <span class="ru">Apache-2.0 · 2 388 тестов · нативные сборки без лицензий</span>
+        </div>
       </div>
     </div>
   </div>
+</div>
 
-  <!-- Core Capabilities -->
-  <section id="features">
-    <div class="sec-head">
-      <div class="sec-tag i18n"><span class="en">Multi-Domain Synthesis</span><span class="ru">Мультидоменный синтез</span></div>
-      <h2 class="i18n">
-        <span class="en">Four Engineering Domains in One Verified Workbench</span>
-        <span class="ru">Четыре инженерных домена в одной проверенной среде</span>
-      </h2>
-      <p class="sec-sub i18n">
-        <span class="en">Synthesize, inspect, perturb with real-world parasitics and tolerances, and export production artifacts without switching tools.</span>
-        <span class="ru">Синтезируйте, анализируйте с учётом реальных потерь и допусков и экспортируйте проверенные схемы в одном приложении и CLI.</span>
+<!-- EDITORIAL ALABASTER BAND: FOUR DOMAINS -->
+<section id="capabilities" class="band-paper">
+  <div class="w">
+    <div class="sec-meta reveal">
+      <div>
+        <div class="eyebrow-mono i18n"><span class="en">01 / Multi-Domain Synthesis</span><span class="ru">01 / Мультидоменный синтез</span></div>
+        <h2 class="i18n">
+          <span class="en">Four Engineering Domains in One Verified Platform</span>
+          <span class="ru">Четыре инженерных домена в одной платформе</span>
+        </h2>
+      </div>
+      <p class="sec-desc i18n">
+        <span class="en">Synthesize, inspect under real-world parasitics and tolerances, and export verified schematics and netlists without switching tools.</span>
+        <span class="ru">Синтезируйте, проверяйте реальные потери и допуски и экспортируйте доказанные схемы и SPICE-файлы в одной среде.</span>
       </p>
     </div>
 
-    <div class="grid-2">
-      <article class="card">
-        <div class="card-head">
-          <div class="card-ico" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3c0-3 2-3 2 0s2-3 2 0 2-3 2 0 2-3 2 0h9"/><path d="M16 7v10"/><path d="M20 7v10"/></svg>
-          </div>
-          <h3 class="i18n"><span class="en">Passive LC &amp; RF Ladders</span><span class="ru">Пассивные LC и ВЧ-цепи</span></h3>
+    <div class="matrix-2">
+      <article class="m-card reveal">
+        <div class="m-head">
+          <span class="m-num">DOMAIN 01 // PASSIVE RF</span>
+          <span class="m-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12h3c0-3 2-3 2 0s2-3 2 0 2-3 2 0 2-3 2 0h9"/><path d="M16 7v10M20 7v10"/></svg></span>
         </div>
+        <h3 class="i18n"><span class="en">Passive LC &amp; RF Ladders</span><span class="ru">Пассивные LC и ВЧ-цепи</span></h3>
         <p class="i18n">
           <span class="en">7 analog families, doubly- and singly-terminated ladders (up to N=33), Darlington R_S ≠ R_L, odd N=3..11 Elliptic &amp; Chebyshev-II π/T resonant ladders, coupled-resonator &amp; equal-L Norton BP, balanced Z/2 rails, finite Q_L/Q_C + DCR/SRF/ESL parasitics, E6–E96 Discrete Fit, Norton/π↔T transforms &amp; Monte Carlo yield.</span>
           <span class="ru">7 аналоговых семейств, дву- и однонагруженные цепи (до N=33), Дарлингтон R_S ≠ R_L, нечётные N=3..11 Эллиптич. и Чебышёва II π/T с резонаторами, связанные и равноиндуктивные ПФ, симметричные шины Z/2, Q_L/Q_C + DCR/SRF/ESL, Подбор ряда E6–E96, преобразования Нортона/π↔T и Монте-Карло.</span>
         </p>
       </article>
 
-      <article class="card">
-        <div class="card-head">
-          <div class="card-ico" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 19 12 5 20 5 4"/><line x1="2" y1="9" x2="5" y2="9"/><line x1="2" y1="15" x2="5" y2="15"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
-          </div>
-          <h3 class="i18n"><span class="en">Active Op-Amp &amp; Verified SPICE</span><span class="ru">Активные ОУ и проверка SPICE</span></h3>
+      <article class="m-card reveal reveal-d1">
+        <div class="m-head">
+          <span class="m-num">DOMAIN 02 // ACTIVE ANALOG</span>
+          <span class="m-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="5 4 19 12 5 20 5 4"/><line x1="2" y1="9" x2="5" y2="9"/><line x1="2" y1="15" x2="5" y2="15"/><line x1="19" y1="12" x2="22" y2="12"/></svg></span>
         </div>
+        <h3 class="i18n"><span class="en">Active Op-Amp &amp; Verified SPICE</span><span class="ru">Активные ОУ и проверка SPICE</span></h3>
         <p class="i18n">
           <span class="en">Pole/zero-driven cascades for even and odd orders across all 7 families: Sallen-Key LP/HP, MFB LP/BP, Notch Summer, Tow-Thomas, Akerberg-Mossberg, SVF, Twin-T, asymmetrical BP, custom --notch-hz zeros, ascending-Q stage ordering, tolerance Monte Carlo &amp; linear-AC MNA-verified SPICE .cir export.</span>
           <span class="ru">Полюсно-нулевые каскады чётных и нечётных порядков по всем 7 семействам: Саллен-Ки, MFB, режектор-сумматор, Тау-Томас, Акерберг-Моссберг, SVF, двойной Т-мост, асимметричный ПФ, пользовательские нули --notch-hz, сортировка по возрастанию Q, Монте-Карло и MNA-проверенный экспорт SPICE .cir.</span>
         </p>
       </article>
 
-      <article class="card">
-        <div class="card-head">
-          <div class="card-ico" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 16 6 8 10 18 14 6 18 14 22 10"/></svg>
-          </div>
-          <h3 class="i18n"><span class="en">Digital IIR / FIR &amp; RF Matching</span><span class="ru">Цифровые IIR / FIR и ВЧ-инструменты</span></h3>
+      <article class="m-card reveal">
+        <div class="m-head">
+          <span class="m-num">DOMAIN 03 // DSP &amp; RF MATCH</span>
+          <span class="m-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="2 16 6 8 10 18 14 6 18 14 22 10"/></svg></span>
         </div>
+        <h3 class="i18n"><span class="en">Digital IIR / FIR &amp; RF Matching</span><span class="ru">Цифровые IIR / FIR и ВЧ-согласование</span></h3>
         <p class="i18n">
           <span class="en">Four IIR s-to-z transforms (Bilinear with prewarping, Impulse-Invariant, Step-Invariant, Matched-Z SOS), linear-phase windowed-sinc FIR (5 windows), lumped L/Pi/T impedance matching with Smith &amp; polar charts, all-pass group-delay equalizers, and step/impulse ringing metrics.</span>
           <span class="ru">Четыре метода IIR (билинейный с предкоррекцией, импульсно- и ступенчато-инвариантный, Matched-Z SOS), линейно-фазовые оконные FIR (5 окон), согласование L/Pi/T с диаграммами Смита и полярной, корректоры ГВЗ All-Pass и анализ звона ИХ/ПХ.</span>
         </p>
       </article>
 
-      <article class="card">
-        <div class="card-head">
-          <div class="card-ico" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-          </div>
-          <h3 class="i18n"><span class="en">Desktop Workbench &amp; Exports</span><span class="ru">Настольная среда и экспорт</span></h3>
+      <article class="m-card reveal reveal-d1">
+        <div class="m-head">
+          <span class="m-num">DOMAIN 04 // WORKBENCH &amp; EXPORTS</span>
+          <span class="m-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="14"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span>
         </div>
+        <h3 class="i18n"><span class="en">Desktop Workbench &amp; Artifacts</span><span class="ru">Настольная среда и артефакты</span></h3>
         <p class="i18n">
           <span class="en">Modern PySide6 dark/light GUI in EN &amp; RU, live vector schematics with click-to-edit BOM, Pin Compare &amp; ideal/real overlays, 34 built-in presets, Touchstone .s1p/.s2p read &amp; write, legacy .ftr/.tfr import, .fbench.json workspaces, CSV, SVG &amp; multi-page bilingual vector PDF dossiers.</span>
           <span class="ru">Современный интерфейс PySide6 (тёмная/светлая темы, EN/RU), интерактивная векторная схема с правкой BOM, Pin Compare и наложение идеал/реал, 34 пресета, Touchstone .s1p/.s2p, импорт .ftr/.tfr, проекты .fbench.json, CSV, SVG и многостраничные векторные PDF-отчёты.</span>
         </p>
       </article>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- Interactive CLI Showcase -->
-  <section id="cli">
-    <div class="sec-head">
-      <div class="sec-tag i18n"><span class="en">Headless Automation &amp; CI</span><span class="ru">Автоматизация CLI и CI</span></div>
-      <h2 class="i18n">
-        <span class="en">Reproducible One-Line CLI Synthesis</span>
-        <span class="ru">Воспроизводимый синтез из командной строки</span>
-      </h2>
-      <p class="sec-sub i18n">
-        <span class="en">Every GUI state generates an exact, scriptable CLI command — ideal for sweeps, regression gates, and automated hardware documentation.</span>
-        <span class="ru">Любое состояние GUI формирует точную команду CLI — удобно для массовых прогонов, CI-проверок и автоматической документации.</span>
+<!-- DARK BAND: CLI & HOMEBREW AUTOMATION + VERIFICATION ORACLES -->
+<section id="cli" class="band-dark">
+  <div class="w">
+    <div class="sec-meta reveal">
+      <div>
+        <div class="eyebrow-mono i18n"><span class="en">02 / Headless Automation &amp; CI</span><span class="ru">02 / Консоль, Homebrew и CI</span></div>
+        <h2 class="i18n">
+          <span class="en">Deterministic One-Line CLI Synthesis</span>
+          <span class="ru">Детерминированный синтез из командной строки</span>
+        </h2>
+      </div>
+      <p class="sec-desc i18n">
+        <span class="en">Every GUI state emits an exact reproducible CLI command — built for sweeps, CI regression gates, and automated hardware dossiers.</span>
+        <span class="ru">Любое состояние GUI формирует точную команду CLI — удобно для массовых прогонов, CI-проверок и автодокументации.</span>
       </p>
     </div>
 
-    <div class="cli-panel">
-      <div class="cli-bar">
-        <div class="cli-tabs" role="tablist" aria-label="CLI Examples">
-          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="lc">
-            <span class="i18n-inline"><span class="en">Passive LC RF</span><span class="ru">Пассивный LC ВЧ</span></span>
-          </button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="active">
-            <span class="i18n-inline"><span class="en">Active SPICE</span><span class="ru">Активный SPICE</span></span>
-          </button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="iir">
-            <span class="i18n-inline"><span class="en">Digital IIR</span><span class="ru">Цифровой IIR</span></span>
-          </button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="match">
-            <span class="i18n-inline"><span class="en">RF Match</span><span class="ru">ВЧ-согласование</span></span>
-          </button>
+    <div class="terminal reveal">
+      <div class="term-bar">
+        <div class="term-tabs" role="tablist" aria-label="CLI Examples">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="lc"><span class="i18n-inline"><span class="en">Passive LC RF</span><span class="ru">LC ВЧ</span></span></button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="active"><span class="i18n-inline"><span class="en">Active SPICE</span><span class="ru">Активный SPICE</span></span></button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="iir"><span class="i18n-inline"><span class="en">Digital IIR</span><span class="ru">Цифровой IIR</span></span></button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="match"><span class="i18n-inline"><span class="en">RF Match</span><span class="ru">Согласование</span></span></button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="brew">macOS Brew</button>
         </div>
         <button type="button" class="copy-btn" id="copyBtn">
-          <span class="i18n-inline" id="copyLabel">
-            <span class="en">Copy</span>
-            <span class="ru">Копировать</span>
-          </span>
+          <span class="i18n-inline"><span class="en">Copy</span><span class="ru">Копировать</span></span>
         </button>
       </div>
 
@@ -1080,112 +1393,133 @@ footer {
 
         <pre class="cli-code" data-panel="match"><span class="cmd-comment"># 3-element Pi impedance matching network (50 Ω → 200 Ω @ 145 MHz, Q = 3) with Smith chart</span>
 <span class="cmd-prompt">$ </span>filterbench match <span class="cmd-flag">--rs</span> 50 <span class="cmd-flag">--rl</span> 200 <span class="cmd-flag">--f0</span> 145e6 <span class="cmd-flag">--topology</span> pi <span class="cmd-flag">--q</span> 3 <span class="cmd-flag">--smith</span> out/match_smith.png</pre>
+
+        <pre class="cli-code" data-panel="brew"><span class="cmd-comment"># Install both FilterBench.app and the `filterbench` CLI on macOS (Apple Silicon &amp; Intel)</span>
+<span class="cmd-prompt">$ </span>brew install <span class="cmd-flag">--cask --no-quarantine</span> maximusgrebnev/tap/filterbench</pre>
       </div>
     </div>
-  </section>
 
-  <!-- Self-Verification Pillars -->
-  <section id="verification">
-    <div class="sec-head">
-      <div class="sec-tag i18n"><span class="en">Engineering Contract</span><span class="ru">Инженерный контракт</span></div>
-      <h2 class="i18n">
-        <span class="en">Every Synthesized Network Proves Itself Before Shipping</span>
-        <span class="ru">Каждая синтезированная схема доказывает свою корректность</span>
-      </h2>
-    </div>
-
-    <div class="grid-3">
-      <div class="pillar">
-        <span class="pillar-num">ORACLE 01 · ABCD</span>
-        <h3 class="i18n"><span class="en">Chain-Matrix &amp; Passivity Gate</span><span class="ru">Контроль по матрицам ABCD</span></h3>
-        <p class="i18n">
-          <span class="en">Every doubly- or singly-terminated LC ladder is re-analyzed through its exact ABCD cascade against the analytic prototype target (&lt; 10⁻¹⁰ dB) and checked for lossless/lossy passivity |S₁₁|² + |S₂₁|² ≤ 1.</span>
-          <span class="ru">Каждая дву- и однонагруженная LC-цепь пересчитывается через каскад матриц ABCD против аналитического эталона (&lt; 10⁻¹⁰ dB) с проверкой пассивности |S₁₁|² + |S₂₁|² ≤ 1.</span>
+    <div id="verification" style="margin-top: 76px;">
+      <div class="sec-meta reveal">
+        <div>
+          <div class="eyebrow-mono i18n"><span class="en">03 / Engineering Contract</span><span class="ru">03 / Инженерный контракт</span></div>
+          <h2 class="i18n">
+            <span class="en">Every Circuit Proves Itself Before Shipping</span>
+            <span class="ru">Каждая схема доказывает корректность до экспорта</span>
+          </h2>
+        </div>
+        <p class="sec-desc i18n">
+          <span class="en">Zero black-box formulas. Independent numerical oracles verify every ladder, active netlist, and digital transfer function.</span>
+          <span class="ru">Никаких «чёрных ящиков». Независимые численные оракулы проверяют каждую LC-цепь, SPICE-файл и цифровую модель.</span>
         </p>
       </div>
 
-      <div class="pillar">
-        <span class="pillar-num">ORACLE 02 · MNA SPICE</span>
-        <h3 class="i18n"><span class="en">Round-Trip SPICE Verification</span><span class="ru">Сквозная проверка SPICE MNA</span></h3>
-        <p class="i18n">
-          <span class="en">Exported active SPICE netlists are re-read from disk and solved via an internal linear-AC Modified Nodal Analysis engine across 4,001 points (≤ 10⁻¹⁰ error) — guaranteeing the netlist matches the math.</span>
-          <span class="ru">Экспортированные SPICE-файлы повторно читаются с диска и решаются встроенным AC MNA-солвером на 4 001 точке (≤ 10⁻¹⁰) — гарантия совпадения схемы и передаточной функции.</span>
-        </p>
-      </div>
+      <div class="oracle-grid">
+        <div class="oracle-card reveal">
+          <span class="oracle-tag">ORACLE 01 // ABCD</span>
+          <h3 class="i18n"><span class="en">Chain-Matrix &amp; Passivity Gate</span><span class="ru">Контроль по матрицам ABCD</span></h3>
+          <p class="i18n">
+            <span class="en">Every doubly- or singly-terminated LC ladder is re-analyzed through its exact ABCD cascade against the analytic prototype target (&lt; 10⁻¹⁰ dB) and checked for passivity |S₁₁|² + |S₂₁|² ≤ 1.</span>
+            <span class="ru">Каждая дву- и однонагруженная LC-цепь пересчитывается через каскад матриц ABCD против аналитического эталона (&lt; 10⁻¹⁰ dB) с проверкой пассивности |S₁₁|² + |S₂₁|² ≤ 1.</span>
+          </p>
+        </div>
 
-      <div class="pillar">
-        <span class="pillar-num">ORACLE 03 · 6 LAYERS</span>
-        <h3 class="i18n"><span class="en">Honest Theorems &amp; 2,386 Tests</span><span class="ru">Строгие теоремы и 2 386 тестов</span></h3>
-        <p class="i18n">
-          <span class="en">Impossible specs fail loudly with named realizability theorems instead of silent clipping. A 6-layer suite pins SciPy/ABCD/MNA oracles, boundary fuzzing, 34-preset CLI↔GUI parity, and EN/RU outputs.</span>
-          <span class="ru">Нереализуемые спецификации отклоняются с указанием теоремы вместо тихого искажения. 6-уровневый набор проверяет оракулы SciPy/ABCD/MNA, фаззинг, 34 пресета и EN/RU-отчёты.</span>
-        </p>
+        <div class="oracle-card reveal reveal-d1">
+          <span class="oracle-tag">ORACLE 02 // MNA SPICE</span>
+          <h3 class="i18n"><span class="en">Round-Trip SPICE Verification</span><span class="ru">Сквозная проверка SPICE MNA</span></h3>
+          <p class="i18n">
+            <span class="en">Exported active SPICE netlists are re-read from disk and solved via an internal linear-AC Modified Nodal Analysis engine across 4,001 points (≤ 10⁻¹⁰ error) — guaranteeing netlist fidelity.</span>
+            <span class="ru">Экспортированные SPICE-файлы повторно читаются с диска и решаются встроенным AC MNA-солвером на 4 001 точке (≤ 10⁻¹⁰) — гарантия совпадения схемы и передаточной функции.</span>
+          </p>
+        </div>
+
+        <div class="oracle-card reveal reveal-d2">
+          <span class="oracle-tag">ORACLE 03 // 6 LAYERS</span>
+          <h3 class="i18n"><span class="en">Honest Theorems &amp; 2,388 Tests</span><span class="ru">Строгие теоремы и 2 388 тестов</span></h3>
+          <p class="i18n">
+            <span class="en">Impossible specs fail loudly with named realizability theorems instead of silent clipping. A 6-layer suite pins SciPy/ABCD/MNA oracles, fuzzing, 34-preset CLI↔GUI parity, and EN/RU outputs.</span>
+            <span class="ru">Нереализуемые спецификации отклоняются с указанием теоремы вместо тихого искажения. 6-уровневый набор проверяет оракулы SciPy/ABCD/MNA, фаззинг, 34 пресета и EN/RU-отчёты.</span>
+          </p>
+        </div>
       </div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- Documentation & Downloads -->
-  <section id="docs">
-    <div class="sec-head">
-      <div class="sec-tag i18n"><span class="en">Documentation Bundle</span><span class="ru">Комплект документации</span></div>
-      <h2 class="i18n">
-        <span class="en">Open Architecture, Math Proofs &amp; Roadmap</span>
-        <span class="ru">Открытая архитектура, формулы и дорожная карта</span>
-      </h2>
+<!-- ALABASTER BAND: DOCUMENTATION BUNDLE -->
+<section id="docs" class="band-paper">
+  <div class="w">
+    <div class="sec-meta reveal">
+      <div>
+        <div class="eyebrow-mono i18n"><span class="en">04 / Documentation Bundle</span><span class="ru">04 / Комплект документации</span></div>
+        <h2 class="i18n">
+          <span class="en">Open Architecture, Math Proofs &amp; Roadmap</span>
+          <span class="ru">Открытая архитектура, формулы и дорожная карта</span>
+        </h2>
+      </div>
+      <p class="sec-desc i18n">
+        <span class="en">Every equation, normalization convention, CLI flag, and verification threshold is open and audited alongside the source code.</span>
+        <span class="ru">Все формулы, соглашения о нормировке, флаги CLI и пороги верификации открыты и поддерживаются вместе с кодом.</span>
+      </p>
     </div>
 
-    <div class="docs-grid">
-      <a class="doc-link" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">
-        <strong>docs/README.md</strong>
+    <div class="docs-matrix reveal">
+      <a class="doc-cell" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">
+        <div class="doc-cell-top"><strong>docs/README.md</strong><span class="doc-arr" aria-hidden="true">↗</span></div>
         <span class="i18n"><span class="en">Complete documentation index &amp; reading order by role</span><span class="ru">Полный индекс документации и порядок чтения по ролям</span></span>
       </a>
-      <a class="doc-link" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/MATH_REFERENCE.md" target="_blank" rel="noopener noreferrer">
-        <strong>docs/MATH_REFERENCE.md</strong>
+      <a class="doc-cell" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/MATH_REFERENCE.md" target="_blank" rel="noopener noreferrer">
+        <div class="doc-cell-top"><strong>docs/MATH_REFERENCE.md</strong><span class="doc-arr" aria-hidden="true">↗</span></div>
         <span class="i18n"><span class="en">All synthesis equations, normalizations &amp; realizability proofs</span><span class="ru">Все формулы синтеза, нормировки и теоремы реализуемости</span></span>
       </a>
-      <a class="doc-link" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/CLI_REFERENCE.md" target="_blank" rel="noopener noreferrer">
-        <strong>docs/CLI_REFERENCE.md</strong>
+      <a class="doc-cell" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/CLI_REFERENCE.md" target="_blank" rel="noopener noreferrer">
+        <div class="doc-cell-top"><strong>docs/CLI_REFERENCE.md</strong><span class="doc-arr" aria-hidden="true">↗</span></div>
         <span class="i18n"><span class="en">All 7 subcommands, flags, validation rules &amp; recipes</span><span class="ru">Все 7 подкоманд, флаги, правила проверки и рецепты</span></span>
       </a>
-      <a class="doc-link" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/VALIDATION_AND_PROOF.md" target="_blank" rel="noopener noreferrer">
-        <strong>docs/VALIDATION_AND_PROOF.md</strong>
+      <a class="doc-cell" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/VALIDATION_AND_PROOF.md" target="_blank" rel="noopener noreferrer">
+        <div class="doc-cell-top"><strong>docs/VALIDATION_AND_PROOF.md</strong><span class="doc-arr" aria-hidden="true">↗</span></div>
         <span class="i18n"><span class="en">6-layer verification methodology &amp; acceptance thresholds</span><span class="ru">6-уровневая методика доказательства и пороги приёмки</span></span>
       </a>
-      <a class="doc-link" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">
-        <strong>docs/ARCHITECTURE.md</strong>
-        <span class="i18n"><span class="en">Layered architecture, synthesis pipelines &amp; cross-platform builds</span><span class="ru">Слоистая архитектура, конвейеры синтеза и сборка пакетов</span></span>
+      <a class="doc-cell" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">
+        <div class="doc-cell-top"><strong>docs/ARCHITECTURE.md</strong><span class="doc-arr" aria-hidden="true">↗</span></div>
+        <span class="i18n"><span class="en">Layered architecture, synthesis pipelines &amp; packaging</span><span class="ru">Слоистая архитектура, конвейеры синтеза и сборка</span></span>
       </a>
-      <a class="doc-link" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">
-        <strong>docs/ROADMAP.md</strong>
+      <a class="doc-cell" href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">
+        <div class="doc-cell-top"><strong>docs/ROADMAP.md</strong><span class="doc-arr" aria-hidden="true">↗</span></div>
         <span class="i18n"><span class="en">Strategic v0.2 → v1.0 plan: Track A → B → C → Distributed RF</span><span class="ru">Стратегический план v0.2 → v1.0: треки A → B → C → СВЧ</span></span>
       </a>
     </div>
-  </section>
+  </div>
+</section>
 
-  <footer>
-    <span>FilterBench v0.1.4 · Apache-2.0 · filterbench.org</span>
-    <div class="foot-links">
-      <a href="https://github.com/maximusgrebnev/filterbench" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a href="https://github.com/maximusgrebnev/filterbench/releases/latest" target="_blank" rel="noopener noreferrer"><span class="i18n-inline"><span class="en">Releases</span><span class="ru">Релизы</span></span></a>
-      <a href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer"><span class="i18n-inline"><span class="en">Docs</span><span class="ru">Документация</span></span></a>
-      <a href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer"><span class="i18n-inline"><span class="en">Roadmap</span><span class="ru">Дорожная карта</span></span></a>
+<footer>
+  <div class="w">
+    <div class="foot-inner">
+      <span>FILTERBENCH v0.1.4 · APACHE-2.0 · FILTERBENCH.ORG</span>
+      <div class="foot-links">
+        <a href="https://github.com/maximusgrebnev/filterbench" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/maximusgrebnev/filterbench/releases/latest" target="_blank" rel="noopener noreferrer"><span class="i18n-inline"><span class="en">Releases</span><span class="ru">Релизы</span></span></a>
+        <a href="https://github.com/maximusgrebnev/homebrew-tap" target="_blank" rel="noopener noreferrer">Homebrew</a>
+        <a href="https://github.com/maximusgrebnev/filterbench/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer"><span class="i18n-inline"><span class="en">Docs</span><span class="ru">Доки</span></span></a>
+        <a href="https://github.com/maximusgrebnev/filterbench/blob/main/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener noreferrer"><span class="i18n-inline"><span class="en">Security</span><span class="ru">Безопасность</span></span></a>
+      </div>
     </div>
-  </footer>
-</main>
+    <div class="foot-signpath">
+      <span>Free Windows code signing by <a href="https://signpath.io/" target="_blank" rel="noopener noreferrer">SignPath.io</a>, certificate by <a href="https://signpath.org/" target="_blank" rel="noopener noreferrer">SignPath Foundation</a> (application in progress) · 100% offline, zero telemetry.</span>
+      <span>© 2026 Max Grebnev</span>
+    </div>
+  </div>
+</footer>
 
 <script>
 (function () {
+  var REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* 1. Zero-blink EN / RU switch */
   var TITLES = {
     en: 'FilterBench — Electronic Filter Synthesis & RF EDA Tool',
     ru: 'FilterBench — САПР электронных, ВЧ и цифровых фильтров'
   };
-  var COMMANDS = {
-    lc: 'filterbench design --approx elliptic --type lowpass --order 7 --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-dcr 0.01 --lc-srf 500e6 --lc-esl 50e-12 --lc-eseries-l E24 --lc-eseries-c E24 --lc-s2p out/lpf58.s2p --lc-spice out/lpf58.cir',
-    active: 'filterbench design --approx elliptic --type lowpass --order 6 --cutoff 1000 --rp 0.5 --rs 40 --components --spice out/active_lpf6.cir',
-    iir: 'filterbench iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000 --method bilinear',
-    match: 'filterbench match --rs 50 --rl 200 --f0 145e6 --topology pi --q 3 --smith out/match_smith.png'
-  };
-
   var langButtons = document.querySelectorAll('.lang-opt');
   var enNodes = document.querySelectorAll('.en');
   var ruNodes = document.querySelectorAll('.ru');
@@ -1206,16 +1540,266 @@ footer {
       try { localStorage.setItem('fb_lang', lang); } catch (e) {}
     }
   }
-
   applyLang(document.documentElement.lang === 'ru' ? 'ru' : 'en', false);
-
   for (var i = 0; i < langButtons.length; i++) {
     langButtons[i].addEventListener('click', function () {
       applyLang(this.dataset.lang, true);
     });
   }
 
-  /* Zero-shift CLI tabs + copy feedback */
+  /* 2. Hero Ambient Sculptural Wave Canvas (Palantir-style precision telemetry backdrop) */
+  var canvas = document.getElementById('heroWave');
+  if (canvas && canvas.getContext) {
+    var ctx = canvas.getContext('2d');
+    var cw = 0, ch = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    function resizeCanvas() {
+      var rect = canvas.getBoundingClientRect();
+      cw = rect.width; ch = rect.height;
+      canvas.width = Math.max(1, Math.floor(cw * dpr));
+      canvas.height = Math.max(1, Math.floor(ch * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    var t0 = performance.now();
+    function drawWaves(now) {
+      var t = (now - t0) * 0.00042;
+      ctx.clearRect(0, 0, cw, ch);
+      for (var r = 0; r < 5; r++) {
+        ctx.beginPath();
+        var baseY = ch * (0.48 + r * 0.085);
+        var amp = 34 - r * 4;
+        for (var x = 0; x <= cw; x += 12) {
+          var u = x / Math.max(cw, 1);
+          var env = Math.exp(-Math.pow((u - 0.52) * 3.0, 2));
+          var roll = 1 / (1 + Math.exp((u - 0.62) * 8));
+          var y = baseY - env * amp * Math.cos(u * 6.5 - t * (1.2 + r * 0.15)) + (1 - roll) * 42;
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = r === 0 ? 'rgba(56, 189, 248, 0.22)' : 'rgba(255, 255, 255, ' + (0.09 - r * 0.014) + ')';
+        ctx.lineWidth = r === 0 ? 1.4 : 1;
+        ctx.stroke();
+      }
+      if (!REDUCED) requestAnimationFrame(drawWaves);
+    }
+    drawWaves(t0);
+  }
+
+  /* 3. Live Interactive Verification Console (3 modes + real sweeping Bode telemetry) */
+  var MODES = {
+    lc: {
+      badge: '● ABCD < 10⁻¹⁰ dB',
+      err: '2.8e-14 dB',
+      k2: 'S21 / S11',
+      axis: ['10 MHz', '58 MHz', '100 MHz'],
+      freqFn: function (u) {
+        var f = 5 * Math.pow(60, u);
+        return (f < 100 ? f.toFixed(1) : Math.round(f)) + ' MHz';
+      },
+      s21: function (u) {
+        if (u < 0.46) return -0.08 - 0.04 * Math.sin(u * 28);
+        var d = (u - 0.46) / 0.54;
+        var base = -1.5 - 52 * Math.min(1, d * 2.4);
+        var n1 = -26 * Math.exp(-Math.pow((u - 0.545) / 0.015, 2));
+        var n2 = -29 * Math.exp(-Math.pow((u - 0.625) / 0.016, 2));
+        var n3 = -31 * Math.exp(-Math.pow((u - 0.775) / 0.022, 2));
+        return Math.max(-78, base + n1 + n2 + n3);
+      },
+      s11: function (u) {
+        if (u > 0.49) return -0.25;
+        var p1 = -34 * Math.exp(-Math.pow((u - 0.29) / 0.045, 2));
+        var p2 = -24 * Math.exp(-Math.pow((u - 0.42) / 0.028, 2));
+        return Math.max(-68, -16 + p1 + p2 + (u > 0.44 ? (u - 0.44) * 320 : 0));
+      }
+    },
+    active: {
+      badge: '● MNA SPICE ≤ 10⁻¹⁰',
+      err: '7.8e-16 REL',
+      k2: '|H(f)| MAG',
+      axis: ['200 Hz', '1.0 kHz', '5.0 kHz'],
+      freqFn: function (u) {
+        var f = 100 * Math.pow(100, u);
+        return f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : Math.round(f) + ' Hz';
+      },
+      s21: function (u) {
+        if (u < 0.48) return -0.25 + 0.22 * Math.cos(u * 26);
+        var d = (u - 0.48) / 0.52;
+        var base = -0.5 - 46 * Math.min(1, d * 2.1);
+        var n1 = -28 * Math.exp(-Math.pow((u - 0.57) / 0.017, 2));
+        var n2 = -30 * Math.exp(-Math.pow((u - 0.69) / 0.020, 2));
+        return Math.max(-78, base + n1 + n2);
+      },
+      s11: null
+    },
+    iir: {
+      badge: '● |p| < 1 · SOS',
+      err: '4.1e-13 dB',
+      k2: '|H(e^jω)|',
+      axis: ['400 Hz', '1.4 kHz', '2.5 kHz'],
+      freqFn: function (u) {
+        var f = 100 + u * 3800;
+        return f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : Math.round(f) + ' Hz';
+      },
+      s21: function (u) {
+        var notch = -58 * Math.exp(-Math.pow((u - 0.50) / 0.14, 4));
+        var z1 = -22 * Math.exp(-Math.pow((u - 0.43) / 0.016, 2));
+        var z2 = -22 * Math.exp(-Math.pow((u - 0.57) / 0.016, 2));
+        return Math.max(-78, notch + z1 + z2);
+      },
+      s11: null
+    }
+  };
+
+  var curMode = 'lc';
+  var curveS21 = document.getElementById('curveS21');
+  var curveS11 = document.getElementById('curveS11');
+  var curveRef = document.getElementById('curveRef');
+  var sweepLine = document.getElementById('sweepLine');
+  var dotS21 = document.getElementById('dotS21');
+  var dotS11 = document.getElementById('dotS11');
+  var telFreq = document.getElementById('telFreq');
+  var telS21 = document.getElementById('telS21');
+  var telErr = document.getElementById('telErr');
+  var telK2 = document.getElementById('telK2');
+  var conBadge = document.getElementById('conBadge');
+  var axisF1 = document.getElementById('axisF1');
+  var axisF2 = document.getElementById('axisF2');
+  var axisF3 = document.getElementById('axisF3');
+
+  function dbToY(db) { return 18 + Math.max(0, Math.min(80, -db)) * 1.5; }
+  function uToX(u) { return 36 + u * 410; }
+
+  function renderModeCurves(modeKey) {
+    curMode = modeKey;
+    var m = MODES[modeKey];
+    conBadge.textContent = m.badge;
+    telErr.textContent = m.err;
+    telK2.textContent = m.k2;
+    axisF1.textContent = m.axis[0];
+    axisF2.textContent = m.axis[1];
+    axisF3.textContent = m.axis[2];
+
+    var d21 = '', d11 = '', dref = '';
+    for (var i = 0; i <= 140; i++) {
+      var u = i / 140;
+      var x = uToX(u).toFixed(1);
+      var y21 = dbToY(m.s21(u)).toFixed(1);
+      var yref = dbToY(m.s21(u) + (u > 0.45 ? -2.2 : 0.08)).toFixed(1);
+      d21 += (i === 0 ? 'M' : 'L') + x + ' ' + y21;
+      dref += (i === 0 ? 'M' : 'L') + x + ' ' + yref;
+      if (m.s11) {
+        var y11 = dbToY(m.s11(u)).toFixed(1);
+        d11 += (i === 0 ? 'M' : 'L') + x + ' ' + y11;
+      }
+    }
+    curveS21.setAttribute('d', d21);
+    curveRef.setAttribute('d', dref);
+    if (m.s11) {
+      curveS11.setAttribute('d', d11);
+      curveS11.style.opacity = '1';
+      dotS11.style.opacity = '1';
+    } else {
+      curveS11.style.opacity = '0';
+      dotS11.style.opacity = '0';
+    }
+
+    var schems = document.querySelectorAll('.con-schem-stack > svg');
+    for (var s = 0; s < schems.length; s++) {
+      schems[s].classList.toggle('active', schems[s].dataset.schem === modeKey);
+    }
+    var btns = document.querySelectorAll('.con-mode');
+    for (var b = 0; b < btns.length; b++) {
+      var on = btns[b].dataset.mode === modeKey;
+      btns[b].classList.toggle('active', on);
+      btns[b].setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+  }
+
+  var modeBtns = document.querySelectorAll('.con-mode');
+  for (var mb = 0; mb < modeBtns.length; mb++) {
+    modeBtns[mb].addEventListener('click', function () {
+      renderModeCurves(this.dataset.mode);
+    });
+  }
+  renderModeCurves('lc');
+
+  var sweepPhase = 0.46;
+  var lastSweepTs = performance.now();
+  function updateSweep(now) {
+    var dt = Math.min(0.05, (now - lastSweepTs) * 0.001);
+    lastSweepTs = now;
+    if (!REDUCED) {
+      sweepPhase = (sweepPhase + dt * 0.095) % 1.0;
+    }
+    var u = 0.04 + 0.92 * (0.5 - 0.5 * Math.cos(sweepPhase * Math.PI * 2));
+    var m = MODES[curMode];
+    var x = uToX(u);
+    var v21 = m.s21(u);
+    sweepLine.setAttribute('x1', x.toFixed(1));
+    sweepLine.setAttribute('x2', x.toFixed(1));
+    dotS21.setAttribute('cx', x.toFixed(1));
+    dotS21.setAttribute('cy', dbToY(v21).toFixed(1));
+    telFreq.textContent = m.freqFn(u);
+    if (m.s11) {
+      var v11 = m.s11(u);
+      dotS11.setAttribute('cx', x.toFixed(1));
+      dotS11.setAttribute('cy', dbToY(v11).toFixed(1));
+      telS21.textContent = v21.toFixed(1) + ' / ' + v11.toFixed(1) + ' dB';
+    } else {
+      telS21.textContent = v21.toFixed(1) + ' dB';
+    }
+    if (!REDUCED) requestAnimationFrame(updateSweep);
+  }
+  updateSweep(lastSweepTs);
+
+  /* 4. Scroll Reveal Observer (only arms elements genuinely below initial viewport) */
+  var reveals = document.querySelectorAll('.reveal:not(.in)');
+  if (!REDUCED && 'IntersectionObserver' in window) {
+    var vh = window.innerHeight || 900;
+    var below = [];
+    for (var r = 0; r < reveals.length; r++) {
+      var rect = reveals[r].getBoundingClientRect();
+      if (rect.top > vh - 20) {
+        reveals[r].classList.add('will-reveal');
+        below.push(reveals[r]);
+      } else {
+        reveals[r].classList.add('in');
+      }
+    }
+    if (below.length) {
+      var io = new IntersectionObserver(function (entries) {
+        for (var e = 0; e < entries.length; e++) {
+          if (entries[e].isIntersecting) {
+            entries[e].target.classList.add('in');
+            io.unobserve(entries[e].target);
+          }
+        }
+      }, { threshold: 0.02, rootMargin: '60px 0px -10px 0px' });
+      for (var b2 = 0; b2 < below.length; b2++) io.observe(below[b2]);
+    }
+  } else {
+    for (var r2 = 0; r2 < reveals.length; r2++) reveals[r2].classList.add('in');
+  }
+
+  /* 5. Spotlight Hover on Dark Oracle Cards */
+  var oCards = document.querySelectorAll('.oracle-card');
+  for (var oc = 0; oc < oCards.length; oc++) {
+    oCards[oc].addEventListener('mousemove', function (ev) {
+      var rect = this.getBoundingClientRect();
+      this.style.setProperty('--mx', (ev.clientX - rect.left) + 'px');
+      this.style.setProperty('--my', (ev.clientY - rect.top) + 'px');
+    });
+  }
+
+  /* 6. CLI Tabs & Copy Button */
+  var COMMANDS = {
+    lc: 'filterbench design --approx elliptic --type lowpass --order 7 --cutoff 58e6 --rp 0.08 --rs 50 --lc --r0 50 --lc-q 130 --lc-q-cap 300 --lc-q-const --lc-dcr 0.01 --lc-srf 500e6 --lc-esl 50e-12 --lc-eseries-l E24 --lc-eseries-c E24 --lc-s2p out/lpf58.s2p --lc-spice out/lpf58.cir',
+    active: 'filterbench design --approx elliptic --type lowpass --order 6 --cutoff 1000 --rp 0.5 --rs 40 --components --spice out/active_lpf6.cir',
+    iir: 'filterbench iir --approx chebyshev2 --type bandstop --order 5 --cutoff 400 --cutoff2 2500 --fs 8000 --method bilinear',
+    match: 'filterbench match --rs 50 --rl 200 --f0 145e6 --topology pi --q 3 --smith out/match_smith.png',
+    brew: 'brew install --cask --no-quarantine maximusgrebnev/tap/filterbench'
+  };
   var activeTab = 'lc';
   var tabs = document.querySelectorAll('.tab-btn');
   var panels = document.querySelectorAll('.cli-code');
