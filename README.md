@@ -1,10 +1,24 @@
+<p align="center">
+  <a href="https://filterbench.org/">
+    <img src="docs/github-header.png" alt="FilterBench — Electronic Filter Synthesis. Self-Verified Before Hardware." width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://filterbench.org/"><strong>Website</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/maximusgrebnev/filterbench/releases/latest"><strong>Downloads (v0.1.4)</strong></a> &nbsp;·&nbsp;
+  <a href="docs/README.md"><strong>Documentation</strong></a> &nbsp;·&nbsp;
+  <a href="docs/ROADMAP.md"><strong>Roadmap (v0.2 → v1.0)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure.pdf"><strong>Brochure PDF (EN)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure_RU.pdf"><strong>PDF (RU)</strong></a> &nbsp;·&nbsp;
+  <a href="LICENSE"><strong>Apache-2.0</strong></a>
+</p>
+
 # FilterBench
 
 **Electronic Filter Synthesis & Analog/RF EDA Workbench** — open-source
 desktop & CLI tool for passive LC ladders, active op-amp SPICE circuits, RF
 impedance matching, and digital IIR/FIR signal processing.
-
-**Website:** https://filterbench.org · **Releases:** [v0.1.4 Downloads](https://github.com/maximusgrebnev/filterbench/releases/latest) · **Docs:** [Documentation Bundle](docs/README.md) · **Roadmap:** [v0.2 → v1.0](docs/ROADMAP.md) · **License:** [Apache-2.0](LICENSE)
 
 > **Engineering contract:** every synthesized circuit is *self-verifying* —
 > passive LC ladders (doubly- and singly-terminated) are re-analyzed through an
