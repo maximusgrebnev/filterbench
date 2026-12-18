@@ -426,8 +426,7 @@ def parse_ftr_text(text: str, *, name: str = "") -> FTRImportResult:
 
     # Verify recognizable filter header / key structure
     has_sig = (
-        "LegacyFTR" in kv_first
-        or ("FilterType" in kv_first and "FilterClass" in kv_first)
+        ("FilterType" in kv_first and "FilterClass" in kv_first)
         or ("Basic_QType" in kv_first and "Basic_BasOrd" in kv_first)
         or ("ciritype" in kv_first and "cirnorder" in kv_first)
     )

@@ -1567,6 +1567,7 @@ def docs_architecture_ru() -> str:
       <tr><td><code>docs/CLI_REFERENCE.md</code></td><td>Полный справочник всех 7 подкоманд, флагов, ограничений и рецептов</td></tr>
       <tr><td><code>docs/VALIDATION_AND_PROOF.md</code></td><td>6-уровневая методика доказательства корректности и пороги приёмки</td></tr>
       <tr><td><code>docs/BATCH_AND_PRODUCTION.md</code></td><td>Пакетный CLI, многопоточный Python <code>ProcessPoolExecutor</code> и CI</td></tr>
+      <tr><td><code>docs/ROADMAP.md</code></td><td>Стратегическая дорожная карта (<code>v0.2</code> → <code>v1.0</code>): этапы развития FilterBench и план A → B → C</td></tr>
       <tr><td><code>AGENTS.md</code></td><td>Регламент внесения правок, обновлений и проверки для агентов и разработчиков</td></tr>
     </table>
     """

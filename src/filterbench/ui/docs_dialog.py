@@ -637,6 +637,7 @@ def _architecture_html() -> str:
       <tr><td><code>docs/CLI_REFERENCE.md</code></td><td>Complete flag-by-flag specification for all 7 CLI subcommands &amp; verified recipes</td></tr>
       <tr><td><code>docs/VALIDATION_AND_PROOF.md</code></td><td>6-layer proof methodology, quantitative acceptance tolerances &amp; sign-off matrix</td></tr>
       <tr><td><code>docs/BATCH_AND_PRODUCTION.md</code></td><td>Headless batch CLI, Python <code>ProcessPoolExecutor</code> &amp; CI templates</td></tr>
+      <tr><td><code>docs/ROADMAP.md</code></td><td>Strategic roadmap (<code>v0.2</code> → <code>v1.0</code>): production filter CAD milestones &amp; Track A → B → C plan</td></tr>
       <tr><td><code>AGENTS.md</code></td><td>Contributor &amp; AI agent rules for modifying code and proving correctness</td></tr>
     </table>
     """

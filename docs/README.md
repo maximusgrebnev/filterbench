@@ -15,7 +15,8 @@ Welcome to the **FilterBench** engineering documentation package. Every document
 | **[BATCH_AND_PRODUCTION.md](BATCH_AND_PRODUCTION.md)** | Headless server tuning (`MPLBACKEND=Agg`, `OMP_NUM_THREADS=1`), parallel CSV/`xargs` pipelines, Python `ProcessPoolExecutor` orchestrator, `.fbench.json` CI checks, and GitHub Actions templates. | Scaling to 100s–10,000s of production filters |
 | **[VALIDATION_AND_PROOF.md](VALIDATION_AND_PROOF.md)** | 5 core proof axioms, 6-layer validation pyramid (coverage, pairwise CLI matrix, independent SciPy/ABCD/SPICE MNA oracles, fuzzing, 34-preset CLI↔GUI parity, EN/RU leak scan), acceptance tolerances, and change-type matrix. | Proving correctness after every update |
 | **[AGENTS.md](../AGENTS.md)** | Mandatory contributor & AI agent playbook: how to modify modules safely, synchronize CLI/GUI/EN-RU/exports, avoid known pitfalls, bump versions, and pass the sign-off gate. | Modifying or extending FilterBench |
-| **[FEATURE_PLAN.md](FEATURE_PLAN.md)** | Capability matrix, realizability proof history, and chronological engineering verification log. | Historical design decisions & roadmap |
+| **[ROADMAP.md](ROADMAP.md)** | Strategic roadmap (`v0.2` → `v1.0`): commercial-grade filter CAD scorecard, approved Track A → B → C → Distributed RF execution sequence, verification oracles, and best-in-class differentiators. | Planning upcoming releases & milestones |
+| **[FEATURE_PLAN.md](FEATURE_PLAN.md)** | Capability matrix, realizability proof history, and chronological engineering verification log. | Historical design decisions & verification log |
 
 ---
 
