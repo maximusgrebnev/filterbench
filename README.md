@@ -143,7 +143,13 @@ FilterBench supports zero-install portable packaging for Windows 10/11 (x64):
 
 ## macOS Application Bundle (`.app` / `.dmg` — Apple Silicon & Intel)
 
-Build native macOS `.app` bundles and compressed drag-to-Applications `.dmg` installers directly on macOS (supports `arm64`, Intel `x86_64` natively or via Rosetta 2 on Apple Silicon, or `both`):
+Install directly via Homebrew (installs both `/Applications/FilterBench.app` and the `filterbench` CLI):
+
+```bash
+brew install --cask --no-quarantine maximusgrebnev/tap/filterbench
+```
+
+Or build native macOS `.app` bundles and compressed drag-to-Applications `.dmg` installers directly on macOS (supports `arm64`, Intel `x86_64` natively or via Rosetta 2 on Apple Silicon, or `both`):
 
 ```bash
 ./packaging/build_macos_dmg.sh --arch both
