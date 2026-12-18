@@ -1,6 +1,6 @@
 # FilterBench Strategic Roadmap — Production-Grade Multi-Domain Filter CAD (`v0.2` → `v1.0`)
 
-**Baseline:** FilterBench `v0.1.4` (2,386 passing verification tests, macOS `arm64`/`x86_64` + Windows + Linux, bilingual EN/RU GUI + CLI).  
+**Baseline:** FilterBench `v0.1.4` (2,388 passing verification tests, macOS `arm64`/`x86_64` + Windows + Linux, bilingual EN/RU GUI + CLI).  
 **North Star:** Build **FilterBench 1.0** into a complete, standalone, open-source production filter CAD workbench spanning lumped passive LC, active op-amp, RF matching, digital IIR/FIR, and analytical distributed transmission-line synthesis — matching the breadth of enterprise commercial RF & filter CAD suites while surpassing legacy desktop tools on **mathematical self-verification, modern EDA interop, real-world DFM yield, VNA measurement correlation, and headless CLI/CI automation**.  
 **Approved Execution Order:** **Track A (`v0.2.0`) → Track B (`v0.3.0`) → Track C (`v0.4.0`–`v0.5.0`) → Distributed RF & Intelligence (`v1.0.0`)**.
 
@@ -16,7 +16,7 @@
 | **Active Op-Amp Filters** | ~65% | SK, MFB, Notch Summer, Tow-Thomas, Akerberg-Mossberg, SVF, Twin-T, RC/CR, Gain; 3-leg verifier + MNA-verified SPICE + active MC | Real op-amp GBW/$A_0$/$R_{\text{out}}$, noise & stage headroom/clipping, active E-series Discrete Fit, differential stages, FDNR/GIC & leapfrog, active all-pass circuits |
 | **RF Matching & Measurement** | ~55% | Lumped L/Pi/T matching, Smith & Polar charts, Touchstone v1 `.s1p`/`.s2p` read/write, all-pass delay equalizers | Spec masks, `.s2p` measurement overlay & parasitic fitting, broadband multi-section & complex-load matching, Touchstone v2 ($R_S \neq R_L$) |
 | **Digital IIR / FIR & DSP** | ~45% | IIR (bilinear, impulse/step-invariant, matched-z, SOS), FIR windowed-sinc (5 windows) | Parks–McClellan equiripple FIR, RC/RRC/CIC/half-band, fixed-point quantization (`Q15`/`Q31`), C/C++/CMSIS-DSP codegen, $\sin(x)/x$ comp |
-| **Workbench UX, Docs & Automation** | **Best-in-Class** | Cross-platform macOS/Win/Linux, EN/RU, live vector schematics, interactive BOM, bilingual vector PDF dossiers, `.ftr`/`.tfr` import, scriptable CLI & CI batch | Live tuning sliders, visual spec masks, KiCad `.kicad_sch` & SPICE `.asc` native schematic exports |
+| **Workbench UX, Docs & Automation** | **Best-in-Class** | Cross-platform macOS/Win/Linux, EN/RU, 4 themes, live vector schematics, interactive BOM, bilingual vector PDF dossiers, `.ftr`/`.tfr` import, scriptable CLI & CI batch | Simplified Chinese (`zh-CN`) localization, Obsidian Monochrome & Alabaster Editorial themes, live tuning sliders, visual spec masks, KiCad `.kicad_sch` & SPICE `.asc` native schematic exports |
 
 ---
 
@@ -24,7 +24,7 @@
 
 ```mermaid
 flowchart LR
-    V014["v0.1.4 Baseline (2,386 tests)"] --> TrackA["Track A: v0.2.0 RF Hardware & EDA Interop"]
+    V014["v0.1.4 Baseline (2,388 tests)"] --> TrackA["Track A: v0.2.0 RF Hardware, EDA & UX"]
     TrackA --> TrackB["Track B: v0.3.0 Bench Tuning, Diplexers & Passive RF"]
     TrackB --> TrackC1["Track C1: v0.4.0 Precision Active & Non-Ideal Op-Amps"]
     TrackC1 --> TrackC2["Track C2: v0.5.0 Production DSP & Verified Codegen"]
@@ -35,10 +35,10 @@ flowchart LR
 
 ## 3. Phased Execution Plan
 
-Every feature below follows FilterBench's engineering contract in [AGENTS.md](../AGENTS.md) and [VALIDATION_AND_PROOF.md](VALIDATION_AND_PROOF.md): **no formula ships without an independent numerical oracle** (ABCD, MNA SPICE, SciPy/nodal reference, or bit-exact DSP reference), plus synchronized CLI, GUI, EN/RU localization, PDF report, and documentation.
+Every feature below follows FilterBench's engineering contract in [AGENTS.md](../AGENTS.md) and [VALIDATION_AND_PROOF.md](VALIDATION_AND_PROOF.md): **no formula ships without an independent numerical oracle** (ABCD, MNA SPICE, SciPy/nodal reference, or bit-exact DSP reference), plus synchronized CLI, GUI, localization (`EN`/`RU`, expanding to `zh-CN` in `v0.2.0`), PDF report, and documentation.
 
-### Track A — `v0.2.0`: RF Hardware & EDA Interop
-*Highest immediate value per line of code; directly closes everyday RF/analog bench and EDA workflow gaps.*
+### Track A — `v0.2.0`: RF Hardware, EDA Interop & Global Workbench UX
+*Highest immediate value per line of code; directly closes everyday RF/analog bench, EDA workflow, visual polish, and global adoption gaps.*
 
 1. **Even-Order Elliptic & Chebyshev-II LC Ladders (Class B & Class C)**
    - Implement classic **Darlington/Zverev Möbius frequency-mapping transformations** (Class B: unequal terminations with zero at DC; Class C: equal terminations by mapping the lowest/highest finite transmission zero to $\infty$/$0$) so engineers get verified `N = 4, 6, 8, 10` elliptic and Cheb-II passive LC ladders instead of an odd-order-only restriction.
@@ -56,6 +56,14 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
 4. **Native EDA Schematic Export: `.asc` & KiCad `.kicad_sch`**
    - Pure-Python text emitters (zero external deps) for both passive LC (single-ended & balanced) and active op-amp cascades — opening directly as editable schematics in desktop SPICE and KiCad EDA tools.
    - *Oracle:* Structural net connectivity parser + round-trip netlist cross-check against `spice_sim.py`.
+5. **Simplified Chinese (`zh-CN`) Localization (Full-Stack)**
+   - Complete `zh-CN` localization across `ui/i18n.py` (all controls, menus, verification badges, BOM tables, schematic titles/labels, engineering log output, 34 built-in presets, and the built-in User Guide), vector PDF engineering dossiers (CJK font registration/embedding in `pdf_report.py` across macOS/Windows/Linux with zero missing-glyph boxes), and the `filterbench.org` landing page (`EN / RU / 中文` with 0.00 px layout shift).
+   - *Oracle:* Automated localization parity gate verifying 100% key coverage across `en`/`ru`/`zh_CN`, zero leaked untranslated fragments across all 34 presets in logs/BOM/schematics, and a `zh-CN` PDF generation smoke test checking embedded CJK font rendering.
+6. **Obsidian Monochrome & Alabaster Editorial GUI Themes**
+   - Two new calibrated themes in `ui/theme.py` inspired by the `filterbench.org` minimalist architectural aesthetic (bringing FilterBench to 6 selectable themes alongside Midnight Dark, Graphite Dark, Clean Light, and Studio Aluminum):
+     - **Obsidian (`obsidian`):** Pure `#060709` / `#0B0D12` obsidian surfaces, crisp 1 px titanium hairlines (`rgba(255,255,255,0.11)`), sharp 2 px precision radii, monochrome white/silver active controls (zero decorative gradients or neon glows), monospace telemetry headers, and high-legibility dark-lab Bode/Smith/schematic palettes that keep $S_{21}$, $S_{11}$, phase, and group delay unambiguously distinct.
+     - **Alabaster (`alabaster`):** Matching `#F3F4F2` warm-paper / `#FFFFFF` card / `#0A0C10` ink editorial light counterpart with crisp 1 px hairline grids for bright bench environments and presentations.
+   - *Oracle:* Automated headless Qt theme sweep across all 6 palettes verifying QSS compilation, WCAG AA text/surface contrast ratios, and `plot_canvas` / `schematic_widget` trace-vs-background separability.
 
 ---
 
@@ -153,7 +161,7 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
 | Axis | Legacy Commercial Filter CAD Suites | FilterBench 1.0 Target Position |
 |---|---|---|
 | **Mathematical Trust** | Closed-source black box; occasional silent accuracy drift at high order or unverified SPICE exports | **Self-verifying every run** (ABCD, 3-leg pole-zero, linear-AC MNA SPICE re-simulation, unitarity & passivity proofs) |
-| **Platform & Licensing** | Windows-only, high-cost proprietary licenses, legacy desktop UI | **Open-source Apache-2.0**, native macOS (`arm64` + `x86_64`), Windows portable, Linux `.AppImage`, modern dark/light EN/RU UI |
+| **Platform & Licensing** | Windows-only, high-cost proprietary licenses, legacy desktop UI | **Open-source Apache-2.0**, native macOS (`arm64` + `x86_64`), Windows portable, Linux `.AppImage`, modern Obsidian/Alabaster/Dark/Light UI in EN/RU/zh-CN |
 | **Bench Correlation** | Export `.s2p` only; manual external tuning | **Drop-in VNA `.s2p` overlay + inverse parasitic fitting + live tuning sliders** |
 | **Modern EDA Flow** | Generic SPICE netlist text | **Native KiCad `.kicad_sch` + SPICE `.asc` + Touchstone v1/v2 (`.s1p`/`.s2p`/`.s3p`) + verified C/C++/CMSIS-DSP/Rust** |
 | **Automation & CI/CD** | GUI-centric manual workflow | **First-class CLI, diffable `.fbench.json`, batch Python SDK, GitHub Actions regression gates** |
