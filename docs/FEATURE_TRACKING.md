@@ -1,10 +1,11 @@
-# FilterBench Feature Plan & Engineering Verification Log
+# FilterBench Feature Tracking & Engineering Verification Log
 
-**Scope:** Architecture roadmap, realizability theorems, and verification history
-for **FilterBench** — an open-source, verification-first multi-domain filter
-synthesis and analysis suite grounded in classical network-synthesis literature
-(Zverev, Darlington, Fujisawa, Orchard, Papoulis, Williams & Taylor, Raut &
-Swamy, and Oppenheim & Schafer).
+**Scope:** Shipped capability matrix, realizability theorems, and chronological
+verification log for **FilterBench** — an open-source, verification-first
+multi-domain filter synthesis and analysis suite grounded in classical
+network-synthesis literature (Zverev, Darlington, Fujisawa, Orchard, Papoulis,
+Williams & Taylor, Raut & Swamy, and Oppenheim & Schafer).
+*(For the forward release plan `v0.2` → `v1.0`, see [ROADMAP.md](ROADMAP.md).)*
 
 **Initial baseline:** 252 tests green; commits `bbefe6e` → `4568535` → `60bfe1d` →
 `fbd6372` → `b2eb958`.

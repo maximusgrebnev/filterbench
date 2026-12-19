@@ -92,7 +92,7 @@ Transformations
     Every L and C divided by k — the whole response moves up by k:
     ``S_new(k·f) = S_old(f)``, resistances unchanged, cutoff/band ×k.
 
-Deliberately *not* here (open, see docs/FEATURE_PLAN.md): Kuroda and
+Deliberately *not* here (open, see docs/ROADMAP.md and docs/FEATURE_TRACKING.md): Kuroda and
 Richards transforms — both need distributed transmission-line resonators /
 90° segments, outside the lumped chain model; balanced (differential)
 derivations — no balanced-circuit model yet.

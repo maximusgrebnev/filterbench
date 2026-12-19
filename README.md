@@ -140,7 +140,7 @@ Browse the complete **[Documentation Bundle Index](docs/README.md)**:
 - **Agent & Contributor Engineering Guide:** [AGENTS.md](AGENTS.md) — rules for modifying modules, keeping CLI/GUI/EN-RU/exports synchronized, and proving correctness after every update.
 - **Batch CLI & Production Guide:** [docs/BATCH_AND_PRODUCTION.md](docs/BATCH_AND_PRODUCTION.md) — headless execution, parallel shell & Python `ProcessPoolExecutor` batch pipelines, CI/CD quality gates, and throughput tuning.
 - **Strategic Roadmap (`v0.2` → `v1.0`):** [docs/ROADMAP.md](docs/ROADMAP.md) — production-grade filter CAD scorecard, approved Track A → B → C → Distributed RF sequence, verification oracles, and best-in-class differentiators.
-- **Feature Plan & Engineering Verification Log:** [docs/FEATURE_PLAN.md](docs/FEATURE_PLAN.md) — capability matrix, realizability theorems, and historical verification log.
+- **Feature Tracking & Engineering Verification Log:** [docs/FEATURE_TRACKING.md](docs/FEATURE_TRACKING.md) — shipped capability matrix, realizability theorems, and chronological verification log.
 - **In-App Handbook:** Launch `filterbench gui` and press `F1` (or click **Docs**) for interactive worked examples, architecture & math guides, real-world component guides, and complete CLI recipes (EN & RU).
 
 ## Windows Portable `.exe`
