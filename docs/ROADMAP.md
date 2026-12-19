@@ -11,12 +11,12 @@
 | Engineering Domain | Commercial CAD Readiness | Shipped & Verified Today | Key Remaining Gaps for `v1.0` |
 |---|---:|---|---|
 | **Analog Approximations** | ~80% | 7 families (Butterworth, Cheb I/II, Elliptic, Bessel, Gaussian, Legendre), LP/HP/BP/BS, asym-BP cascade, auto-order, user notches | Equiripple group-delay (linear phase), direct-equation asym-BP, multi-band, custom TF/G-value input |
-| **Passive LC Ladders** | ~75% | Doubly-terminated (equal & unequal $R_S \neq R_L$), singly-terminated (5 families, up to $N=33$), odd elliptic/Cheb-II ($N=3..11$), coupled-resonator & equal-L Norton BP, balanced, $Q_L/Q_C$ + DCR/SRF/ESL, E-series + Discrete Fit, Norton/$\pi\leftrightarrow T$/split/scale | Even-order modified elliptic/Cheb-II (Class B/C), diplexers/triplexers, LC user notches, pre-distortion, complex loads, tubular/zig-zag/tapped BP, SMD component decks |
+| **Passive LC Ladders** | ~75% | Doubly-terminated (equal & unequal $R_S \neq R_L$), singly-terminated (5 families, up to $N=33$), odd elliptic/Cheb-II ($N=3..11$), coupled-resonator & equal-L Norton BP, balanced, $Q_L/Q_C$ + DCR/SRF/ESL, E-series + Discrete Fit, Norton/$\pi\leftrightarrow T$/split/scale | Even-order modified elliptic/Cheb-II (Class B/C), Specify-L rescaling & port swap, interactive visual ladder editor, diplexers/triplexers, LC user notches, pre-distortion, complex loads, tubular/zig-zag/tapped/L-coupled/mesh-C BP, RF coil/toroid helper, SMD component decks |
 | **Distributed / Transmission-Line RF** | 0% | Planned for `v1.0.0` (analytical ABCD + microstrip/stripline geometry) | Richards/Kuroda transforms, stub/stepped-Z/coupled-line/combline/interdigital + Hammerstad–Jensen trace synthesis |
 | **Active Op-Amp Filters** | ~65% | SK, MFB, Notch Summer, Tow-Thomas, Akerberg-Mossberg, SVF, Twin-T, RC/CR, Gain; 3-leg verifier + MNA-verified SPICE + active MC | Real op-amp GBW/$A_0$/$R_{\text{out}}$, noise & stage headroom/clipping, active E-series Discrete Fit, differential stages, FDNR/GIC & leapfrog, active all-pass circuits |
-| **RF Matching & Measurement** | ~55% | Lumped L/Pi/T matching, Smith & Polar charts, Touchstone v1 `.s1p`/`.s2p` read/write, all-pass delay equalizers | Spec masks, `.s2p` measurement overlay & parasitic fitting, broadband multi-section & complex-load matching, Touchstone v2 ($R_S \neq R_L$) |
+| **RF Matching & Measurement** | ~55% | Lumped L/Pi/T matching, Smith & Polar charts, Touchstone v1 `.s1p`/`.s2p` read/write, all-pass delay equalizers | Spec masks, multi-overlay & `.s2p` overlay + parasitic fitting, zoomed Smith (`2×`/`4×`) + VSWR circles + `S22`, `VSWR`/`Zin`/phase-linearity plots, RF carrier tone-burst envelope & modulation response, broadband multi-section & complex-load matching, Touchstone v2 ($R_S \neq R_L$) |
 | **Digital IIR / FIR & DSP** | ~45% | IIR (bilinear, impulse/step-invariant, matched-z, SOS), FIR windowed-sinc (5 windows) | Parks–McClellan equiripple FIR, RC/RRC/CIC/half-band, fixed-point quantization (`Q15`/`Q31`), C/C++/CMSIS-DSP codegen, $\sin(x)/x$ comp |
-| **Workbench UX, Docs & Automation** | **Best-in-Class** | Cross-platform macOS/Win/Linux, EN/RU, 4 themes, live vector schematics, interactive BOM, bilingual vector PDF dossiers, `.ftr`/`.tfr` import, scriptable CLI & CI batch | Simplified Chinese (`zh-CN`) localization, Obsidian Monochrome & Alabaster Editorial themes, live tuning sliders, visual spec masks, KiCad `.kicad_sch` & SPICE `.asc` native schematic exports |
+| **Workbench UX, Docs & Automation** | **Best-in-Class** | Cross-platform macOS/Win/Linux, EN/RU, 4 themes, live vector schematics, interactive BOM, bilingual vector PDF dossiers, `.ftr`/`.tfr` import, scriptable CLI & CI batch | Simplified Chinese (`zh-CN`) localization, Obsidian Monochrome & Alabaster Editorial themes, pinned markers & Tabulate view, normalized $g$-value table, live component & spec tuning, visual spec masks, KiCad `.kicad_sch` & SPICE `.asc` native schematic exports |
 
 ---
 
@@ -44,15 +44,16 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
    - Implement classic **Darlington/Zverev Möbius frequency-mapping transformations** (Class B: unequal terminations with zero at DC; Class C: equal terminations by mapping the lowest/highest finite transmission zero to $\infty$/$0$) so engineers get verified `N = 4, 6, 8, 10` elliptic and Cheb-II passive LC ladders instead of an odd-order-only restriction.
    - Keep Class A's honest structural theorem refusal when unmodified Class A is explicitly requested.
    - *Oracle:* Exact ABCD cascade verification against the transformed rational characteristic function ($\le 10^{-10}\text{ dB}$) + `spice_sim.py` MNA parity.
-2. **Visual Specification Masks & Automated Pass/Fail Margin Engine**
+2. **Visual Specification Masks, Monte Carlo Envelopes & Pass/Fail Margin Engine**
    - Define passband ripple box, stopband attenuation floor, and arbitrary frequency-mask polygons (e.g., harmonic/EMI compliance masks) in `FilterSpec` & GUI.
    - Render shaded forbidden regions on Bode plots with live worst-case margin readout (`+4.2 dB PASS` / `-1.8 dB FAIL`).
-   - Integrate directly with Monte Carlo (`montecarlo.py`) so **Yield %** is evaluated against the real engineering spec mask.
+   - Integrate directly with Monte Carlo (`montecarlo.py`) to compute **Yield %** against the real engineering spec mask and render explicit **Upper/Lower Worst-Case Envelope** traces alongside the nominal curve and trial cloud.
    - *Oracle:* Analytic corner evaluation + deterministic pass/fail boundary tests.
-3. **Measured `.s2p` / CSV Overlay & Touchstone v2.0 Export**
-   - Reuse existing `read_touchstone()` to drop a VNA measurement (`.s2p`/`.s1p`) or CSV curve onto Bode, Smith, Polar, and Group Delay charts alongside Ideal and Real-World simulated curves, with delta readout (`Measured - Model`).
+3. **Multi-Overlay Stack, Measured `.s2p`/CSV Overlay, Zoomed Smith & Touchstone v2.0**
+   - Upgrade single-slot `Pin Compare` into a persistent **Multi-Overlay Stack (up to 10 named curves)** combining internal cross-family/cross-order runs with dropped-in VNA `.s2p`/`.s1p` or 2-column CSV measurements (`Measured - Model` delta readout).
+   - Upgrade the Smith chart with **`2×`/`4×` Zoom around $1+j0$**, configurable target **`VSWR` circles** (e.g., `1.1`, `1.5`, `2.0`), and an **`In (S11)` / `Out (S22)` port toggle** for asymmetric and unequal-$R$ ladders.
    - Add **Touchstone v2.0** writer (`[Reference] R_S R_L`) to lift the v1.0 equal-$R_0$ export restriction for unequal-termination ladders.
-   - *Oracle:* Round-trip Touchstone v1/v2 parse & interpolation identity checks.
+   - *Oracle:* Round-trip Touchstone v1/v2 & 2-column CSV parse checks + exact $S_{11}/S_{22}$ reciprocity verification.
 4. **Native EDA Schematic Export: `.asc` & KiCad `.kicad_sch`**
    - Pure-Python text emitters (zero external deps) for both passive LC (single-ended & balanced) and active op-amp cascades — opening directly as editable schematics in desktop SPICE and KiCad EDA tools.
    - *Oracle:* Structural net connectivity parser + round-trip netlist cross-check against `spice_sim.py`.
@@ -64,15 +65,27 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
      - **Obsidian (`obsidian`):** Pure `#060709` / `#0B0D12` obsidian surfaces, crisp 1 px titanium hairlines (`rgba(255,255,255,0.11)`), sharp 2 px precision radii, monochrome white/silver active controls (zero decorative gradients or neon glows), monospace telemetry headers, and high-legibility dark-lab Bode/Smith/schematic palettes that keep $S_{21}$, $S_{11}$, phase, and group delay unambiguously distinct.
      - **Alabaster (`alabaster`):** Matching `#F3F4F2` warm-paper / `#FFFFFF` card / `#0A0C10` ink editorial light counterpart with crisp 1 px hairline grids for bright bench environments and presentations.
    - *Oracle:* Automated headless Qt theme sweep across all 6 palettes verifying QSS compilation, WCAG AA text/surface contrast ratios, and `plot_canvas` / `schematic_widget` trace-vs-background separability.
+7. **RF Inspection & Plot Upgrade (Pinned Markers, `VSWR`/`Zin`/Phase-Linearity, Tabulate & Live `Rp`↔`RL`↔`VSWR`)**
+   - Show live bidirectional **Passband Ripple (`Rp`) ↔ Return Loss (dB) ↔ `VSWR`** readouts directly in the design panel (allowing entry by ripple, target RL, or target VSWR).
+   - Add **user-pinned numbered markers (`M1`–`M8`)** synced across Bode, Smith, and Polar charts with a live 10-column readout table (`f`, `|S21|`, `∠S21`, `|S11|`, Delay, `VSWR`, `|Zin|`, `∠Zin`, `Re(Zin)`, `Im(Zin)`), plus a **Tabulate** sweep dialog and clean multi-column CSV / headerless 2-column ASCII export.
+   - Add selectable **`VSWR`**, **Input Impedance (`|Zin|`, `∠Zin`, `Re/Im`)**, and **Phase-Linearity Deviation** plot modes, plus a 1-click **Normalized Prototype ($1\text{ rad/s}, 1\ \Omega$) Table** (`C(k)`, `L(k)`, and transmission-zero `ω(k)` values).
+   - *Oracle:* Exact ABCD-derived $Z_{\text{in}}(j\omega)$, $\Gamma(j\omega)$, and $\text{VSWR} = (1+|\Gamma|)/(1-|\Gamma|)$ identity checks + round-trip ASCII export verification.
+8. **Practical Ladder Rescaling ("Specify L") & End-to-End Port Swap**
+   - Select any inductor (or capacitor) in a synthesized ladder, enter an on-hand standard value (e.g., `99.8 nH → 100 nH`), preview the exact impedance scale factor $k = L_{\text{target}} / L_{\text{orig}}$ and updated $L, C, R_S', R_L'$ across the network, and accept in one click.
+   - Add 1-click **Swap End-to-End (Port Reversal)** to reverse source ↔ load ladder orientation (essential for unequal-$R$ and even-order networks).
+   - *Oracle:* ABCD transfer-shape invariance after rescaling and exact reciprocity check ($S_{21}^{\text{rev}} = S_{21}$, $S_{11}^{\text{rev}} = S_{22}$) after port swap.
 
 ---
 
 ### Track B — `v0.3.0`: Interactive Bench, Diplexers & Advanced Passive RF
-*Interactive trimmer tuning plus deep passive RF synthesis capabilities.*
+*Interactive trimmer & spec tuning, visual topology editing, and deep passive RF synthesis capabilities.*
 
-1. **Interactive Bench Tuning Mode (Live Component Sliders)**
-   - Docked tuning panel allowing live slider tweaks of individual `L`, `C`, `R` values (or trimmer caps, e.g., ±20%) with sub-20 ms redraw of $S_{21}$, $S_{11}$, Smith trajectory, and spec-mask margin, plus Undo/Apply/Reset.
-   - Reuses the existing `manual_bom_edit` sync pipeline in `ui/main_window.py`.
+1. **Interactive Bench Tuning (Component Sliders + Spec Steppers) & Limit-Mask Optimizer**
+   - Docked tuning panel combining:
+     - **Component sliders:** live tweaks of individual `L`, `C`, `R` values (e.g., ±20% trimmer sweep) with sub-20 ms redraw of $S_{21}$, $S_{11}$, Smith trajectory, and spec-mask margin, plus Undo/Apply/Reset (reusing `manual_bom_edit`).
+     - **Spec-space live steppers:** `Wider` / `Narrower`, `Lower fc` / `Raise fc`, and `Tune Passband Ripple Ap` controls with configurable `%` step size and live curve trails so engineers watch $S_{11}$ reflection zeros and skirt selectivity move in real time.
+     - **Limit-mask component optimizer:** bounded Nelder–Mead / Powell optimizer (continuous or E-series) that adjusts user-selected `L`/`C` values to pull a lossy or quantized filter back inside Track A's shaded spec limits.
+   - *Oracle:* Full ABCD re-evaluation after every tuning/optimization step + monotonic spec-mask violation reduction tests.
 2. **Complementary Diplexers & Contiguous Triplexers**
    - Build directly on FilterBench's existing `singly_terminated.py` (5 families up to $N=33$) for exact complementary LP+HP diplexers (parallel-voltage & series-current junctions) and guard-band BP/LP/HP multiplexers with optional annulling/matching networks.
    - Extend `schematic.py` and `pdf_report.py` for 3-port branched topologies (`Port 1 Common → Port 2 Low / Port 3 High`) and Touchstone `.s3p` export.
@@ -86,13 +99,22 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
 5. **Complex Reactive Terminations & Broadband Impedance Matching**
    - Support source/load models $R \parallel C$, $R + j\omega L$, series/parallel RLC, and imported `.s1p` terminations — via **parasitic absorption** (absorbing load $C$ or $L$ into end filter elements) and **Fano–Youla / multi-section Chebyshev broadband matching networks** in `matching.py`.
    - *Oracle:* Complex-port power-wave $S$-parameter ABCD check + Bode–Fano theoretical limit guard.
-6. **Tubular (Min-Inductor) & Zig-Zag Bandpass + Tapped Resonators**
-   - Add RF bandpass realizations: zig-zag elliptic BP (minimum coil count), tubular capacitive-coupled BP, and tapped-inductor / capacitive-divider port matching (matching 50 Ω ports into high-$Q$ high-$Z$ resonators).
+6. **Tubular (Min-Inductor), Zig-Zag, Coupled-L/Mesh-C Bandpass & Tapped Resonators**
+   - Expand RF bandpass realizations: zig-zag elliptic BP (minimum coil count), tubular capacitive-coupled BP, **inductor-coupled BP** (nodal shunt-L & series-L), **mesh capacitor-coupled BP**, and tapped-inductor / capacitive-divider port matching (matching 50 Ω ports into high-$Q$ high-$Z$ resonators), plus optional classical image-parameter Constant-K / M-derived reference topologies.
    - *Oracle:* ABCD equivalence to target BP transfer function ($\le 10^{-10}\text{ dB}$).
 7. **User-Importable Real SMD Component Decks (CSV / `.s2p` Libraries)**
    - Clean open format so engineers drop in standard vendor CSV or `.s2p` inductor/capacitor tables.
    - Wire into **Discrete Fit** (`lc_tuning.py`) so optimization selects real stock part numbers using their actual frequency-dependent $Q(f)$, DCR, and SRF.
    - *Oracle:* Exact BOM-to-part lookup + full ABCD sweep using measured component S-parameters.
+8. **Interactive Visual Ladder Topology Editor**
+   - Click any stage on a live schematic strip to **Insert, Delete, or Swap** branch topologies (series/shunt `L`, `C`, `R`, `L||C`, `L+C`, arbitrary `jX`, coupled inductors $K$, ideal transformer — and later commensurate coax lines/stubs) with immediate ABCD re-analysis. Enables direct schematic modeling of PCB pad capacitances, via inductances, and custom spur traps.
+   - *Oracle:* General 2-port ABCD cascade engine cross-checked against `spice_sim.py` MNA across arbitrary user-assembled networks.
+9. **RF Carrier Tone-Burst Envelope & Baseband Modulation Response**
+   - Simulate an amplitude-gated RF carrier tone burst through any bandpass/lowpass filter and plot the **demodulated envelope** (including **Normal vs. Delay-Equalized** comparison), plus **Baseband Modulation Passband Response** swept around an arbitrary carrier $f_{\text{carrier}}$ — giving RF/IF engineers true bandpass envelope-distortion visibility beyond baseband step response.
+   - *Oracle:* Complex-baseband lowpass-equivalent analytic envelope cross-checked against direct time-domain FFT convolution.
+10. **RF Inductor & Toroid Winding Calculator**
+    - Launched directly from any BOM inductor row: Wheeler air-core solenoid turns/diameter/length and standard powdered-iron / ferrite toroid core ($A_L$) turn count $N = 100\sqrt{L/A_L}$, wire-gauge fit, and estimated unloaded $Q_L$.
+    - *Oracle:* Exact formula verification against Wheeler and $A_L$ textbook benchmarks.
 
 ---
 
