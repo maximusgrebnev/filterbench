@@ -25,7 +25,7 @@ import math
 
 import numpy as np
 
-from .lc import LCLadder, LCElement, ladder_gt_db
+from .lc import LCLadder, LCElement, _element_zy, ladder_gt_db
 
 __all__ = ["MonteCarloReport", "monte_carlo_gt", "sensitivity",
            "stage_elements", "stage_sensitivity", "StageMonteCarloReport",
@@ -161,6 +161,48 @@ class MonteCarloReport:
         return "\n".join(lines)
 
 
+def _batched_ladder_gt_db(
+    ladder: LCLadder,
+    factors_batch: np.ndarray,
+    s_row: np.ndarray,
+    abs_s_row: np.ndarray | None,
+) -> np.ndarray:
+    """Evaluate transducer gain G_T (dB) over a batch of perturbed ladders in vectorized 2D NumPy.
+
+    ``factors_batch`` has shape ``(B, n_units)``; ``s_row`` has shape ``(1, M)``.
+    Returns shape ``(B, M)`` matching ``ladder_gt_db(_perturbed(ladder, f), grid)``.
+    """
+    b_sz = factors_batch.shape[0]
+    m_sz = s_row.shape[1]
+    a = np.ones((b_sz, m_sz), dtype=complex)
+    b = np.zeros((b_sz, m_sz), dtype=complex)
+    c = np.zeros((b_sz, m_sz), dtype=complex)
+    d = np.ones((b_sz, m_sz), dtype=complex)
+    rs, rl = float(ladder.r_source), float(ladder.r_load)
+    col = 0
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        for el in ladder.elements:
+            if el.value2:
+                v1 = float(el.value) * factors_batch[:, col : col + 1]
+                v2 = float(el.value2) * factors_batch[:, col + 1 : col + 2]
+                col += 2
+            else:
+                v1 = float(el.value) * factors_batch[:, col : col + 1]
+                v2 = None
+                col += 1
+            is_ser, zy = _element_zy(el, s_row, abs_s_row, v1=v1, v2=v2)
+            if is_ser:
+                b += a * zy
+                d += c * zy
+            else:
+                a += b * zy
+                c += d * zy
+        denom = (a + rs * c) + (b + rs * d) / rl
+        h = 1.0 / denom
+        gt = (4.0 * rs / rl) * (h.real * h.real + h.imag * h.imag)
+        return 10.0 * np.log10(np.maximum(gt, 1e-300))
+
+
 def monte_carlo_gt(ladder: LCLadder, f_hz, tol_pct: float = 5.0, n: int = 200,
                    seed: int | None = None, distribution: str = "uniform",
                    limits: list[tuple[float, float | None, float | None]] | None = None,
@@ -188,20 +230,30 @@ def monte_carlo_gt(ladder: LCLadder, f_hz, tol_pct: float = 5.0, n: int = 200,
     f_hz = np.atleast_1d(np.asarray(f_hz, dtype=float))
     rng = np.random.default_rng(seed)
 
-    curves = np.empty((n, len(f_hz)))
+    n_f = len(f_hz)
+    curves = np.empty((n, n_f))
     limit_fs = np.array([lim[0] for lim in (limits or [])], dtype=float)
     limit_vals = np.empty((n, len(limit_fs))) if len(limit_fs) else None
 
-    for i in range(n):
-        factors = _draw(rng, _n_units(ladder), tol_pct, distribution)
-        pert = _perturbed(ladder, factors)
+    grid = np.concatenate((f_hz, limit_fs)) if len(limit_fs) else f_hz
+    s_row = (2j * np.pi * grid)[None, :]
+    abs_s_row = np.abs(s_row) if any(el.q_freq_dependent for el in ladder.elements) else None
+    n_units = _n_units(ladder)
+
+    chunk_size = 256
+    for start in range(0, n, chunk_size):
+        stop = min(start + chunk_size, n)
+        b_sz = stop - start
+        # Preserve exact per-sample RNG draw sequence for bit-reproducible seeds
+        factors_batch = np.empty((b_sz, n_units), dtype=float)
+        for k in range(b_sz):
+            factors_batch[k] = _draw(rng, n_units, tol_pct, distribution)
+        gt_batch = _batched_ladder_gt_db(ladder, factors_batch, s_row, abs_s_row)
         if len(limit_fs):
-            grid = np.concatenate((f_hz, limit_fs))
-            gt = ladder_gt_db(pert, grid)
-            curves[i] = gt[:len(f_hz)]
-            limit_vals[i] = gt[len(f_hz):]
+            curves[start:stop] = gt_batch[:, :n_f]
+            limit_vals[start:stop] = gt_batch[:, n_f:]
         else:
-            curves[i] = ladder_gt_db(pert, f_hz)
+            curves[start:stop] = gt_batch
 
     yield_frac = None
     if limits is not None:

@@ -1,13 +1,18 @@
-"""Object-oriented Matplotlib Qt6 plot canvas with derived special points & on-chart cursor tracker."""
+"""Object-oriented Matplotlib Qt6 plot canvas with derived special points, zoom/pan, click-to-pin, and export."""
 from __future__ import annotations
 
+import csv
+import io
 import math
+import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 # Import PySide6 BEFORE matplotlib's QtAgg backend so matplotlib binds to PySide6.
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QSizePolicy
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
@@ -123,9 +128,11 @@ def _compute_step_metrics(t: np.ndarray, y: np.ndarray) -> dict[str, float | Non
 
 
 class PlotCanvas(FigureCanvasQTAgg):
-    """High-contrast Matplotlib canvas with derived synthesis markers & on-chart tracking."""
+    """High-contrast Matplotlib canvas with derived synthesis markers, zoom/pan, click-to-pin & export."""
 
     cursor_moved = Signal(str)
+    pins_changed = Signal(int)
+    view_changed = Signal(bool)
 
     def __init__(self, palette: dict | None = None,
                  figsize=(8.0, 5.2), dpi: int = 100,
@@ -139,18 +146,94 @@ class PlotCanvas(FigureCanvasQTAgg):
         self._apply_layout_margins()
         super().__init__(self.fig)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.axes: dict[str, Any] = {}
-        self.derived_points: list[dict[str, Any]] = []
-        self.last_ringing: RingingMetrics | None = None
+        self.setFocusPolicy(Qt.ClickFocus)
+        self.setStyleSheet("background: transparent; border: none;")
+        self._axes: dict[str, Any] = {}
+        self._derived_points: list[dict[str, Any]] = []
+        self._last_ringing: RingingMetrics | None = None
+        self._deferred_render: Any = None
+        self._flushing_deferred: bool = False
         self._trackers: dict[Any, dict[str, Any]] = {}
         self._plate_groups: list[dict[str, Any]] = []
         self._relayout_in_progress: bool = False
+        self._orig_limits: dict[Any, dict[str, Any]] = {}
+        self._target_limits: dict[Any, tuple[tuple[float, float], tuple[float, float]]] = {}
+        self._shared_x_axes: list[Any] = []
+        self._zoomed: bool = False
+        self._layout_paused: bool = False
+        self._pan_state: dict[str, Any] | None = None
+        self._pins: list[dict[str, Any]] = []
+        self._pin_seq: int = 0
+        self._max_pins: int = 6
+        self._chart_kind: str = ""
+        self._last_anim_t: float = 0.0
+        self._zoom_anim_timer = QTimer(self)
+        self._zoom_anim_timer.setInterval(16)
+        self._zoom_anim_timer.timeout.connect(self._step_zoom_animation)
+        self._plate_timer = QTimer(self)
+        self._plate_timer.setSingleShot(True)
+        self._plate_timer.setInterval(110)
+        self._plate_timer.timeout.connect(self._on_deferred_plate_relayout)
+        self.mpl_connect("button_press_event", self._on_mouse_press)
+        self.mpl_connect("button_release_event", self._on_mouse_release)
         self.mpl_connect("motion_notify_event", self._on_mouse_move)
         self.mpl_connect("axes_leave_event", self._on_leave)
         self.mpl_connect("figure_leave_event", self._on_leave)
 
     def set_language(self, language: str) -> None:
         self._lang = normalize_language(language)
+
+    def schedule_deferred_render(self, fn: Any) -> None:
+        """Queue a lazy render for a hidden chart tab; flushes on first view or data access."""
+        self._deferred_render = fn
+
+    def flush_deferred_render(self) -> bool:
+        """Execute any pending deferred render once; returns True if a render ran."""
+        fn = self._deferred_render
+        if fn is None or self._flushing_deferred:
+            return False
+        self._deferred_render = None
+        self._flushing_deferred = True
+        try:
+            fn()
+        finally:
+            self._flushing_deferred = False
+        return True
+
+    @property
+    def axes(self) -> dict[str, Any]:
+        if self._deferred_render is not None and not self._flushing_deferred:
+            self.flush_deferred_render()
+        return self._axes
+
+    @axes.setter
+    def axes(self, value: dict[str, Any]) -> None:
+        self._axes = value
+
+    @property
+    def derived_points(self) -> list[dict[str, Any]]:
+        if self._deferred_render is not None and not self._flushing_deferred:
+            self.flush_deferred_render()
+        return self._derived_points
+
+    @derived_points.setter
+    def derived_points(self, value: list[dict[str, Any]]) -> None:
+        self._derived_points = value
+
+    @property
+    def last_ringing(self) -> RingingMetrics | None:
+        if self._deferred_render is not None and not self._flushing_deferred:
+            self.flush_deferred_render()
+        return self._last_ringing
+
+    @last_ringing.setter
+    def last_ringing(self, value: RingingMetrics | None) -> None:
+        self._last_ringing = value
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._deferred_render is not None:
+            self.flush_deferred_render()
 
     def _is_ru(self) -> bool:
         lang = self._lang if self._lang is not None else get_global_language()
@@ -161,14 +244,20 @@ class PlotCanvas(FigureCanvasQTAgg):
 
     def _apply_layout_margins(self) -> None:
         """Reserve guaranteed top/bottom margins so titles & x-labels never clip on HiDPI."""
+        if getattr(self, "_layout_paused", False):
+            self._layout_paused = False
+            try:
+                self.fig.set_layout_engine("constrained")
+            except Exception:
+                pass
         eng = self.fig.get_layout_engine()
-        if eng is not None and hasattr(eng, "set"):
+        if eng is not None and type(eng).__name__ == "ConstrainedLayoutEngine":
             eng.set(
-                w_pad=0.08,
-                h_pad=0.09,
-                wspace=0.04,
-                hspace=0.05,
-                rect=(0.008, 0.025, 0.984, 0.945),
+                w_pad=0.04,
+                h_pad=0.05,
+                wspace=0.03,
+                hspace=0.04,
+                rect=(0.004, 0.012, 0.994, 0.978),
             )
 
     def _fit_title(self, text: str, max_chars: int = 48) -> str:
@@ -180,6 +269,7 @@ class PlotCanvas(FigureCanvasQTAgg):
     def set_palette(self, palette: dict) -> None:
         self._pal = palette
         self.fig.set_facecolor(palette["plot_bg"])
+        self.update()
 
     def _style_ax(self, ax, *, polar: bool = False) -> None:
         pal = self._pal
@@ -217,12 +307,14 @@ class PlotCanvas(FigureCanvasQTAgg):
     ) -> tuple[float, float]:
         """Estimate physical axes box dimensions in typographic points."""
         fig_w_in, fig_h_in = self.fig.get_size_inches()
-        pos = ax.get_position()
+        # Use original position for datalim axes so querying size never triggers
+        # premature apply_aspect() before limits are fitted.
+        pos = ax.get_position(original=(ax.get_adjustable() == "datalim" or not use_drawn_pos))
         w_pt = max(120.0, float(pos.width) * float(fig_w_in) * 72.0)
         h_pt = max(54.0, float(pos.height) * float(fig_h_in) * 72.0)
         if not use_drawn_pos and n_rows > 1:
             h_pt = max(54.0, h_pt * 0.78)
-        if equal_aspect:
+        if equal_aspect and ax.get_adjustable() != "datalim":
             if xlim is not None and ylim is not None:
                 dx = abs(float(xlim[1]) - float(xlim[0]))
                 dy = max(1e-12, abs(float(ylim[1]) - float(ylim[0])))
@@ -235,49 +327,290 @@ class PlotCanvas(FigureCanvasQTAgg):
                 h_pt = w_pt / data_ar
         return w_pt, h_pt
 
+    def _build_live_placer(self, ax, *, equal_aspect: bool = False, n_rows: int = 1,
+                           legend_loc: str | None = None, static_texts: list[Any] | None = None,
+                           use_drawn_pos: bool = False) -> FreeSpacePlacer:
+        """Build a FreeSpacePlacer bound to live zoomed/panned limits and plotted traces."""
+        xlim = tuple(float(v) for v in ax.get_xlim())
+        ylim = tuple(float(v) for v in ax.get_ylim())
+        w_pt, h_pt = self._axes_size_pt(
+            ax,
+            equal_aspect=equal_aspect,
+            xlim=xlim,
+            ylim=ylim,
+            n_rows=n_rows,
+            use_drawn_pos=use_drawn_pos,
+        )
+        is_log_x = ax.get_xscale() == "log" and xlim[0] > 0.0 and xlim[1] > xlim[0]
+        placer = FreeSpacePlacer(xlim, ylim, log_x=is_log_x, ax_w_pt=w_pt, ax_h_pt=h_pt)
+        skip_artists: set[int] = set()
+        for tr in self._trackers.values():
+            for k in ("vline", "hline", "dot", "dot2"):
+                art = tr.get(k)
+                if art is not None:
+                    skip_artists.add(id(art))
+        for pin in self._pins:
+            for art in pin.get("artists", ()):
+                skip_artists.add(id(art))
+        for ln in ax.get_lines():
+            if id(ln) in skip_artists or not ln.get_visible():
+                continue
+            xd = np.asarray(ln.get_xdata(), dtype=float)
+            yd = np.asarray(ln.get_ydata(), dtype=float)
+            if xd.size >= 2 and xd.size == yd.size:
+                placer.add_curve(xd, yd, weight=0.9)
+        if legend_loc:
+            placer.reserve_legend(legend_loc, ax.get_legend_handles_labels()[1])
+        for st_txt in (static_texts or ()):
+            placer.reserve_axes_text(st_txt)
+        return placer
+
     def _relayout_plates(self, *, use_drawn_pos: bool = False, force: bool = False) -> bool:
-        """Re-allocate point plates using live axes dimensions after resize or layout."""
-        if not self._plate_groups:
+        """Re-allocate derived & pinned point plates using live limits and axes size."""
+        if not self._plate_groups and not self._pins:
             return False
         changed = False
+        handled_axes: set[int] = set()
+
         for grp in self._plate_groups:
             ax = grp["ax"]
             if ax not in self.fig.axes:
                 continue
-            placer: FreeSpacePlacer = grp["placer"]
+            handled_axes.add(id(ax))
+            ax_pins = [p for p in self._pins if p["ax"] is ax and not p["polar"]]
+            xlim = tuple(float(v) for v in ax.get_xlim())
+            ylim = tuple(float(v) for v in ax.get_ylim())
             w_pt, h_pt = self._axes_size_pt(
                 ax,
                 equal_aspect=grp.get("equal_aspect", False),
-                xlim=grp.get("xlim"),
-                ylim=grp.get("ylim"),
+                xlim=xlim,
+                ylim=ylim,
                 n_rows=grp.get("n_rows", 1),
                 use_drawn_pos=use_drawn_pos,
             )
+            placer: FreeSpacePlacer = grp["placer"]
             dw = abs(w_pt - placer.ax_w_pt) / max(placer.ax_w_pt, 1.0)
             dh = abs(h_pt - placer.ax_h_pt) / max(placer.ax_h_pt, 1.0)
-            if not force and dw <= 0.05 and dh <= 0.05:
+            limits_changed = (
+                not math.isclose(xlim[0], placer.x0, rel_tol=1e-4, abs_tol=1e-9)
+                or not math.isclose(xlim[1], placer.x1, rel_tol=1e-4, abs_tol=1e-9)
+                or not math.isclose(ylim[0], placer.y0, rel_tol=1e-4, abs_tol=1e-9)
+                or not math.isclose(ylim[1], placer.y1, rel_tol=1e-4, abs_tol=1e-9)
+            )
+            last_lim = grp.get("last_lim")
+            last_wh = grp.get("last_wh")
+            if (
+                not force
+                and not ax_pins
+                and last_lim == (xlim, ylim)
+                and last_wh is not None
+                and abs(w_pt - last_wh[0]) / max(last_wh[0], 1.0) <= 0.05
+                and abs(h_pt - last_wh[1]) / max(last_wh[1], 1.0) <= 0.05
+            ):
                 continue
-            placer.reset_placements(ax_w_pt=w_pt, ax_h_pt=h_pt)
-            leg_loc = grp.get("legend_loc")
-            if leg_loc:
-                placer.reserve_legend(leg_loc, ax.get_legend_handles_labels()[1])
-            for st_txt in grp.get("static_texts", ()):
-                placer.reserve_axes_text(st_txt)
+            if not force and not limits_changed and not ax_pins and dw <= 0.05 and dh <= 0.05:
+                continue
+
+            if limits_changed:
+                use_placer = self._build_live_placer(
+                    ax,
+                    equal_aspect=grp.get("equal_aspect", False),
+                    n_rows=grp.get("n_rows", 1),
+                    legend_loc=grp.get("legend_loc"),
+                    static_texts=grp.get("static_texts", []),
+                    use_drawn_pos=use_drawn_pos,
+                )
+            else:
+                if "base_markers" not in grp:
+                    grp["base_markers"] = list(placer.markers)
+                else:
+                    placer.markers = list(grp["base_markers"])
+                placer.reset_placements(ax_w_pt=w_pt, ax_h_pt=h_pt)
+                leg_loc = grp.get("legend_loc")
+                if leg_loc:
+                    placer.reserve_legend(leg_loc, ax.get_legend_handles_labels()[1])
+                for st_txt in grp.get("static_texts", ()):
+                    placer.reserve_axes_text(st_txt)
+                use_placer = placer
+            grp["last_lim"] = (xlim, ylim)
+            grp["last_wh"] = (w_pt, h_pt)
+
+            for pin in ax_pins:
+                if xlim[0] <= pin["sx"] <= xlim[1] and ylim[0] <= pin["sy"] <= ylim[1]:
+                    use_placer.add_marker(pin["sx"], pin["sy"])
+
             for ann, px, py, txt, alloc_kw in grp["items"]:
-                xy_t, tc_t = placer.allocate(px, py, txt, **alloc_kw)
+                in_view = (xlim[0] <= px <= xlim[1] and ylim[0] <= py <= ylim[1])
+                ann.set_visible(in_view)
+                if not in_view:
+                    continue
+                xy_t, tc_t = use_placer.allocate(px, py, txt, **alloc_kw)
                 ann.xyann = xy_t
                 if ann.anncoords != tc_t:
                     ann.anncoords = tc_t
+
+            for pin in ax_pins:
+                ann = pin["ann"]
+                px, py = pin["sx"], pin["sy"]
+                in_view = (xlim[0] <= px <= xlim[1] and ylim[0] <= py <= ylim[1])
+                ann.set_visible(in_view)
+                if not in_view:
+                    continue
+                xy_t, tc_t = use_placer.allocate(
+                    px, py, pin["badge_text"], fontsize=float(pin.get("fontsize", 7.0)),
+                    u_bounds=(0.02, 0.98), v_bounds=(0.04, 0.96),
+                )
+                ann.xyann = xy_t
+                if ann.anncoords != tc_t:
+                    ann.anncoords = tc_t
+                ann.set_ha("center")
+                ann.set_va("center")
             changed = True
+
+        # Place pinned points on axes without derived plate groups (e.g. markers off or Polar)
+        for ax in self.fig.axes:
+            if id(ax) in handled_axes:
+                continue
+            ax_pins = [p for p in self._pins if p["ax"] is ax]
+            if not ax_pins:
+                continue
+            if ax.name == "polar":
+                r_hi = float(ax.get_ylim()[1])
+                for idx_p, pin in enumerate(ax_pins):
+                    ann = pin["ann"]
+                    in_view = (0.0 <= pin["sy"] <= r_hi * 1.02)
+                    ann.set_visible(in_view)
+                    if not in_view:
+                        continue
+                    th = float(pin["sx"])
+                    cx, cy = math.cos(th), math.sin(th)
+                    dx = -16 if cx >= 0.0 else 16
+                    dy = (-16 - 10 * (idx_p % 2)) if cy >= 0.0 else (16 + 10 * (idx_p % 2))
+                    ann.xyann = (dx, dy)
+                    ann.anncoords = "offset points"
+                    ann.set_ha("right" if dx < 0 else "left")
+                    ann.set_va("top" if dy < 0 else "bottom")
+                changed = True
+                continue
+            xlim = tuple(float(v) for v in ax.get_xlim())
+            ylim = tuple(float(v) for v in ax.get_ylim())
+            is_eq = ax.get_aspect() in (1.0, "equal")
+            use_placer = self._build_live_placer(
+                ax,
+                equal_aspect=is_eq,
+                n_rows=max(1, len(self.fig.axes)),
+                use_drawn_pos=use_drawn_pos,
+            )
+            for pin in ax_pins:
+                if xlim[0] <= pin["sx"] <= xlim[1] and ylim[0] <= pin["sy"] <= ylim[1]:
+                    use_placer.add_marker(pin["sx"], pin["sy"])
+            for pin in ax_pins:
+                ann = pin["ann"]
+                px, py = pin["sx"], pin["sy"]
+                in_view = (xlim[0] <= px <= xlim[1] and ylim[0] <= py <= ylim[1])
+                ann.set_visible(in_view)
+                if not in_view:
+                    continue
+                xy_t, tc_t = use_placer.allocate(
+                    px, py, pin["badge_text"], fontsize=float(pin.get("fontsize", 7.0)),
+                    u_bounds=(0.02, 0.98), v_bounds=(0.04, 0.96),
+                )
+                ann.xyann = xy_t
+                if ann.anncoords != tc_t:
+                    ann.anncoords = tc_t
+                ann.set_ha("center")
+                ann.set_va("center")
+            changed = True
+
         return changed
 
+    def _pause_constrained_layout(self) -> None:
+        """Freeze axes geometry and disable constrained_layout during smooth interactive zoom/pan."""
+        if self._layout_paused or not self.fig.axes:
+            return
+        positions = [(ax, ax.get_position().frozen()) for ax in self.fig.axes]
+        try:
+            self.fig.set_layout_engine("none")
+        except Exception:
+            pass
+        for ax, pos in positions:
+            try:
+                ax.set_position(pos)
+            except Exception:
+                pass
+        self._layout_paused = True
+
+    def _restore_constrained_layout(self) -> None:
+        """Re-enable constrained_layout for fresh plots or canvas resizes."""
+        if not self._layout_paused:
+            return
+        self._layout_paused = False
+        try:
+            self.fig.set_layout_engine("constrained")
+            self._apply_layout_margins()
+        except Exception:
+            pass
+
+    def _sync_plate_visibility_fast(self) -> None:
+        """Ultra-fast O(k) visibility check for derived & pinned plates during active zoom/pan."""
+        for grp in self._plate_groups:
+            ax = grp["ax"]
+            if ax not in self.fig.axes:
+                continue
+            x0, x1 = ax.get_xlim()
+            y0, y1 = ax.get_ylim()
+            for ann, px, py, _txt, _kw in grp["items"]:
+                ann.set_visible(x0 <= px <= x1 and y0 <= py <= y1)
+        for pin in self._pins:
+            ax = pin["ax"]
+            if ax not in self.fig.axes:
+                continue
+            if pin["polar"]:
+                r_hi = float(ax.get_ylim()[1])
+                pin["ann"].set_visible(0.0 <= pin["sy"] <= r_hi * 1.02)
+            else:
+                x0, x1 = ax.get_xlim()
+                y0, y1 = ax.get_ylim()
+                pin["ann"].set_visible(x0 <= pin["sx"] <= x1 and y0 <= pin["sy"] <= y1)
+
+    def _on_deferred_plate_relayout(self) -> None:
+        if self._zoom_anim_timer.isActive():
+            self._plate_timer.start()
+            return
+        if self._pan_state is not None and self._pan_state.get("moved"):
+            self._plate_timer.start()
+            return
+        if self._relayout_plates(force=True):
+            self.draw_idle()
+
     def resizeEvent(self, event) -> None:
+        if self._layout_paused and not self._zoom_anim_timer.isActive():
+            self._restore_constrained_layout()
         super().resizeEvent(event)
+        if not self._zoomed and self._orig_limits:
+            for ax, orig in self._orig_limits.items():
+                if ax in self.fig.axes and orig["equal"] and ax.get_adjustable() == "datalim":
+                    self._fit_equal_datalim(ax, orig["base_xlim"], orig["base_ylim"])
+                    orig["xlim"] = tuple(float(v) for v in ax.get_xlim())
+                    orig["ylim"] = tuple(float(v) for v in ax.get_ylim())
         if self._plate_groups and not self._relayout_in_progress:
             self._relayout_plates()
 
     def draw(self) -> None:
+        if self._deferred_render is not None and not self._flushing_deferred:
+            self.flush_deferred_render()
         super().draw()
+        if not self._zoomed and self._orig_limits and not self._zoom_anim_timer.isActive():
+            for ax, orig in self._orig_limits.items():
+                if ax in self.fig.axes and orig["equal"] and ax.get_adjustable() == "datalim":
+                    orig["xlim"] = tuple(float(v) for v in ax.get_xlim())
+                    orig["ylim"] = tuple(float(v) for v in ax.get_ylim())
+        in_motion = (
+            self._zoom_anim_timer.isActive()
+            or (self._pan_state is not None and self._pan_state.get("moved"))
+        )
+        if in_motion:
+            return
         if self._plate_groups and not self._relayout_in_progress:
             if self._relayout_plates(use_drawn_pos=True):
                 self._relayout_in_progress = True
@@ -285,6 +618,11 @@ class PlotCanvas(FigureCanvasQTAgg):
                     super().draw()
                 finally:
                     self._relayout_in_progress = False
+        if not self._zoomed and self._orig_limits and not self._zoom_anim_timer.isActive():
+            for ax, orig in self._orig_limits.items():
+                if ax in self.fig.axes and orig["equal"] and ax.get_adjustable() == "datalim":
+                    orig["xlim"] = tuple(float(v) for v in ax.get_xlim())
+                    orig["ylim"] = tuple(float(v) for v in ax.get_ylim())
 
     def _annotate_point(
         self,
@@ -415,24 +753,13 @@ class PlotCanvas(FigureCanvasQTAgg):
     def _on_leave(self, _event) -> None:
         self.hide_trackers()
 
-    def update_tracker_at(self, ax, xdata: float, ydata: float) -> str | None:
-        """Snap the in-chart trackable marker & floating callout inside ``ax`` to ``(xdata, ydata)``.
-
-        Returns the formatted callout text (or ``None`` if no trackable trace exists).
-        """
+    def _snap_point(self, ax, xdata: float, ydata: float) -> dict[str, Any] | None:
+        """Snap ``(xdata, ydata)`` inside ``ax`` to the closest curve sample and format readout."""
         tr = self._trackers.get(ax)
         if tr is None:
             return None
         if not (math.isfinite(xdata) and math.isfinite(ydata)):
             return None
-
-        # Hide trackers on sibling subplots so only the active hovered chart tracks
-        for other_ax, other_tr in self._trackers.items():
-            if other_ax is not ax:
-                for k in ("vline", "hline", "dot", "dot2", "callout"):
-                    art = other_tr.get(k)
-                    if art is not None:
-                        art.set_visible(False)
 
         kind = tr["kind"]
         x_arr = tr.get("x")
@@ -442,6 +769,7 @@ class PlotCanvas(FigureCanvasQTAgg):
 
         sx = sy = 0.0
         sy2 = None
+        idx = 0
         lines: list[str] = []
 
         if kind in ("bode_mag", "bode_phase", "bode_gd", "time_step", "time_imp", "fir"):
@@ -514,7 +842,6 @@ class PlotCanvas(FigureCanvasQTAgg):
             lines.append(z_str)
 
         elif kind == "polar":
-            # Nearest point on polar locus in Cartesian projection
             px = y_arr * np.cos(x_arr)
             py = y_arr * np.sin(x_arr)
             cx = ydata * math.cos(xdata)
@@ -549,11 +876,44 @@ class PlotCanvas(FigureCanvasQTAgg):
                     lines.append(f"f0 = {_fmt_freq_compact(f0)}   Q = {q_val:.3g}")
                 else:
                     lines.append(f"f0 = {_fmt_freq_compact(f0)}")
-
         else:
             return None
 
-        text = "\n".join(lines)
+        return {
+            "kind": kind,
+            "idx": idx,
+            "sx": sx,
+            "sy": sy,
+            "sy2": sy2,
+            "lines": lines,
+            "text": "\n".join(lines),
+            "polar": bool(tr["polar"]),
+        }
+
+    def update_tracker_at(self, ax, xdata: float, ydata: float) -> str | None:
+        """Snap the in-chart trackable marker & floating callout inside ``ax`` to ``(xdata, ydata)``.
+
+        Returns the formatted callout text (or ``None`` if no trackable trace exists).
+        """
+        tr = self._trackers.get(ax)
+        if tr is None:
+            return None
+        snap = self._snap_point(ax, xdata, ydata)
+        if snap is None:
+            return None
+
+        # Hide trackers on sibling subplots so only the active hovered chart tracks
+        for other_ax, other_tr in self._trackers.items():
+            if other_ax is not ax:
+                for k in ("vline", "hline", "dot", "dot2", "callout"):
+                    art = other_tr.get(k)
+                    if art is not None:
+                        art.set_visible(False)
+
+        sx = snap["sx"]
+        sy = snap["sy"]
+        sy2 = snap["sy2"]
+        text = snap["text"]
         tr["dot"].set_data([sx], [sy])
         tr["dot"].set_visible(True)
         if tr["dot2"] is not None:
@@ -597,11 +957,851 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.cursor_moved.emit(text.replace("\n", "   |   "))
         return text
 
+    # ------------------------------------------------------------------
+    # Interactive Zoom, 4-Way Drag Pan, Reset View & Click-to-Pin
+    # ------------------------------------------------------------------
+
+    def _fit_equal_datalim(
+        self, ax, xlim: tuple[float, float], ylim: tuple[float, float]
+    ) -> None:
+        """Expand data limits to fill the full viewport box while keeping 1:1 equal aspect."""
+        w_in, h_in = self.fig.get_size_inches()
+        pos = ax.get_position(original=True)
+        w_box = float(pos.width) * float(w_in)
+        h_box = float(pos.height) * float(h_in)
+        if w_box > 1e-4 and h_box > 1e-4:
+            box_ar = max(0.05, w_box / h_box)
+            cx = 0.5 * (xlim[0] + xlim[1])
+            cy = 0.5 * (ylim[0] + ylim[1])
+            dx = max(abs(xlim[1] - xlim[0]), 1e-9)
+            dy = max(abs(ylim[1] - ylim[0]), 1e-9)
+            if dx / dy < box_ar:
+                hx = 0.5 * dy * box_ar
+                ax.set_xlim(cx - hx, cx + hx, auto=True)
+                ax.set_ylim(ylim[0], ylim[1], auto=True)
+                return
+            hy = 0.5 * dx / box_ar
+            ax.set_xlim(xlim[0], xlim[1], auto=True)
+            ax.set_ylim(cy - hy, cy + hy, auto=True)
+            return
+        ax.set_xlim(xlim[0], xlim[1], auto=True)
+        ax.set_ylim(ylim[0], ylim[1], auto=True)
+
+    def _finalize_plot(
+        self,
+        *,
+        chart_kind: str = "",
+        shared_x_axes: list[Any] | None = None,
+    ) -> None:
+        """Capture baseline view limits, clear stale pins, and draw cleanly."""
+        self._zoom_anim_timer.stop()
+        self._plate_timer.stop()
+        self._restore_constrained_layout()
+        self._chart_kind = chart_kind
+        self._pan_state = None
+        had_pins = bool(self._pins)
+        self._pins.clear()
+        self._pin_seq = 0
+        was_zoomed = self._zoomed
+        self._zoomed = False
+        self._orig_limits.clear()
+        self._target_limits.clear()
+        for ax in self.fig.axes:
+            is_eq = ax.get_aspect() in (1.0, "equal")
+            base_xl = tuple(float(v) for v in ax.get_xlim())
+            base_yl = tuple(float(v) for v in ax.get_ylim())
+            if is_eq and ax.get_adjustable() == "datalim":
+                self._fit_equal_datalim(ax, base_xl, base_yl)
+            self._orig_limits[ax] = {
+                "xlim": tuple(float(v) for v in ax.get_xlim()),
+                "ylim": tuple(float(v) for v in ax.get_ylim()),
+                "base_xlim": base_xl,
+                "base_ylim": base_yl,
+                "polar": ax.name == "polar",
+                "log_x": ax.get_xscale() == "log",
+                "equal": is_eq,
+            }
+        self._shared_x_axes = list(shared_x_axes) if shared_x_axes is not None else []
+        if had_pins:
+            self.pins_changed.emit(0)
+        if was_zoomed:
+            self.view_changed.emit(False)
+        self.draw_idle()
+
+    def is_zoomed(self) -> bool:
+        """Return True if the canvas has been zoomed or panned from its default view."""
+        return bool(self._zoomed)
+
+    def pin_count(self) -> int:
+        return len(self._pins)
+
+    @property
+    def pinned_points(self) -> list[dict[str, Any]]:
+        """Read-only snapshot of user-pinned points on this canvas."""
+        return [
+            {
+                "id": int(p["id"]),
+                "kind": str(p["kind"]),
+                "x": float(p["sx"]),
+                "y": float(p["sy"]),
+                "y2": (float(p["sy2"]) if p["sy2"] is not None else None),
+                "text": str(p["text"]),
+            }
+            for p in self._pins
+        ]
+
+    def _set_zoomed_flag(self, zoomed: bool) -> None:
+        z = bool(zoomed)
+        if z != self._zoomed:
+            self._zoomed = z
+            self.view_changed.emit(z)
+
+    def _remove_pin_entry(self, pin: dict[str, Any]) -> None:
+        for art in pin.get("artists", ()):
+            try:
+                art.remove()
+            except Exception:
+                pass
+
+    def toggle_pin_at(self, ax, xdata: float, ydata: float) -> bool:
+        """Pin or unpin the snapped trace point near ``(xdata, ydata)`` inside ``ax``.
+
+        Returns ``True`` if a pin was added, ``False`` if an existing pin was removed or invalid.
+        """
+        if ax not in self.fig.axes:
+            return False
+        snap = self._snap_point(ax, xdata, ydata)
+        if snap is None:
+            return False
+
+        sx, sy, sy2 = float(snap["sx"]), float(snap["sy"]), snap["sy2"]
+        try:
+            new_disp = ax.transData.transform((sx, sy))
+        except Exception:
+            new_disp = None
+
+        # Toggle off if clicking near an existing pin on the same axis
+        for i, existing in enumerate(self._pins):
+            if existing["ax"] is not ax:
+                continue
+            same_pt = (
+                math.isclose(existing["sx"], sx, rel_tol=1e-6, abs_tol=1e-12)
+                and math.isclose(existing["sy"], sy, rel_tol=1e-6, abs_tol=1e-12)
+            )
+            near_px = False
+            if new_disp is not None:
+                try:
+                    old_disp = ax.transData.transform((existing["sx"], existing["sy"]))
+                    near_px = math.hypot(new_disp[0] - old_disp[0], new_disp[1] - old_disp[1]) <= 16.0
+                except Exception:
+                    near_px = False
+            if same_pt or near_px:
+                removed = self._pins.pop(i)
+                self._remove_pin_entry(removed)
+                self._relayout_plates(force=True)
+                self.pins_changed.emit(len(self._pins))
+                self.draw_idle()
+                return False
+
+        if len(self._pins) >= self._max_pins:
+            oldest = self._pins.pop(0)
+            self._remove_pin_entry(oldest)
+
+        self._pin_seq += 1
+        pin_id = self._pin_seq
+        pal = self._pal
+        accent = pal["accent"]
+
+        lines = list(snap["lines"])
+        # Keep on-chart pinned plates crisp & compact (2 lines on Bode/Time) so they never crowd
+        if snap["kind"] == "bode_mag" and len(lines) >= 2:
+            if sy2 is not None:
+                tr_cur = self._trackers.get(ax, {})
+                lbl1 = tr_cur.get("y1_label", "S21")
+                badge_lines = [f"#{pin_id} · {lines[0]}", f"{lbl1} {sy:.2f} · S11 {float(sy2):.2f} dB"]
+            else:
+                badge_lines = [f"#{pin_id} · {lines[0]}", lines[1]]
+        elif snap["kind"] in ("bode_phase", "bode_gd") and len(lines) >= 2:
+            badge_lines = [f"#{pin_id} · {lines[0]}", lines[1]]
+        elif lines:
+            badge_lines = [f"#{pin_id} · {lines[0]}"] + lines[1:]
+        else:
+            badge_lines = [f"#{pin_id}"]
+        badge_text = "\n".join(badge_lines)
+        pin_fs = 6.7 if len(self.fig.axes) > 1 else 7.2
+        pin_pad = 0.24 if len(self.fig.axes) > 1 else 0.30
+
+        prev_ax = ax.get_autoscalex_on()
+        prev_ay = ax.get_autoscaley_on()
+        ax.set_autoscale_on(False)
+        artists: list[Any] = []
+        try:
+            m1, = ax.plot(
+                [sx], [sy],
+                marker="D", ms=6.2, mfc=accent, mec=pal["text"], mew=1.2,
+                linestyle="none", zorder=16,
+            )
+            artists.append(m1)
+            if sy2 is not None and not snap["polar"]:
+                m2, = ax.plot(
+                    [sx], [float(sy2)],
+                    marker="D", ms=5.2, mfc=pal["s11_trace"], mec=pal["text"], mew=1.0,
+                    linestyle="none", zorder=15,
+                )
+                artists.append(m2)
+            ann = ax.annotate(
+                badge_text,
+                xy=(sx, sy),
+                xytext=(12, 12),
+                textcoords="offset points",
+                fontsize=pin_fs,
+                family="monospace",
+                fontweight="bold",
+                color=pal["text"],
+                ha="left",
+                va="bottom",
+                zorder=17,
+                bbox=dict(
+                    boxstyle=f"round,pad={pin_pad:.2f}",
+                    facecolor=pal["card_bg"],
+                    edgecolor=accent,
+                    linewidth=1.1,
+                    alpha=0.94,
+                ),
+                arrowprops=dict(arrowstyle="-", color=accent, lw=0.9, alpha=0.88),
+            )
+            ann.set_in_layout(False)
+            artists.append(ann)
+        finally:
+            ax.set_autoscalex_on(prev_ax)
+            ax.set_autoscaley_on(prev_ay)
+
+        self._pins.append({
+            "id": pin_id,
+            "ax": ax,
+            "kind": snap["kind"],
+            "sx": sx,
+            "sy": sy,
+            "sy2": sy2,
+            "lines": lines,
+            "text": snap["text"],
+            "badge_text": badge_text,
+            "fontsize": pin_fs,
+            "polar": bool(snap["polar"]),
+            "artists": artists,
+            "ann": ann,
+        })
+        self._relayout_plates(force=True)
+        self.pins_changed.emit(len(self._pins))
+        self.draw_idle()
+        return True
+
+    def clear_pins(self) -> int:
+        """Remove all user-pinned markers from this canvas."""
+        n = len(self._pins)
+        if not n:
+            return 0
+        for pin in self._pins:
+            self._remove_pin_entry(pin)
+        self._pins.clear()
+        self._pin_seq = 0
+        self._relayout_plates(force=True)
+        self.pins_changed.emit(0)
+        self.draw_idle()
+        return n
+
+    def target_xlim(self, ax: Any) -> tuple[float, float] | None:
+        """Return target x-limits (during smooth animated zoom) or current x-limits."""
+        if ax in self._target_limits:
+            return self._target_limits[ax][0]
+        if ax in self.fig.axes:
+            return tuple(float(v) for v in ax.get_xlim())
+        return None
+
+    def target_ylim(self, ax: Any) -> tuple[float, float] | None:
+        """Return target y-limits (during smooth animated zoom) or current y-limits."""
+        if ax in self._target_limits:
+            return self._target_limits[ax][1]
+        if ax in self.fig.axes:
+            return tuple(float(v) for v in ax.get_ylim())
+        return None
+
+    def _compute_zoomed_limits(
+        self,
+        cur_ax: Any,
+        x0: float,
+        x1: float,
+        y0: float,
+        y1: float,
+        factor: float,
+        *,
+        center: tuple[float, float] | None = None,
+        update_x: bool = True,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        orig = self._orig_limits[cur_ax]
+        if orig["polar"]:
+            orig_r1 = max(float(orig["ylim"][1]), 1e-6)
+            new_r1 = max(0.05 * orig_r1, min(4.0 * orig_r1, float(y1) * factor))
+            return (x0, x1), (0.0, new_r1)
+
+        ox0, ox1 = orig["xlim"]
+        oy0, oy1 = orig["ylim"]
+        cx = float(center[0]) if (center is not None and math.isfinite(center[0])) else None
+        cy = float(center[1]) if (center is not None and math.isfinite(center[1])) else None
+
+        if orig["equal"]:
+            cur_dx = max(abs(x1 - x0), 1e-12)
+            orig_dx = max(abs(ox1 - ox0), 1e-12)
+            eff_f = max(0.10 * orig_dx / cur_dx, min(6.0 * orig_dx / cur_dx, factor))
+            ax_cx = cx if cx is not None else 0.5 * (x0 + x1)
+            ax_cy = cy if cy is not None else 0.5 * (y0 + y1)
+            return (
+                (ax_cx - (ax_cx - x0) * eff_f, ax_cx + (x1 - ax_cx) * eff_f),
+                (ax_cy - (ax_cy - y0) * eff_f, ax_cy + (y1 - ax_cy) * eff_f),
+            )
+
+        nx0, nx1 = x0, x1
+        if update_x:
+            if orig["log_x"] and x0 > 0.0 and x1 > x0 and ox0 > 0.0 and ox1 > ox0:
+                lx0, lx1 = math.log10(x0), math.log10(x1)
+                olx0, olx1 = math.log10(ox0), math.log10(ox1)
+                orig_ls = max(olx1 - olx0, 0.1)
+                cur_ls = max(lx1 - lx0, 1e-6)
+                min_ls = max(0.04, 0.02 * orig_ls)
+                max_ls = 4.0 * orig_ls
+                eff_fx = max(min_ls / cur_ls, min(max_ls / cur_ls, factor))
+                lc = math.log10(cx) if (cx is not None and cx > 0.0) else 0.5 * (lx0 + lx1)
+                nx0 = 10.0 ** (lc - (lc - lx0) * eff_fx)
+                nx1 = 10.0 ** (lc + (lx1 - lc) * eff_fx)
+            else:
+                orig_dx = max(abs(ox1 - ox0), 1e-12)
+                cur_dx = max(abs(x1 - x0), 1e-12)
+                eff_fx = max(0.02 * orig_dx / cur_dx, min(6.0 * orig_dx / cur_dx, factor))
+                ax_cx = cx if cx is not None else 0.5 * (x0 + x1)
+                nx0 = ax_cx - (ax_cx - x0) * eff_fx
+                nx1 = ax_cx + (x1 - ax_cx) * eff_fx
+
+        orig_dy = max(abs(oy1 - oy0), 1e-12)
+        cur_dy = max(abs(y1 - y0), 1e-12)
+        eff_fy = max(0.02 * orig_dy / cur_dy, min(6.0 * orig_dy / cur_dy, factor))
+        ax_cy = cy if cy is not None else 0.5 * (y0 + y1)
+        ny0 = ax_cy - (ax_cy - y0) * eff_fy
+        ny1 = ax_cy + (y1 - ax_cy) * eff_fy
+        return (nx0, nx1), (ny0, ny1)
+
+    def _step_zoom_animation(self, *, blend_override: float | None = None) -> None:
+        """Advance smooth time-delta exponential easing toward ``_target_limits``."""
+        if not self._target_limits:
+            self._zoom_anim_timer.stop()
+            return
+        now = time.perf_counter()
+        if blend_override is not None:
+            alpha = float(blend_override)
+        else:
+            dt = max(0.008, min(0.08, now - self._last_anim_t)) if self._last_anim_t > 0 else 0.016
+            # ~55 ms exponential time constant: silky glide with crisp settle in ~150 ms
+            alpha = 1.0 - math.exp(-dt / 0.055)
+        self._last_anim_t = now
+
+        still_moving = False
+        shared_set = set(self._shared_x_axes)
+        shared_x_applied: tuple[float, float] | None = None
+
+        for ax, (tx, ty) in list(self._target_limits.items()):
+            if ax not in self.fig.axes:
+                self._target_limits.pop(ax, None)
+                continue
+            orig = self._orig_limits.get(ax)
+            if orig is None:
+                continue
+
+            if orig["polar"]:
+                _r0, r1 = ax.get_ylim()
+                tr1 = float(ty[1])
+                dr = tr1 - float(r1)
+                if abs(dr) <= max(1e-4, 1e-3 * max(abs(tr1), 1.0)):
+                    ax.set_ylim(0.0, tr1)
+                else:
+                    ax.set_ylim(0.0, float(r1) + dr * alpha)
+                    still_moving = True
+                continue
+
+            cx0, cx1 = (float(v) for v in ax.get_xlim())
+            cy0, cy1 = (float(v) for v in ax.get_ylim())
+            tx0, tx1 = float(tx[0]), float(tx[1])
+            ty0, ty1 = float(ty[0]), float(ty[1])
+
+            # Blend X (geometrically in log10 space for log-X)
+            if ax in shared_set and shared_x_applied is not None:
+                nx0, nx1 = shared_x_applied
+            else:
+                if orig["log_x"] and cx0 > 0 and cx1 > 0 and tx0 > 0 and tx1 > 0:
+                    lc0, lc1 = math.log10(cx0), math.log10(cx1)
+                    lt0, lt1 = math.log10(tx0), math.log10(tx1)
+                    span_l = max(abs(lt1 - lt0), 0.1)
+                    if abs(lt0 - lc0) <= 1.2e-3 * span_l and abs(lt1 - lc1) <= 1.2e-3 * span_l:
+                        nx0, nx1 = tx0, tx1
+                    else:
+                        nx0 = 10.0 ** (lc0 + (lt0 - lc0) * alpha)
+                        nx1 = 10.0 ** (lc1 + (lt1 - lc1) * alpha)
+                        still_moving = True
+                else:
+                    span_x = max(abs(tx1 - tx0), 1e-9)
+                    if abs(tx0 - cx0) <= 1.2e-3 * span_x and abs(tx1 - cx1) <= 1.2e-3 * span_x:
+                        nx0, nx1 = tx0, tx1
+                    else:
+                        nx0 = cx0 + (tx0 - cx0) * alpha
+                        nx1 = cx1 + (tx1 - cx1) * alpha
+                        still_moving = True
+                if ax in shared_set:
+                    shared_x_applied = (nx0, nx1)
+                    for sax in self._shared_x_axes:
+                        if sax in self.fig.axes:
+                            sax.set_xlim(nx0, nx1)
+                else:
+                    ax.set_xlim(nx0, nx1, auto=True if orig["equal"] else False)
+
+            # Blend Y linearly
+            span_y = max(abs(ty1 - ty0), 1e-9)
+            if abs(ty0 - cy0) <= 1.2e-3 * span_y and abs(ty1 - cy1) <= 1.2e-3 * span_y:
+                ax.set_ylim(ty0, ty1, auto=True if orig["equal"] else False)
+            else:
+                ax.set_ylim(
+                    cy0 + (ty0 - cy0) * alpha,
+                    cy1 + (ty1 - cy1) * alpha,
+                    auto=True if orig["equal"] else False,
+                )
+                still_moving = True
+
+        self._sync_plate_visibility_fast()
+        self.draw_idle()
+
+        if not still_moving:
+            self._zoom_anim_timer.stop()
+            self._target_limits.clear()
+            self._plate_timer.start()
+
+    def zoom_by(
+        self,
+        factor: float,
+        *,
+        ax: Any | None = None,
+        center: tuple[float, float] | None = None,
+        animate: bool = True,
+    ) -> bool:
+        """Smoothly zoom axes by ``factor`` (< 1 zooms in, > 1 zooms out).
+
+        Preserves log-X geometry, shared-X subplot sync, equal-aspect Smith/P-Z,
+        and radial Polar scaling. When ``animate=True``, glides smoothly via a
+        60 FPS exponential ease after an immediate first step.
+        """
+        if not self.fig.axes or not math.isfinite(factor) or factor <= 0.0:
+            return False
+
+        target_axes = [ax] if (ax is not None and ax in self.fig.axes) else list(self.fig.axes)
+        if not target_axes:
+            return False
+
+        self.hide_trackers()
+        self._pause_constrained_layout()
+
+        shared_set = set(self._shared_x_axes)
+        shared_new_x: tuple[float, float] | None = None
+        changed = False
+
+        for cur_ax in target_axes:
+            if cur_ax not in self._orig_limits:
+                continue
+            if cur_ax in self._target_limits:
+                bx, by = self._target_limits[cur_ax]
+            else:
+                bx = tuple(float(v) for v in cur_ax.get_xlim())
+                by = tuple(float(v) for v in cur_ax.get_ylim())
+
+            use_center = center if (ax is cur_ax) else None
+            do_x = (cur_ax not in shared_set) or (shared_new_x is None)
+            nx, ny = self._compute_zoomed_limits(
+                cur_ax, bx[0], bx[1], by[0], by[1], factor,
+                center=use_center, update_x=do_x,
+            )
+            if cur_ax in shared_set:
+                if shared_new_x is None:
+                    shared_new_x = nx
+                else:
+                    nx = shared_new_x
+            self._target_limits[cur_ax] = (nx, ny)
+            changed = True
+
+        # Keep sibling shared-X axes synced in target limits
+        if shared_new_x is not None:
+            for sax in self._shared_x_axes:
+                if sax in self.fig.axes and sax not in self._target_limits:
+                    sy = tuple(float(v) for v in sax.get_ylim())
+                    self._target_limits[sax] = (shared_new_x, sy)
+
+        if not changed:
+            return False
+
+        self._set_zoomed_flag(True)
+        if not animate:
+            self._zoom_anim_timer.stop()
+            for cur_ax, (tx, ty) in self._target_limits.items():
+                if cur_ax not in self.fig.axes:
+                    continue
+                orig = self._orig_limits.get(cur_ax)
+                if orig and orig["polar"]:
+                    cur_ax.set_ylim(*ty)
+                else:
+                    eq = bool(orig and orig["equal"])
+                    cur_ax.set_xlim(*tx, auto=eq)
+                    cur_ax.set_ylim(*ty, auto=eq)
+            self._target_limits.clear()
+            self._relayout_plates(force=True)
+            self.draw_idle()
+            return True
+
+        was_active = self._zoom_anim_timer.isActive()
+        self._last_anim_t = time.perf_counter()
+        if not was_active:
+            # Zero-latency initial easing step + smooth glide to target
+            self._step_zoom_animation(blend_override=0.34)
+            if self._target_limits:
+                self._zoom_anim_timer.start()
+        self._plate_timer.start()
+        return True
+
+    def zoom_in(self, *, animate: bool = True) -> bool:
+        """Gently zoom in smoothly around the chart center."""
+        return self.zoom_by(0.80, animate=animate)
+
+    def zoom_out(self, *, animate: bool = True) -> bool:
+        """Gently zoom out smoothly around the chart center."""
+        return self.zoom_by(1.25, animate=animate)
+
+    def pan_by_fraction(self, dx_frac: float, dy_frac: float, *, ax: Any | None = None) -> bool:
+        """Pan axes by a fraction of current visible span (used by keyboard arrows)."""
+        if not self.fig.axes:
+            return False
+        self._zoom_anim_timer.stop()
+        self._target_limits.clear()
+        self._pause_constrained_layout()
+        target_axes = [ax] if (ax is not None and ax in self.fig.axes) else list(self.fig.axes)
+        shared_set = set(self._shared_x_axes)
+        shared_x_done = False
+        changed = False
+        for cur_ax in target_axes:
+            orig = self._orig_limits.get(cur_ax)
+            if orig is None or orig["polar"]:
+                continue
+            x0, x1 = (float(v) for v in cur_ax.get_xlim())
+            y0, y1 = (float(v) for v in cur_ax.get_ylim())
+            if dx_frac != 0.0 and ((cur_ax not in shared_set) or not shared_x_done):
+                if orig["log_x"] and x0 > 0.0 and x1 > x0:
+                    lx0, lx1 = math.log10(x0), math.log10(x1)
+                    dlx = dx_frac * (lx1 - lx0)
+                    nx0, nx1 = 10.0 ** (lx0 + dlx), 10.0 ** (lx1 + dlx)
+                else:
+                    dx = dx_frac * (x1 - x0)
+                    nx0, nx1 = x0 + dx, x1 + dx
+                if cur_ax in shared_set:
+                    for sax in self._shared_x_axes:
+                        if sax in self.fig.axes:
+                            sax.set_xlim(nx0, nx1)
+                    shared_x_done = True
+                else:
+                    cur_ax.set_xlim(nx0, nx1, auto=bool(orig["equal"]))
+                changed = True
+            if dy_frac != 0.0:
+                dy = dy_frac * (y1 - y0)
+                cur_ax.set_ylim(y0 + dy, y1 + dy, auto=bool(orig["equal"]))
+                changed = True
+        if changed:
+            self._set_zoomed_flag(True)
+            self._sync_plate_visibility_fast()
+            self._plate_timer.start()
+            self.draw_idle()
+        return changed
+
+    def reset_view(self, *, animate: bool = False) -> None:
+        """Restore all axes to their original synthesized limits."""
+        self._zoom_anim_timer.stop()
+        self._plate_timer.stop()
+        self._target_limits.clear()
+        if not self._orig_limits:
+            return
+        if animate:
+            self._pause_constrained_layout()
+            for ax, orig in self._orig_limits.items():
+                if ax in self.fig.axes:
+                    self._target_limits[ax] = (orig["xlim"], orig["ylim"])
+            self._set_zoomed_flag(False)
+            self._last_anim_t = time.perf_counter()
+            self._step_zoom_animation(blend_override=0.35)
+            if self._target_limits:
+                self._zoom_anim_timer.start()
+            return
+        self._restore_constrained_layout()
+        for ax, orig in self._orig_limits.items():
+            if ax not in self.fig.axes:
+                continue
+            if orig["polar"]:
+                ax.set_ylim(*orig["ylim"])
+            elif orig["equal"] and ax.get_adjustable() == "datalim":
+                ax.set_xlim(*orig["xlim"], auto=True)
+                ax.set_ylim(*orig["ylim"], auto=True)
+            else:
+                ax.set_xlim(*orig["xlim"])
+                ax.set_ylim(*orig["ylim"])
+        self._set_zoomed_flag(False)
+        self._relayout_plates(force=True)
+        self.draw_idle()
+
+    def _hit_axis_and_data(self, pos: QPointF) -> tuple[Any | None, tuple[float, float] | None]:
+        """Map Qt logical widget position ``pos`` to ``(ax, (xdata, ydata))``."""
+        if not self.fig.axes:
+            return None, None
+        dpr = float(getattr(self, "device_pixel_ratio", 1.0) or 1.0)
+        x_fig = float(pos.x()) * dpr
+        y_fig = (float(self.height()) - float(pos.y())) * dpr
+        for ax in reversed(self.fig.axes):
+            bbox = ax.bbox
+            if bbox.x0 <= x_fig <= bbox.x1 and bbox.y0 <= y_fig <= bbox.y1:
+                try:
+                    inv = ax.transData.inverted().transform((x_fig, y_fig))
+                    xd, yd = float(inv[0]), float(inv[1])
+                    if math.isfinite(xd) and math.isfinite(yd):
+                        return ax, (xd, yd)
+                except Exception:
+                    pass
+                return ax, None
+        return None, None
+
+    def event(self, ev) -> bool:
+        if ev.type() == QEvent.NativeGesture:
+            if getattr(ev, "gestureType", None) and ev.gestureType() == Qt.ZoomNativeGesture:
+                # Silky macOS trackpad pinch-to-zoom centered under pointer
+                scale_delta = max(-0.14, min(0.14, float(ev.value()) * 0.65))
+                if abs(scale_delta) > 1e-4:
+                    pos = ev.position() if hasattr(ev, "position") else QPointF(self.width() * 0.5, self.height() * 0.5)
+                    ax, center = self._hit_axis_and_data(pos)
+                    self.zoom_by(math.exp(-scale_delta), ax=ax, center=center, animate=True)
+                ev.accept()
+                return True
+        return super().event(ev)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        """Proportional, silky-smooth cursor-centered zoom for trackpads & mouse wheels."""
+        px_y = event.pixelDelta().y()
+        ang_y = event.angleDelta().y()
+        if px_y != 0:
+            delta_log = max(-0.075, min(0.075, float(px_y) * 0.0020))
+        elif ang_y != 0:
+            delta_log = max(-0.13, min(0.13, (float(ang_y) / 120.0) * 0.10))
+        else:
+            event.ignore()
+            return
+        ax, center = self._hit_axis_and_data(event.position())
+        if ax is None:
+            ax = self.fig.axes[0] if self.fig.axes else None
+        if ax is not None:
+            self.zoom_by(math.exp(-delta_log), ax=ax, center=center, animate=True)
+        event.accept()
+
+    def _on_mouse_press(self, event) -> None:
+        if event.dblclick:
+            self._pan_state = None
+            self.reset_view()
+            return
+        if event.inaxes is None or event.button not in (1, 2, 3):
+            return
+        self._zoom_anim_timer.stop()
+        self._target_limits.clear()
+        ax = event.inaxes
+        orig = self._orig_limits.get(ax)
+        self._pan_state = {
+            "button": int(event.button),
+            "ax": ax,
+            "polar": bool(orig["polar"]) if orig is not None else (ax.name == "polar"),
+            "log_x": bool(orig["log_x"]) if orig is not None else (ax.get_xscale() == "log"),
+            "x_px": float(event.x),
+            "y_px": float(event.y),
+            "xdata": event.xdata,
+            "ydata": event.ydata,
+            "bbox": ax.bbox,
+            "xlim": tuple(float(v) for v in ax.get_xlim()),
+            "ylim": tuple(float(v) for v in ax.get_ylim()),
+            "moved": False,
+        }
+
     def _on_mouse_move(self, event) -> None:
+        if self._pan_state is not None:
+            st = self._pan_state
+            if st["polar"]:
+                return
+            dx_px = float(event.x) - st["x_px"]
+            dy_px = float(event.y) - st["y_px"]
+            if not st["moved"] and math.hypot(dx_px, dy_px) > 4.0:
+                st["moved"] = True
+                self.hide_trackers()
+                self._pause_constrained_layout()
+                self.setCursor(Qt.ClosedHandCursor)
+            if st["moved"]:
+                ax = st["ax"]
+                bbox = st["bbox"]
+                bw = max(float(bbox.width), 1.0)
+                bh = max(float(bbox.height), 1.0)
+                x0, x1 = st["xlim"]
+                y0, y1 = st["ylim"]
+                if st["log_x"] and x0 > 0.0 and x1 > x0:
+                    lx0, lx1 = math.log10(x0), math.log10(x1)
+                    dlx = (dx_px / bw) * (lx1 - lx0)
+                    nx0, nx1 = 10.0 ** (lx0 - dlx), 10.0 ** (lx1 - dlx)
+                else:
+                    dx = (dx_px / bw) * (x1 - x0)
+                    nx0, nx1 = x0 - dx, x1 - dx
+                dy = (dy_px / bh) * (y1 - y0)
+                orig_p = self._orig_limits.get(ax)
+                eq_p = bool(orig_p and orig_p["equal"])
+                if ax in self._shared_x_axes:
+                    for sax in self._shared_x_axes:
+                        if sax in self.fig.axes:
+                            sax.set_xlim(nx0, nx1)
+                else:
+                    ax.set_xlim(nx0, nx1, auto=eq_p)
+                ax.set_ylim(y0 - dy, y1 - dy, auto=eq_p)
+                self._set_zoomed_flag(True)
+                self._sync_plate_visibility_fast()
+                self.draw_idle()
+            return
+
+        if self._zoom_anim_timer.isActive():
+            return
         if event.inaxes is None or event.xdata is None or event.ydata is None:
             self.hide_trackers()
             return
         self.update_tracker_at(event.inaxes, float(event.xdata), float(event.ydata))
+
+    def _on_mouse_release(self, event) -> None:
+        st = self._pan_state
+        self._pan_state = None
+        self.unsetCursor()
+        if st is None:
+            return
+        if st["moved"]:
+            self._plate_timer.start()
+            return
+        if st["button"] == 1 and st["xdata"] is not None and st["ydata"] is not None:
+            self.toggle_pin_at(st["ax"], float(st["xdata"]), float(st["ydata"]))
+        elif st["button"] == 3:
+            self.clear_pins()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        key = event.key()
+        if key in (Qt.Key_Plus, Qt.Key_Equal):
+            self.zoom_in()
+            event.accept()
+            return
+        if key in (Qt.Key_Minus, Qt.Key_Underscore):
+            self.zoom_out()
+            event.accept()
+            return
+        if key == Qt.Key_Left:
+            self.pan_by_fraction(-0.08, 0.0)
+            event.accept()
+            return
+        if key == Qt.Key_Right:
+            self.pan_by_fraction(+0.08, 0.0)
+            event.accept()
+            return
+        if key == Qt.Key_Up:
+            self.pan_by_fraction(0.0, +0.08)
+            event.accept()
+            return
+        if key == Qt.Key_Down:
+            self.pan_by_fraction(0.0, -0.08)
+            event.accept()
+            return
+        if key in (Qt.Key_R, Qt.Key_0):
+            self.reset_view()
+            event.accept()
+            return
+        if key == Qt.Key_Escape:
+            self.clear_pins()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    # ------------------------------------------------------------------
+    # Direct Chart Export Helpers (PNG, SVG, Clipboard, Pinned CSV)
+    # ------------------------------------------------------------------
+
+    def export_png(self, path: str | Path, *, dpi: int = 220) -> Path:
+        """Save the active chart figure (including zoom/pan & pins) as a HiDPI PNG."""
+        self.flush_deferred_render()
+        out = Path(path)
+        self.hide_trackers()
+        self.fig.savefig(
+            out,
+            format="png",
+            dpi=int(dpi),
+            facecolor=self._pal["plot_bg"],
+            bbox_inches="tight",
+            pad_inches=0.12,
+        )
+        return out
+
+    def export_svg(self, path: str | Path) -> Path:
+        """Save the active chart figure (including zoom/pan & pins) as vector SVG."""
+        self.flush_deferred_render()
+        out = Path(path)
+        self.hide_trackers()
+        self.fig.savefig(
+            out,
+            format="svg",
+            facecolor=self._pal["plot_bg"],
+            bbox_inches="tight",
+            pad_inches=0.12,
+        )
+        return out
+
+    def copy_image_to_clipboard(self, *, dpi: int = 200) -> bool:
+        """Render the active chart as HiDPI PNG and copy it to the system clipboard."""
+        self.flush_deferred_render()
+        self.hide_trackers()
+        buf = io.BytesIO()
+        self.fig.savefig(
+            buf,
+            format="png",
+            dpi=int(dpi),
+            facecolor=self._pal["plot_bg"],
+            bbox_inches="tight",
+            pad_inches=0.12,
+        )
+        img = QImage.fromData(buf.getvalue(), "PNG")
+        if img.isNull():
+            return False
+        cb = QApplication.clipboard()
+        if cb is None:
+            return False
+        cb.setImage(img)
+        return True
+
+    def export_pins_csv(self, path: str | Path) -> Path:
+        """Export user-pinned points on this canvas to a clean UTF-8 CSV file."""
+        out = Path(path)
+        with out.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["pin", "chart", "x", "y", "y2", "readout"])
+            for p in self.pinned_points:
+                writer.writerow([
+                    f"#{p['id']}",
+                    p["kind"],
+                    f"{p['x']:.12g}",
+                    f"{p['y']:.12g}",
+                    "" if p["y2"] is None else f"{p['y2']:.12g}",
+                    p["text"].replace("\n", " | "),
+                ])
+        return out
 
     # -- Tab 1: Magnitude / S-Parameters + Phase + Group Delay ---------------
 
@@ -1236,7 +2436,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                     ax.axvline(xc, color=pal["marker_color"], ls="--", lw=1.0, alpha=0.75)
 
         ax_list[-1].set_xlabel(f"{self._t('Frequency', 'Частота')} ({f_unit})")
-        self.draw_idle()
+        self._finalize_plot(chart_kind="bode", shared_x_axes=ax_list)
 
     # -- Tab 2: Smith Chart (S11 reflection disk, true circular arcs) --------
 
@@ -1258,12 +2458,13 @@ class PlotCanvas(FigureCanvasQTAgg):
         clip_negative_notch: bool = True,
     ) -> None:
         pal = self._pal
+        self._deferred_render = None
         self.fig.clear()
         self._apply_layout_margins()
         self.fig.set_facecolor(pal["plot_bg"])
         self._trackers.clear()
         self._plate_groups.clear()
-        self.derived_points = []
+        self._derived_points = []
         ax = self.fig.add_subplot(111)
         self.axes = {"smith": ax}
         ax.set_facecolor(pal["axes_bg"])
@@ -1275,7 +2476,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             ax.plot(cx + rad * np.cos(t), rad * np.sin(t),
                     color=grid_col, lw=0.7, alpha=0.65)
             ax.text((r - 1.0) / (r + 1.0), -0.055, f"{r:g}", fontsize=7.5,
-                    color=pal["muted"], ha="center", va="top")
+                    color=pal["muted"], ha="center", va="top", clip_on=True)
 
         for x in (0.25, 0.5, 1.0, 2.0):
             for sx in (+x, -x):
@@ -1347,7 +2548,7 @@ class PlotCanvas(FigureCanvasQTAgg):
 
         ax.set_xlim(-1.08, 1.08)
         ax.set_ylim(-1.08, 1.08)
-        ax.set_aspect("equal")
+        ax.set_aspect("equal", adjustable="datalim")
 
         if show_markers and g_ok is not None and g_ok.size:
             w_pt, h_pt = self._axes_size_pt(
@@ -1444,7 +2645,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         ax.yaxis.label.set_color(pal["muted"])
         ax.title.set_color(pal["text"])
         self._style_legend(ax, loc="upper right")
-        self.draw_idle()
+        self._finalize_plot(chart_kind="smith")
 
     # -- Tab 3: Polar Plot ---------------------------------------------------
 
@@ -1460,17 +2661,18 @@ class PlotCanvas(FigureCanvasQTAgg):
         compare_overlay: dict[str, Any] | None = None,
     ) -> None:
         pal = self._pal
+        self._deferred_render = None
         self.fig.set_facecolor(pal["plot_bg"])
         self._trackers.clear()
         self._plate_groups.clear()
-        self.derived_points = []
-        if "polar" in self.axes and self.axes["polar"] in self.fig.axes:
-            ax = self.axes["polar"]
+        self._derived_points = []
+        if "polar" in self._axes and self._axes["polar"] in self.fig.axes:
+            ax = self._axes["polar"]
             ax.cla()
         else:
             self.fig.clear()
             ax = self.fig.add_subplot(111, projection="polar")
-            self.axes = {"polar": ax}
+            self._axes = {"polar": ax}
         mag = 10.0 ** (np.asarray(mag_db, float) / 20.0)
         theta = np.radians(phase_deg)
         # Keep primary curve as ax.get_lines()[0] (pinned by tests/test_gui.py)
@@ -1524,7 +2726,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             "mag_db": mag_db,
             "phase_deg": phase_deg,
         }, polar=True)
-        self.draw_idle()
+        self._finalize_plot(chart_kind="polar")
 
     # -- Tab 4: Pole-Zero / FIR Impulse Taps ---------------------------------
 
@@ -1539,12 +2741,13 @@ class PlotCanvas(FigureCanvasQTAgg):
         title: str = "Pole-Zero Map",
     ) -> None:
         pal = self._pal
+        self._deferred_render = None
         self.fig.clear()
         self._apply_layout_margins()
         self.fig.set_facecolor(pal["plot_bg"])
         self._trackers.clear()
         self._plate_groups.clear()
-        self.derived_points = []
+        self._derived_points = []
         ax = self.fig.add_subplot(111)
         self.axes = {"pz": ax}
 
@@ -1592,7 +2795,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             min_half_x = 0.65 * half_y
             if half_x < min_half_x:
                 ax.set_xlim(min(xlo, -min_half_x * 0.85), max(xhi, min_half_x * 1.15))
-        ax.set_aspect("equal")
+        ax.set_aspect("equal", adjustable="datalim")
 
         # Derived dominant pole callout (curve- and marker-aware free space)
         if show_markers and len(poles_s):
@@ -1675,16 +2878,17 @@ class PlotCanvas(FigureCanvasQTAgg):
                 "pz_domain": domain,
                 "pz_scale": pz_scale,
             })
-        self.draw_idle()
+        self._finalize_plot(chart_kind="pz")
 
     def plot_fir_taps(self, taps: np.ndarray, window: str, *, show_markers: bool = True) -> None:
         pal = self._pal
+        self._deferred_render = None
         self.fig.clear()
         self._apply_layout_margins()
         self.fig.set_facecolor(pal["plot_bg"])
         self._trackers.clear()
         self._plate_groups.clear()
-        self.derived_points = []
+        self._derived_points = []
         ax = self.fig.add_subplot(111)
         self.axes = {"taps": ax}
         n = np.arange(len(taps), dtype=float)
@@ -1737,7 +2941,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         ax.set_ylabel("h[n]")
         self._style_ax(ax)
         self._attach_tracker(ax, {"kind": "fir", "x": n, "y": np.asarray(taps, dtype=float)})
-        self.draw_idle()
+        self._finalize_plot(chart_kind="fir")
 
     # -- Tab 5: Time Domain (Step & Impulse) ---------------------------------
 
@@ -1752,20 +2956,24 @@ class PlotCanvas(FigureCanvasQTAgg):
         ringing_settle_band: float = 0.02,
         title: str = "Time-Domain Response",
         compare_overlay: dict[str, Any] | None = None,
+        view_mode: str = "all",
     ) -> None:
         pal = self._pal
+        self._deferred_render = None
         self.fig.clear()
         self._apply_layout_margins()
         self.fig.set_facecolor(pal["plot_bg"])
         self._trackers.clear()
         self._plate_groups.clear()
-        self.derived_points = []
-        n_rows = 2 if (imp_t is not None and imp_y is not None) else 1
-        gs = self.fig.add_gridspec(n_rows, 1, hspace=0.30)
-        ax_s = self.fig.add_subplot(gs[0])
-        self.axes = {"step": ax_s}
+        self._derived_points = []
+
+        has_imp = imp_t is not None and imp_y is not None
+        mode = view_mode if view_mode in ("all", "step", "impulse") else "all"
+        if not has_imp:
+            mode = "step"
+
         t_max = float(max(step_t[-1] if len(step_t) else 0.0,
-                          imp_t[-1] if (imp_t is not None and len(imp_t)) else 0.0))
+                          imp_t[-1] if (has_imp and len(imp_t)) else 0.0))
         if t_max >= 1.0:
             scale, unit = 1.0, "s"
         elif t_max >= 1e-3:
@@ -1775,156 +2983,202 @@ class PlotCanvas(FigureCanvasQTAgg):
         else:
             scale, unit = 1e9, "ns"
 
-        ts_scaled = np.asarray(step_t, dtype=float) * scale
-        ys = np.asarray(step_y, dtype=float)
-        ax_s.plot(ts_scaled, ys, color=pal["s21_trace"], lw=1.7, label=self._t("Active Step", "ПХ (активн.)"))
         cmp_col = "#32D7E8" if pal.get("is_dark", True) else "#008B9B"
-        has_cmp_step = (
-            compare_overlay is not None
-            and compare_overlay.get("step_t") is not None
-            and compare_overlay.get("step_y") is not None
-        )
-        cmp_step_t = cmp_step_y = None
-        if has_cmp_step:
-            c_lbl = str(compare_overlay.get("label", "Compare Ref"))
-            c_short = c_lbl if len(c_lbl) <= 24 else (c_lbl[:23] + "…")
-            cmp_step_t = np.asarray(compare_overlay["step_t"], dtype=float) * scale
-            cmp_step_y = np.asarray(compare_overlay["step_y"], dtype=float)
-            ax_s.plot(
-                cmp_step_t, cmp_step_y,
-                color=cmp_col, lw=1.4, ls="--", alpha=0.88, label=f"{self._t('Ref', 'Эталон')}: {c_short}",
-            )
-            self._style_legend(ax_s, loc="lower right")
-        ax_s.set_ylabel(self._t("Step Response", "Переходная х-ка"))
-        ax_s.set_title(self._fit_title(title, 48), fontsize=8.8, fontweight="bold", pad=7)
-        self._style_ax(ax_s)
 
-        ax_s.autoscale_view()
-        ys_fin_list = [ys[np.isfinite(ys)]]
-        if cmp_step_y is not None and np.any(np.isfinite(cmp_step_y)):
-            ys_fin_list.append(cmp_step_y[np.isfinite(cmp_step_y)])
-        ys_all_fin = np.concatenate([a for a in ys_fin_list if a.size]) if any(a.size for a in ys_fin_list) else np.empty(0)
-        if show_markers and ys_all_fin.size:
-            ys_min, ys_max = float(np.min(ys_all_fin)), float(np.max(ys_all_fin))
-            ys_span = max(ys_max - ys_min, 1e-6)
-            ax_s.set_ylim(ys_min - 0.08 * ys_span, ys_max + 0.22 * ys_span)
-
-        if show_markers:
-            sm = _compute_step_metrics(ts_scaled, ys)
-            if sm["y_ss"] is not None:
-                ax_s.axhline(sm["y_ss"], color=pal["marker_color"], ls=":", lw=0.9, alpha=0.7)
-            rt_txt = None
-            if sm["rise_time"] is not None and sm["rise_time"] > 0:
-                s_ylo, s_yhi = ax_s.get_ylim()
-                tail_y = float(np.nanmedian(ys[max(0, int(0.65 * len(ys))):])) if len(ys) else 0.5
-                tail_v = (tail_y - s_ylo) / max(1e-12, s_yhi - s_ylo)
-                if has_cmp_step or tail_v < 0.35:
-                    rt_y, rt_va = 0.94, "top"
-                else:
-                    rt_y, rt_va = 0.08, "bottom"
-                rt_txt = ax_s.text(
-                    0.985, rt_y,
-                    self._t(
-                        f"Rise Time (10–90%): {sm['rise_time']:.3g} {unit}",
-                        f"Время нараст. (10–90%): {sm['rise_time']:.3g} {unit}",
-                    ),
-                    transform=ax_s.transAxes, ha="right", va=rt_va,
-                    fontsize=7.6, fontweight="bold", color=pal["text"],
-                    bbox=dict(boxstyle="round,pad=0.28", facecolor=pal["card_bg"],
-                              edgecolor=pal["accent"], lw=0.85, alpha=0.88),
-                )
-                rt_txt.set_in_layout(False)
-                self.derived_points.append({
-                    "chart": "time_step", "kind": "rise_time", "rise_time": sm["rise_time"], "unit": unit,
-                })
-            if sm["t_peak"] is not None and sm["y_peak"] is not None and sm["overshoot_pct"] is not None:
-                w_pt, h_pt = self._axes_size_pt(ax_s, n_rows=n_rows)
-                placer_st = FreeSpacePlacer(
-                    ax_s.get_xlim(), ax_s.get_ylim(), log_x=False, ax_w_pt=w_pt, ax_h_pt=h_pt,
-                )
-                placer_st.add_curve(ts_scaled, ys, weight=1.0)
-                if cmp_step_t is not None and cmp_step_y is not None:
-                    placer_st.add_curve(cmp_step_t, cmp_step_y, weight=0.85)
-                if sm["y_ss"] is not None:
-                    placer_st.add_hline(sm["y_ss"])
-                if has_cmp_step:
-                    placer_st.reserve_legend("lower right", ax_s.get_legend_handles_labels()[1])
-                if rt_txt is not None:
-                    placer_st.reserve_axes_text(rt_txt)
-                pk_txt = self._t(
-                    f"Peak: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% OS)",
-                    f"Пик: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% выбр.)",
-                )
-                kw_st: dict[str, Any] = {"prefer_dx": 0.6, "prefer_dy": 0.75}
-                xy_pk, tc_pk = placer_st.allocate(sm["t_peak"], sm["y_peak"], pk_txt, **kw_st)
-                ann_pk = self._annotate_point(
-                    ax_s, sm["t_peak"], sm["y_peak"], pk_txt,
-                    color=pal["freq_color"], marker="o", ms=5.5,
-                    xytext=xy_pk, textcoords=tc_pk, ha="center", va="center",
-                )
-                self._plate_groups.append({
-                    "ax": ax_s,
-                    "placer": placer_st,
-                    "equal_aspect": False,
-                    "n_rows": n_rows,
-                    "legend_loc": "lower right" if has_cmp_step else None,
-                    "static_texts": [rt_txt] if rt_txt is not None else [],
-                    "items": [(ann_pk, sm["t_peak"], sm["y_peak"], pk_txt, kw_st)],
-                })
-                self.derived_points.append({
-                    "chart": "time_step", "kind": "overshoot",
-                    "t": sm["t_peak"], "overshoot_pct": sm["overshoot_pct"],
-                })
-
-        self._attach_tracker(ax_s, {
-            "kind": "time_step", "x": ts_scaled, "y": ys, "t_unit": unit,
-        })
-
-        if n_rows == 2:
-            ax_i = self.fig.add_subplot(gs[1], sharex=ax_s)
-            self.axes["impulse"] = ax_i
+        # Always compute ringing metrics when impulse data exists so switching to
+        # Step-only full-pane view never drops ringing diagnostics in summaries/logs.
+        ti_s = ti_scaled = yi = None
+        peak_abs = 0.0
+        ring: RingingMetrics | None = None
+        if has_imp:
             ti_s = np.asarray(imp_t, dtype=float)
             ti_scaled = ti_s * scale
             yi = np.asarray(imp_y, dtype=float)
-            ax_i.plot(ti_scaled, yi, color=pal["phase_trace"], lw=1.55, label=self._t("Impulse h(t)", "ИХ h(t)"))
+            peak_abs = float(np.max(np.abs(yi))) if (len(yi) and np.all(np.isfinite(yi))) else 0.0
+            try:
+                if len(ti_s) >= 2 and np.all(np.isfinite(ti_s)) and np.all(np.isfinite(yi)):
+                    ring = analyze_ringing(TimeResponse(t=ti_s, y=yi), settle_band=ringing_settle_band)
+            except ValueError:
+                ring = None
+        self.last_ringing = ring
+
+        def _render_step(ax_s, *, full_pane: bool, n_rows: int) -> None:
+            ts_scaled = np.asarray(step_t, dtype=float) * scale
+            ys = np.asarray(step_y, dtype=float)
+            ax_s.plot(
+                ts_scaled, ys,
+                color=pal["s21_trace"], lw=1.85 if full_pane else 1.7,
+                label=self._t("Active Step", "ПХ (активн.)"),
+            )
+            has_cmp_step = (
+                compare_overlay is not None
+                and compare_overlay.get("step_t") is not None
+                and compare_overlay.get("step_y") is not None
+            )
+            cmp_step_t = cmp_step_y = None
+            if has_cmp_step:
+                c_lbl = str(compare_overlay.get("label", "Compare Ref"))
+                c_short = c_lbl if len(c_lbl) <= 24 else (c_lbl[:23] + "…")
+                cmp_step_t = np.asarray(compare_overlay["step_t"], dtype=float) * scale
+                cmp_step_y = np.asarray(compare_overlay["step_y"], dtype=float)
+                ax_s.plot(
+                    cmp_step_t, cmp_step_y,
+                    color=cmp_col, lw=1.4, ls="--", alpha=0.88,
+                    label=f"{self._t('Ref', 'Эталон')}: {c_short}",
+                )
+                self._style_legend(ax_s, loc="lower right")
+            ax_s.set_ylabel(self._t("Step Response", "Переходная х-ка"))
+            if full_pane and has_imp:
+                step_prefix = self._t("Step Response", "Переходная х-ка")
+                base_tail = title.split(" · ", 1)[1] if " · " in title else ""
+                step_title = f"{step_prefix} · {base_tail}" if base_tail else f"{title} — {step_prefix}"
+                ax_s.set_title(self._fit_title(step_title, 48), fontsize=8.8, fontweight="bold", pad=7)
+            else:
+                ax_s.set_title(self._fit_title(title, 48), fontsize=8.8, fontweight="bold", pad=7)
+            if full_pane:
+                ax_s.set_xlabel(f"{self._t('Time', 'Время')} ({unit})")
+            self._style_ax(ax_s)
+
+            ax_s.autoscale_view()
+            ys_fin_list = [ys[np.isfinite(ys)]]
+            if cmp_step_y is not None and np.any(np.isfinite(cmp_step_y)):
+                ys_fin_list.append(cmp_step_y[np.isfinite(cmp_step_y)])
+            ys_all_fin = (
+                np.concatenate([a for a in ys_fin_list if a.size])
+                if any(a.size for a in ys_fin_list)
+                else np.empty(0)
+            )
+            if show_markers and ys_all_fin.size:
+                ys_min, ys_max = float(np.min(ys_all_fin)), float(np.max(ys_all_fin))
+                ys_span = max(ys_max - ys_min, 1e-6)
+                ax_s.set_ylim(ys_min - 0.08 * ys_span, ys_max + 0.22 * ys_span)
+
+            if show_markers:
+                sm = _compute_step_metrics(ts_scaled, ys)
+                if sm["y_ss"] is not None:
+                    ax_s.axhline(sm["y_ss"], color=pal["marker_color"], ls=":", lw=0.9, alpha=0.7)
+                rt_txt = None
+                if sm["rise_time"] is not None and sm["rise_time"] > 0:
+                    s_ylo, s_yhi = ax_s.get_ylim()
+                    tail_y = float(np.nanmedian(ys[max(0, int(0.65 * len(ys))):])) if len(ys) else 0.5
+                    tail_v = (tail_y - s_ylo) / max(1e-12, s_yhi - s_ylo)
+                    if has_cmp_step or tail_v < 0.35:
+                        rt_y, rt_va = 0.94, "top"
+                    else:
+                        rt_y, rt_va = 0.08, "bottom"
+                    rt_txt = ax_s.text(
+                        0.985, rt_y,
+                        self._t(
+                            f"Rise Time (10–90%): {sm['rise_time']:.3g} {unit}",
+                            f"Время нараст. (10–90%): {sm['rise_time']:.3g} {unit}",
+                        ),
+                        transform=ax_s.transAxes, ha="right", va=rt_va,
+                        fontsize=7.6, fontweight="bold", color=pal["text"],
+                        bbox=dict(boxstyle="round,pad=0.28", facecolor=pal["card_bg"],
+                                  edgecolor=pal["accent"], lw=0.85, alpha=0.88),
+                    )
+                    rt_txt.set_in_layout(False)
+                    self.derived_points.append({
+                        "chart": "time_step", "kind": "rise_time", "rise_time": sm["rise_time"], "unit": unit,
+                    })
+                if sm["t_peak"] is not None and sm["y_peak"] is not None and sm["overshoot_pct"] is not None:
+                    w_pt, h_pt = self._axes_size_pt(ax_s, n_rows=n_rows)
+                    placer_st = FreeSpacePlacer(
+                        ax_s.get_xlim(), ax_s.get_ylim(), log_x=False, ax_w_pt=w_pt, ax_h_pt=h_pt,
+                    )
+                    placer_st.add_curve(ts_scaled, ys, weight=1.0)
+                    if cmp_step_t is not None and cmp_step_y is not None:
+                        placer_st.add_curve(cmp_step_t, cmp_step_y, weight=0.85)
+                    if sm["y_ss"] is not None:
+                        placer_st.add_hline(sm["y_ss"])
+                    if has_cmp_step:
+                        placer_st.reserve_legend("lower right", ax_s.get_legend_handles_labels()[1])
+                    if rt_txt is not None:
+                        placer_st.reserve_axes_text(rt_txt)
+                    pk_txt = self._t(
+                        f"Peak: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% OS)",
+                        f"Пик: {sm['y_peak']:.3g} (+{sm['overshoot_pct']:.1f}% выбр.)",
+                    )
+                    kw_st: dict[str, Any] = {"prefer_dx": 0.6, "prefer_dy": 0.75}
+                    xy_pk, tc_pk = placer_st.allocate(sm["t_peak"], sm["y_peak"], pk_txt, **kw_st)
+                    ann_pk = self._annotate_point(
+                        ax_s, sm["t_peak"], sm["y_peak"], pk_txt,
+                        color=pal["freq_color"], marker="o", ms=5.5,
+                        xytext=xy_pk, textcoords=tc_pk, ha="center", va="center",
+                    )
+                    self._plate_groups.append({
+                        "ax": ax_s,
+                        "placer": placer_st,
+                        "equal_aspect": False,
+                        "n_rows": n_rows,
+                        "legend_loc": "lower right" if has_cmp_step else None,
+                        "static_texts": [rt_txt] if rt_txt is not None else [],
+                        "items": [(ann_pk, sm["t_peak"], sm["y_peak"], pk_txt, kw_st)],
+                    })
+                    self.derived_points.append({
+                        "chart": "time_step", "kind": "overshoot",
+                        "t": sm["t_peak"], "overshoot_pct": sm["overshoot_pct"],
+                    })
+
+            self._attach_tracker(ax_s, {
+                "kind": "time_step", "x": ts_scaled, "y": ys, "t_unit": unit,
+            })
+
+        def _render_impulse(ax_i, *, full_pane: bool, n_rows: int) -> None:
+            assert ti_scaled is not None and yi is not None
+            ax_i.plot(
+                ti_scaled, yi,
+                color=pal["phase_trace"], lw=1.8 if full_pane else 1.55,
+                label=self._t("Impulse h(t)", "ИХ h(t)"),
+            )
+            has_cmp_imp = (
+                compare_overlay is not None
+                and compare_overlay.get("imp_t") is not None
+                and compare_overlay.get("imp_y") is not None
+            )
             cmp_imp_t = cmp_imp_y = None
-            if compare_overlay is not None and compare_overlay.get("imp_t") is not None and compare_overlay.get("imp_y") is not None:
+            if has_cmp_imp:
+                c_lbl = str(compare_overlay.get("label", "Compare Ref"))
+                c_short = c_lbl if len(c_lbl) <= 24 else (c_lbl[:23] + "…")
                 cmp_imp_t = np.asarray(compare_overlay["imp_t"], dtype=float) * scale
                 cmp_imp_y = np.asarray(compare_overlay["imp_y"], dtype=float)
                 ax_i.plot(
                     cmp_imp_t, cmp_imp_y,
-                    color=cmp_col, lw=1.3, ls="--", alpha=0.85, label=self._t("Ref Impulse", "Эталон ИХ"),
+                    color=cmp_col, lw=1.35, ls="--", alpha=0.85,
+                    label=f"{self._t('Ref', 'Эталон')}: {c_short}" if full_pane else self._t("Ref Impulse", "Эталон ИХ"),
                 )
+                if full_pane:
+                    self._style_legend(ax_i, loc="lower left")
             ax_i.axhline(0.0, color=pal["spine"], lw=0.75, ls=":", alpha=0.65)
             ax_i.set_ylabel(self._t("Impulse / Ringing", "Импульс / Звон"))
             ax_i.set_xlabel(f"{self._t('Time', 'Время')} ({unit})")
+            if full_pane:
+                imp_prefix = self._t("Impulse / Ringing", "Импульс / Звон")
+                base_tail = title.split(" · ", 1)[1] if " · " in title else ""
+                imp_title = f"{imp_prefix} · {base_tail}" if base_tail else f"{title} — {imp_prefix}"
+                ax_i.set_title(self._fit_title(imp_title, 48), fontsize=8.8, fontweight="bold", pad=7)
             self._style_ax(ax_i)
 
             ax_i.autoscale_view()
             yi_fin_list = [yi[np.isfinite(yi)]]
             if cmp_imp_y is not None and np.any(np.isfinite(cmp_imp_y)):
                 yi_fin_list.append(cmp_imp_y[np.isfinite(cmp_imp_y)])
-            yi_all_fin = np.concatenate([a for a in yi_fin_list if a.size]) if any(a.size for a in yi_fin_list) else np.empty(0)
+            yi_all_fin = (
+                np.concatenate([a for a in yi_fin_list if a.size])
+                if any(a.size for a in yi_fin_list)
+                else np.empty(0)
+            )
             if show_markers and yi_all_fin.size:
                 yi_min, yi_max = float(np.min(yi_all_fin)), float(np.max(yi_all_fin))
                 yi_span = max(yi_max - yi_min, 1e-12)
                 ax_i.set_ylim(yi_min - 0.22 * yi_span, yi_max + 0.16 * yi_span)
-
-            peak_abs = float(np.max(np.abs(yi))) if (len(yi) and np.all(np.isfinite(yi))) else 0.0
-            ring: RingingMetrics | None = None
-            try:
-                if len(ti_s) >= 2 and np.all(np.isfinite(ti_s)) and np.all(np.isfinite(yi)):
-                    ring = analyze_ringing(TimeResponse(t=ti_s, y=yi), settle_band=ringing_settle_band)
-            except ValueError:
-                ring = None
-            self.last_ringing = ring
 
             if ring is not None and peak_abs > 0.0:
                 band_y = ring.settle_band * peak_abs
                 ax_i.axhspan(-band_y, band_y, color=pal["phase_trace"], alpha=0.07, zorder=1)
 
             if show_markers and len(yi):
-                w_pt, h_pt = self._axes_size_pt(ax_i, n_rows=2)
+                w_pt, h_pt = self._axes_size_pt(ax_i, n_rows=n_rows)
                 placer_imp = FreeSpacePlacer(
                     ax_i.get_xlim(), ax_i.get_ylim(), log_x=False, ax_w_pt=w_pt, ax_h_pt=h_pt,
                 )
@@ -1932,6 +3186,8 @@ class PlotCanvas(FigureCanvasQTAgg):
                 if cmp_imp_t is not None and cmp_imp_y is not None:
                     placer_imp.add_curve(cmp_imp_t, cmp_imp_y, weight=0.85)
                 placer_imp.add_hline(0.0)
+                if full_pane and has_cmp_imp:
+                    placer_imp.reserve_legend("lower left", ax_i.get_legend_handles_labels()[1])
                 ring_txt = None
                 imp_items: list[tuple[Any, float, float, str, dict[str, Any]]] = []
 
@@ -2080,8 +3336,8 @@ class PlotCanvas(FigureCanvasQTAgg):
                         "ax": ax_i,
                         "placer": placer_imp,
                         "equal_aspect": False,
-                        "n_rows": 2,
-                        "legend_loc": None,
+                        "n_rows": n_rows,
+                        "legend_loc": "lower left" if (full_pane and has_cmp_imp) else None,
                         "static_texts": [ring_txt] if ring_txt is not None else [],
                         "items": imp_items,
                     })
@@ -2090,8 +3346,24 @@ class PlotCanvas(FigureCanvasQTAgg):
                 "kind": "time_imp", "x": ti_scaled, "y": yi, "t_unit": unit,
                 "peak_abs": peak_abs,
             })
-        else:
-            self.last_ringing = None
-            ax_s.set_xlabel(f"{self._t('Time', 'Время')} ({unit})")
 
-        self.draw_idle()
+        if mode == "step":
+            ax_s = self.fig.add_subplot(111)
+            self.axes = {"step": ax_s}
+            _render_step(ax_s, full_pane=True, n_rows=1)
+            time_axes = [ax_s]
+        elif mode == "impulse":
+            ax_i = self.fig.add_subplot(111)
+            self.axes = {"impulse": ax_i}
+            _render_impulse(ax_i, full_pane=True, n_rows=1)
+            time_axes = [ax_i]
+        else:
+            gs = self.fig.add_gridspec(2, 1, hspace=0.30)
+            ax_s = self.fig.add_subplot(gs[0])
+            ax_i = self.fig.add_subplot(gs[1], sharex=ax_s)
+            self.axes = {"step": ax_s, "impulse": ax_i}
+            _render_step(ax_s, full_pane=False, n_rows=2)
+            _render_impulse(ax_i, full_pane=False, n_rows=2)
+            time_axes = [ax_s, ax_i]
+
+        self._finalize_plot(chart_kind="time", shared_x_axes=time_axes)

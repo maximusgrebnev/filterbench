@@ -39,6 +39,7 @@ def test_default_project_round_trip(tmp_path: Path):
             "theme": "light_gray",
             "layout": "stacked",
             "bode_view": "mag",
+            "time_view": "impulse",
             "left_pane_visible": False,
             "context_help_visible": True,
         }
@@ -61,6 +62,7 @@ def test_default_project_round_trip(tmp_path: Path):
     assert loaded.ui_state["theme"] == "light_gray"
     assert loaded.ui_state["layout"] == "stacked"
     assert loaded.ui_state["bode_view"] == "mag"
+    assert loaded.ui_state["time_view"] == "impulse"
     assert loaded.ui_state["left_pane_visible"] is False
     assert loaded.ui_state["context_help_visible"] is True
 

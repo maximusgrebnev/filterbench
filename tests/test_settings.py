@@ -54,3 +54,34 @@ def test_settings_normalization_clamps_invalid_values():
     assert s.default_r0 == d.default_r0
     assert s.ringing_settle_band == d.ringing_settle_band
     assert s.spice_verify_points == d.spice_verify_points
+
+
+def test_settings_appearance_color_scheme_and_custom_hex_round_trip(tmp_path: Path):
+    p = tmp_path / "appearance_settings.json"
+    s = AppSettings(
+        theme="dark_gray",
+        color_scheme="nordic_slate",
+        accent_color="#5b82ac",
+        text_color="#eee",
+        muted_text_color="#8c95a4",
+    ).normalized()
+    assert s.color_scheme == "nordic_slate"
+    assert s.accent_color == "#5B82AC"
+    assert s.text_color == "#EEEEEE"
+    assert s.muted_text_color == "#8C95A4"
+
+    save_settings(s, p)
+    loaded = load_settings(p)
+    assert loaded == s
+
+    # Invalid scheme and malformed hex strings normalize safely
+    bad = AppSettings.from_dict({
+        "color_scheme": "ultra_neon",
+        "accent_color": "not-a-color",
+        "text_color": "#12345",
+        "muted_text_color": "#GGGGGG",
+    })
+    assert bad.color_scheme == "default"
+    assert bad.accent_color == ""
+    assert bad.text_color == ""
+    assert bad.muted_text_color == ""

@@ -59,7 +59,12 @@ from ..montecarlo import (
 )
 from ..schematic import format_si
 from ..smith import constant_r_circle, constant_x_circle, z_to_gamma
-from .controls import CleanComboBox, disable_wheel_scroll
+from .controls import (
+    CleanComboBox,
+    disable_wheel_scroll,
+    install_rounded_viewport,
+    polish_data_table,
+)
 from .i18n import get_language, tr, tr_fmt
 from .plot_canvas import delay_scale_unit, freq_scale_unit
 from .theme import DARK_PALETTE, build_qss
@@ -242,11 +247,18 @@ class MonteCarloSensitivityDialog(QDialog):
         mc_lay.setSpacing(6)
         self.mc_fig = Figure(figsize=(7.2, 3.0), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
         self.mc_canvas = FigureCanvasQTAgg(self.mc_fig)
+        self.mc_canvas.setStyleSheet("background: transparent; border: none;")
+        install_rounded_viewport(
+            self.mc_canvas,
+            palette=self._pal,
+            radius=10,
+            show_border=False,
+        )
         mc_lay.addWidget(self.mc_canvas, 3)
 
         self.mc_table = QTableWidget(0, 5, mc_tab)
+        polish_data_table(self.mc_table, row_height=25, show_vertical_header=False)
         self.mc_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.mc_table.verticalHeader().setVisible(False)
         self.mc_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.mc_table.setMaximumHeight(145)
         mc_lay.addWidget(self.mc_table, 2)
@@ -259,11 +271,18 @@ class MonteCarloSensitivityDialog(QDialog):
         s_lay.setSpacing(6)
         self.sens_fig = Figure(figsize=(7.2, 2.8), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
         self.sens_canvas = FigureCanvasQTAgg(self.sens_fig)
+        self.sens_canvas.setStyleSheet("background: transparent; border: none;")
+        install_rounded_viewport(
+            self.sens_canvas,
+            palette=self._pal,
+            radius=10,
+            show_border=False,
+        )
         s_lay.addWidget(self.sens_canvas, 3)
 
         self.sens_table = QTableWidget(0, 3, sens_tab)
+        polish_data_table(self.sens_table, row_height=25, show_vertical_header=False)
         self.sens_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.sens_table.verticalHeader().setVisible(False)
         self.sens_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.sens_table.setMaximumHeight(155)
         s_lay.addWidget(self.sens_table, 2)
@@ -595,8 +614,8 @@ class ImpedanceMatchDialog(QDialog):
 
         self.tbl_parts = QTableWidget(0, 3, left)
         self.tbl_parts.setHorizontalHeaderLabels([tr("Element"), tr("Placement"), tr("Value")])
+        polish_data_table(self.tbl_parts, row_height=25, show_vertical_header=False)
         self.tbl_parts.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.tbl_parts.verticalHeader().setVisible(False)
         self.tbl_parts.setEditTriggers(QTableWidget.NoEditTriggers)
         llay.addWidget(self.tbl_parts, 1)
 
@@ -605,6 +624,13 @@ class ImpedanceMatchDialog(QDialog):
         # Right live Smith Chart + Return Loss plot
         self.fig = Figure(figsize=(5.6, 4.6), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.fig)
+        self.canvas.setStyleSheet("background: transparent; border: none;")
+        install_rounded_viewport(
+            self.canvas,
+            palette=self._pal,
+            radius=10,
+            show_border=False,
+        )
         body.addWidget(self.canvas, 1)
         lay.addLayout(body, 1)
 
@@ -878,12 +904,19 @@ class DelayEqualizerDialog(QDialog):
 
         self.fig = Figure(figsize=(7.6, 3.0), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.fig)
+        self.canvas.setStyleSheet("background: transparent; border: none;")
+        install_rounded_viewport(
+            self.canvas,
+            palette=self._pal,
+            radius=10,
+            show_border=False,
+        )
         lay.addWidget(self.canvas, 3)
 
         self.tbl_sec = QTableWidget(0, 4, self)
         self.tbl_sec.setHorizontalHeaderLabels([tr("Section"), tr("Center f_0"), tr("Pole Q"), tr("Delay Share")])
+        polish_data_table(self.tbl_sec, row_height=25, show_vertical_header=False)
         self.tbl_sec.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.tbl_sec.verticalHeader().setVisible(False)
         self.tbl_sec.setEditTriggers(QTableWidget.NoEditTriggers)
         self.tbl_sec.setMaximumHeight(155)
         lay.addWidget(self.tbl_sec, 2)
@@ -1087,6 +1120,13 @@ class SequenceZerosDialog(QDialog):
 
         self.fig = Figure(figsize=(7.6, 2.6), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.fig)
+        self.canvas.setStyleSheet("background: transparent; border: none;")
+        install_rounded_viewport(
+            self.canvas,
+            palette=self._pal,
+            radius=10,
+            show_border=False,
+        )
         lay.addWidget(self.canvas, 3)
 
         self.tbl = QTableWidget(0, 6, self)
@@ -1098,9 +1138,9 @@ class SequenceZerosDialog(QDialog):
             tr("Edge IL (dB)"),
             tr("PB |S11| (dB)"),
         ])
+        polish_data_table(self.tbl, row_height=25, show_vertical_header=False)
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.tbl.verticalHeader().setVisible(False)
         self.tbl.setSelectionBehavior(QTableWidget.SelectRows)
         self.tbl.setSelectionMode(QTableWidget.SingleSelection)
         self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -1294,14 +1334,21 @@ class DiscreteFitDialog(QDialog):
 
         self.fig = Figure(figsize=(7.8, 3.3), dpi=100, facecolor=self._pal["plot_bg"], layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.fig)
+        self.canvas.setStyleSheet("background: transparent; border: none;")
+        install_rounded_viewport(
+            self.canvas,
+            palette=self._pal,
+            radius=10,
+            show_border=False,
+        )
         lay.addWidget(self.canvas, 4)
 
         self.tbl = QTableWidget(0, 5, self)
         self.tbl.setHorizontalHeaderLabels(
             [tr("Component"), tr("Ideal Value"), tr("Naive Snap"), tr("Fitted Value"), tr("Δ vs Ideal")]
         )
+        polish_data_table(self.tbl, row_height=25, show_vertical_header=False)
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.tbl.verticalHeader().setVisible(False)
         self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         self.tbl.setMaximumHeight(165)
         lay.addWidget(self.tbl, 2)
@@ -1562,9 +1609,9 @@ class LCTransformsDialog(QDialog):
         self.tbl.setHorizontalHeaderLabels(
             ["#", tr("Element Kind"), tr("Primary"), tr("Secondary"), tr("Resonance")]
         )
+        polish_data_table(self.tbl, row_height=25, show_vertical_header=False)
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.tbl.verticalHeader().setVisible(False)
         self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         lay.addWidget(self.tbl, 1)
 

@@ -128,8 +128,8 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         "title": "7th-order Chebyshev-II VHF lowpass, 145 MHz (Rs=60 dB)",
         "badge": "VHF Lowpass",
         "summary": (
-            "Maximally flat passband with 60 dB equiripple stopband notches synthesized via "
-            "Darlington zero-shifting — ideal when passband ripple is unacceptable."
+            "Maximally flat passband (−3 dB ≈ 88 MHz) with 60 dB equiripple stopband starting at "
+            "the 145 MHz stopband edge, synthesized via Darlington zero-shifting — ideal when passband ripple is unacceptable."
         ),
         "specs": "Chebyshev II LP · N=7 · fc=145 MHz · Rs=60 dB · R0=50 Ω · Q_L=150, Q_C=300",
         "cli": (
@@ -856,8 +856,8 @@ BUILTIN_PRESETS_RU: dict[str, dict[str, str]] = {
         "title": "УКВ ФНЧ Чебышёва II 7-го порядка, 145 MHz (Rs=60 dB)",
         "badge": "УКВ ФНЧ",
         "summary": (
-            "Максимально гладкая полоса пропускания и равноволновое заграждение 60 dB, "
-            "синтезированное методом Дарлингтона — без пульсаций в полосе пропускания."
+            "Максимально гладкая полоса пропускания (−3 dB ≈ 88 MHz) и равноволновое заграждение "
+            "60 dB от границы 145 MHz, синтезированное методом Дарлингтона — без пульсаций в полосе."
         ),
         "specs": "Чебышёв II ФНЧ · N=7 · fc=145 MHz · Rs=60 dB · R0=50 Ω · Q_L=150, Q_C=300",
     },

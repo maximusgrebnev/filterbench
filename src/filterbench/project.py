@@ -36,6 +36,7 @@ VALID_ESERIES = (None, "E6", "E12", "E24", "E48", "E96")
 VALID_THEMES = ("dark", "dark_gray", "light", "light_gray")
 VALID_LAYOUTS = ("side_by_side", "stacked", "circuit_only", "charts_only")
 VALID_BODE_VIEWS = ("all", "mag", "phase", "gd")
+VALID_TIME_VIEWS = ("all", "step", "impulse")
 
 
 class ProjectFileError(ValueError):
@@ -80,6 +81,7 @@ def default_params() -> dict[str, Any]:
         "use_esl": False,
         "esl_h": 0.5e-9,
         "zero_order": "",
+        "fitted_elements": None,
         "cap_nf": 10.0,
         "active_stage_topo": "auto",
         "active_eseries_r": None,
@@ -100,6 +102,7 @@ def default_ui_state() -> dict[str, Any]:
         "theme": "dark",
         "layout": "side_by_side",
         "bode_view": "all",
+        "time_view": "all",
         "show_base": True,
         "show_s21": True,
         "show_s11": True,
@@ -194,6 +197,31 @@ def _as_choice(val: Any, name: str, choices: tuple[Any, ...]) -> Any:
     return val
 
 
+def _as_fitted_elements(val: Any) -> list[dict[str, Any]] | None:
+    if val is None or val == []:
+        return None
+    if not isinstance(val, list):
+        raise ProjectFileError(
+            f"Field 'params.fitted_elements' must be a list or null, got {type(val).__name__}."
+        )
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(val):
+        if not isinstance(item, dict):
+            raise ProjectFileError(
+                f"Field 'params.fitted_elements[{idx}]' must be an object."
+            )
+        kind = item.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ProjectFileError(
+                f"Field 'params.fitted_elements[{idx}].kind' must be a non-empty string."
+            )
+        v1 = _as_finite_float(item.get("value"), f"params.fitted_elements[{idx}].value", lo=1e-24)
+        v2_raw = item.get("value2", 0.0)
+        v2 = 0.0 if v2_raw is None else _as_finite_float(v2_raw, f"params.fitted_elements[{idx}].value2", lo=0.0)
+        out.append({"kind": kind.strip(), "value": v1, "value2": v2})
+    return out
+
+
 def validate_project_dict(raw: Any) -> dict[str, Any]:
     """Strictly validate and normalize a raw project dictionary."""
     if not isinstance(raw, dict):
@@ -267,6 +295,7 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
         "use_esl": _as_bool(merged_p.get("use_esl", False), "params.use_esl"),
         "esl_h": _as_finite_float(merged_p.get("esl_h", 0.5e-9), "params.esl_h", lo=0.0, hi=1.0),
         "zero_order": str(merged_p.get("zero_order", "") or ""),
+        "fitted_elements": _as_fitted_elements(merged_p.get("fitted_elements")),
         "cap_nf": _as_finite_float(merged_p["cap_nf"], "params.cap_nf", lo=1e-3, hi=1e7),
         "active_stage_topo": _as_choice(
             merged_p.get("active_stage_topo", "auto"),
@@ -302,6 +331,7 @@ def validate_project_dict(raw: Any) -> dict[str, Any]:
         "theme": _as_choice(merged_u["theme"], "ui_state.theme", VALID_THEMES),
         "layout": _as_choice(merged_u["layout"], "ui_state.layout", VALID_LAYOUTS),
         "bode_view": _as_choice(merged_u["bode_view"], "ui_state.bode_view", VALID_BODE_VIEWS),
+        "time_view": _as_choice(merged_u["time_view"], "ui_state.time_view", VALID_TIME_VIEWS),
         "show_base": _as_bool(merged_u["show_base"], "ui_state.show_base"),
         "show_s21": _as_bool(merged_u["show_s21"], "ui_state.show_s21"),
         "show_s11": _as_bool(merged_u["show_s11"], "ui_state.show_s11"),

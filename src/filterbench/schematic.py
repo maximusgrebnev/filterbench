@@ -25,6 +25,7 @@ __all__ = [
     "BOMRow",
     "SchematicDocument",
     "format_si",
+    "split_q_lines",
     "schematic_from_lc_ladder",
     "schematic_from_st_ladder",
     "schematic_from_active_cascade",
@@ -166,6 +167,19 @@ def _q_text_cap(el) -> str:
     return " · ".join(parts)
 
 
+def split_q_lines(q_str: str) -> list[str]:
+    """Split a compound ``Q · DCR · SRF`` / ``Q · ESL`` label into compact stacked lines.
+
+    Keeps each schematic annotation line short (~10–13 chars) so adjacent series
+    and shunt components never overlap horizontally in Qt, SVG, or PDF renderers.
+    """
+    raw = str(q_str or "").strip()
+    if not raw:
+        return []
+    parts = [p.strip() for p in raw.split("·") if p.strip()]
+    return parts if parts else [raw]
+
+
 def _build_lc_doc(
     elements,
     r_source: float,
@@ -235,18 +249,57 @@ def _build_lc_doc(
     bom: list[BOMRow] = []
 
     has_series_tank = any(e.kind == "LpCp_series" for e in els)
+    max_series_q_lines = 0
+    max_shunt_q_lines = 0
+    max_tank_ind_q = 0
+    max_tank_cap_q = 0
+    for e in els:
+        if e.kind in ("L_series", "C_series", "LpCp_series"):
+            if e.kind == "L_series" or e.kind == "LpCp_series":
+                ql_n = len(split_q_lines(_q_text_ind(e)))
+                max_series_q_lines = max(max_series_q_lines, ql_n)
+                if e.kind == "LpCp_series":
+                    max_tank_ind_q = max(max_tank_ind_q, ql_n)
+            if e.kind == "C_series" or e.kind == "LpCp_series":
+                qc_n = len(split_q_lines(_q_text_cap(e)))
+                max_series_q_lines = max(max_series_q_lines, qc_n)
+                if e.kind == "LpCp_series":
+                    max_tank_cap_q = max(max_tank_cap_q, qc_n)
+        if e.kind in ("L_shunt", "C_shunt", "LsCs_shunt"):
+            if e.kind == "L_shunt" or e.kind == "LsCs_shunt":
+                max_shunt_q_lines = max(max_shunt_q_lines, len(split_q_lines(_q_text_ind(e))))
+            if e.kind == "C_shunt" or e.kind == "LsCs_shunt":
+                max_shunt_q_lines = max(max_shunt_q_lines, len(split_q_lines(_q_text_cap(e))))
+    has_shunt_tank = any(e.kind == "LsCs_shunt" for e in els)
+    s_pad = 16.0 if max_series_q_lines >= 2 else 0.0
+    v_pad = 26.0 if max_shunt_q_lines >= 2 else 0.0
 
-    # Vertical reference coordinates
+    # Dynamic parallel-tank half-height so lower-branch capacitor value + stacked
+    # parasitic lines (Q / ESL) never collide with upper-branch inductor & refdes.
+    tank_half = (28.0 + max_tank_cap_q * 7.0) if has_series_tank else 26.0
+
+    # Vertical reference coordinates (extra headroom for multi-line parasitics & badge line)
     y_header = 24.0
-    y_top = 148.0          # main signal rail (+ in balanced mode)
+    extra_top = (
+        max(0, max_series_q_lines - 1) * 12.5
+        + (16.0 if badge else 0.0)
+        + ((max(0.0, tank_half - 26.0) + 12.0) if has_series_tank else 0.0)
+    )
+    y_top = 148.0 + extra_top          # main signal rail (+ in balanced mode)
+    extra_shunt_h = max(0, max_shunt_q_lines - 1) * (18.0 if has_shunt_tank else 8.0)
     if balanced:
-        y_bot = 310.0 if has_series_tank else 294.0   # mirrored (−) rail
+        if has_series_tank:
+            min_bal_span = 2.0 * tank_half + 96.0 + max_tank_ind_q * 13.0
+            y_bot = y_top + max(162.0 + extra_shunt_h, min_bal_span)
+        else:
+            min_bal_span = 118.0 + max_series_q_lines * 14.0
+            y_bot = y_top + max(146.0 + extra_shunt_h, min_bal_span)
     else:
-        y_bot = 278.0      # ground return rail
-    y_tank_top = y_top - 26.0
-    y_tank_bot = y_top + 26.0
-    y_bot_tank_top = y_bot - 26.0
-    y_bot_tank_bot = y_bot + 26.0
+        y_bot = y_top + max(130.0, tank_half + 80.0 if has_series_tank else 130.0) + extra_shunt_h
+    y_tank_top = y_top - tank_half
+    y_tank_bot = y_top + tank_half
+    y_bot_tank_top = y_bot - tank_half
+    y_bot_tank_bot = y_bot + tank_half
 
     # Group elements into visual columns:
     # - Adjacent (L_series, C_series) or (C_series, L_series) from bandpass
@@ -286,7 +339,7 @@ def _build_lc_doc(
     # Optional source resistor R_S (splits as RSa/RSb = R_S/2 on both rails if balanced)
     if (not current_source) and math.isfinite(r_source) and r_source > 0.0:
         x_rs_mid = x_cur + 48.0
-        x_rs_end = x_cur + 92.0
+        x_rs_end = x_cur + 92.0 + (12.0 if max_series_q_lines >= 2 else 0.0)
         rs_rail = 0.5 * float(r_source) if balanced else float(r_source)
         wires.append(Wire(x_cur, y_top, x_rs_mid - 22.0, y_top))
         symbols.append(Symbol(
@@ -346,7 +399,7 @@ def _build_lc_doc(
             l_rail = 0.5 * float(el.value) if balanced else float(el.value)
             c_rail = 2.0 * float(el.value2) if balanced else float(el.value2)
             x_left = x_cur + 14.0
-            x_right = x_left + 104.0
+            x_right = x_left + 104.0 + s_pad
             x_mid = 0.5 * (x_left + x_right)
             wires.append(Wire(x_cur, y_top, x_left, y_top))
             junctions.append(Junction(x_left, y_top))
@@ -405,9 +458,14 @@ def _build_lc_doc(
             f0 = el.resonates_at_hz
             f0_s = _fsi(f0, "Hz") if f0 else ""
             if f0_s:
-                annotations.append(
-                    Annotation(x_mid, (y_mid if balanced else y_tank_bot + 42.0), f0_s, role="freq")
-                )
+                if balanced:
+                    f0_y = 0.5 * (
+                        (y_tank_bot + 26.0)
+                        + (y_bot_tank_top - 32.0 - max_tank_ind_q * 11.5)
+                    )
+                else:
+                    f0_y = y_tank_bot + 42.0
+                annotations.append(Annotation(x_mid, f0_y, f0_s, role="freq"))
             x_cur = x_right + 14.0
             id_l_val = (0.5 * float(id_els[orig_i].value) if balanced else float(id_els[orig_i].value)) if id_els is not None else None
             id_c_val = (2.0 * float(id_els[orig_i].value2) if balanced else float(id_els[orig_i].value2)) if id_els is not None else None
@@ -438,14 +496,14 @@ def _build_lc_doc(
             l_ref = f"L{part_idx}"
             c_ref = f"C{part_idx}"
             x_sh = x_cur + 28.0
-            x_end_sh = x_sh + 68.0
+            x_end_sh = x_sh + 76.0 + v_pad
             wires.append(Wire(x_cur, y_top, x_end_sh, y_top))
             if balanced:
                 wires.append(Wire(x_cur, y_bot, x_end_sh, y_bot))
             junctions.append(Junction(x_sh, y_top))
             junctions.append(Junction(x_sh, y_bot))
             y_l = y_top + 38.0
-            y_c = y_bot - 36.0
+            y_c = y_bot - (38.0 + (6.0 if max_shunt_q_lines >= 2 else 0.0))
             ql = getattr(el, "q_coil", None)
             qc = getattr(el, "q_cap", None)
             wires.append(Wire(x_sh, y_top, x_sh, y_l - 22.0))
@@ -493,9 +551,9 @@ def _build_lc_doc(
 
         elif gkind == "bp_series":
             (idx_a, el_a), (idx_b, el_b) = items
-            x_a = x_cur + 38.0
-            x_b = x_cur + 114.0
-            x_end = x_cur + 154.0
+            x_a = x_cur + 42.0 + s_pad * 0.5
+            x_b = x_a + 82.0 + s_pad
+            x_end = x_b + 44.0 + s_pad * 0.5
             wires.append(Wire(x_cur, y_top, x_a - (26.0 if el_a.kind == "L_series" else 8.0), y_top))
             if balanced:
                 wires.append(Wire(x_cur, y_bot, x_a - (26.0 if el_a.kind == "L_series" else 8.0), y_bot))
@@ -566,8 +624,8 @@ def _build_lc_doc(
         elif gkind == "bp_shunt":
             (idx_a, el_a), (idx_b, el_b) = items
             x_a = x_cur + 22.0
-            x_b = x_cur + 118.0
-            x_end = x_cur + 204.0
+            x_b = x_a + 96.0 + v_pad
+            x_end = x_b + 86.0 + v_pad
             wires.append(Wire(x_cur, y_top, x_end, y_top))
             if balanced:
                 wires.append(Wire(x_cur, y_bot, x_end, y_bot))
@@ -621,8 +679,8 @@ def _build_lc_doc(
             rail_val = (0.5 * float(el.value) if is_l else 2.0 * float(el.value)) if balanced else float(el.value)
             ref = f"{sym_ch}{part_idx}a" if balanced else f"{sym_ch}{part_idx}"
             qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
-            x_mid = x_cur + 48.0
-            x_end = x_cur + 96.0
+            x_mid = x_cur + 48.0 + s_pad * 0.5
+            x_end = x_mid + 48.0 + s_pad * 0.5
             half = 26.0 if is_l else 8.0
             wires.append(Wire(x_cur, y_top, x_mid - half, y_top))
             symbols.append(Symbol(
@@ -672,7 +730,7 @@ def _build_lc_doc(
             ref = f"{'L' if is_l else 'C'}{part_idx}"
             qv = getattr(el, "q_coil", None) if is_l else getattr(el, "q_cap", None)
             x_sh = x_cur + 22.0
-            x_end = x_cur + 84.0
+            x_end = x_sh + 64.0 + v_pad
             wires.append(Wire(x_cur, y_top, x_end, y_top))
             if balanced:
                 wires.append(Wire(x_cur, y_bot, x_end, y_bot))
@@ -755,7 +813,11 @@ def _build_lc_doc(
         )
 
     width = max(560.0, x_end_all)
-    height = (394.0 if has_series_tank else 356.0) if balanced else 326.0
+    height = (
+        y_bot + (max(84.0, tank_half + 44.0) if has_series_tank else 62.0)
+        if balanced
+        else y_bot + 48.0
+    )
     return SchematicDocument(
         title=title,
         subtitle_lines=subtitle_lines,
@@ -1142,10 +1204,17 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False, lang: str = "en") -> s
                     for k in range(4)
                 )
                 parts.append(f'<path d="{d}" fill="none" stroke="{sym_col}" stroke-width="1.9"/>')
+                q_lines = split_q_lines(s.q_str)
+                if q_lines:
+                    q_lh = 10.5
+                    for qi, ql_txt in enumerate(q_lines):
+                        qy = (y - 12.0) - (len(q_lines) - 1 - qi) * q_lh
+                        parts.append(f'<text x="{x:.1f}" y="{qy:.1f}" text-anchor="middle" class="q">{esc(ql_txt)}</text>')
+                    val_y = (y - 12.0) - len(q_lines) * q_lh - 1.5
+                else:
+                    val_y = y - 22.0
                 if s.value_str:
-                    parts.append(f'<text x="{x:.1f}" y="{y - 24:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
-                if s.q_str:
-                    parts.append(f'<text x="{x:.1f}" y="{y - 12:.1f}" text-anchor="middle" class="q">{esc(s.q_str)}</text>')
+                    parts.append(f'<text x="{x:.1f}" y="{val_y:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
                 parts.append(f'<text x="{x:.1f}" y="{y + 13:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
             else:
                 step = sp / 4.0
@@ -1155,11 +1224,11 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False, lang: str = "en") -> s
                     for k in range(4)
                 )
                 parts.append(f'<path d="{d}" fill="none" stroke="{sym_col}" stroke-width="1.9"/>')
-                parts.append(f'<text x="{x + 12:.1f}" y="{y - 6:.1f}" class="ref">{esc(s.refdes)}</text>')
+                parts.append(f'<text x="{x + 12:.1f}" y="{y - 8:.1f}" class="ref">{esc(s.refdes)}</text>')
                 if s.value_str:
-                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 6:.1f}" class="val">{esc(s.value_str)}</text>')
-                if s.q_str:
-                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 17:.1f}" class="q">{esc(s.q_str)}</text>')
+                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 4:.1f}" class="val">{esc(s.value_str)}</text>')
+                for qi, ql_txt in enumerate(split_q_lines(s.q_str)):
+                    parts.append(f'<text x="{x + 12:.1f}" y="{y + 15 + qi * 10.5:.1f}" class="q">{esc(ql_txt)}</text>')
 
         elif s.kind == "capacitor":
             if s.orientation == "H":
@@ -1168,10 +1237,17 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False, lang: str = "en") -> s
                 parts.append(f'<line x1="{x + gap:.1f}" y1="{y:.1f}" x2="{x + h:.1f}" y2="{y:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
                 parts.append(f'<line x1="{x - gap:.1f}" y1="{y - 11:.1f}" x2="{x - gap:.1f}" y2="{y + 11:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
                 parts.append(f'<line x1="{x + gap:.1f}" y1="{y - 11:.1f}" x2="{x + gap:.1f}" y2="{y + 11:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
+                q_lines = split_q_lines(s.q_str)
+                if q_lines:
+                    q_lh = 10.5
+                    for qi, ql_txt in enumerate(q_lines):
+                        qy = (y - 13.0) - (len(q_lines) - 1 - qi) * q_lh
+                        parts.append(f'<text x="{x:.1f}" y="{qy:.1f}" text-anchor="middle" class="q">{esc(ql_txt)}</text>')
+                    val_y = (y - 13.0) - len(q_lines) * q_lh - 1.5
+                else:
+                    val_y = y - 22.0
                 if s.value_str:
-                    parts.append(f'<text x="{x:.1f}" y="{y - 24:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
-                if s.q_str:
-                    parts.append(f'<text x="{x:.1f}" y="{y - 13:.1f}" text-anchor="middle" class="q">{esc(s.q_str)}</text>')
+                    parts.append(f'<text x="{x:.1f}" y="{val_y:.1f}" text-anchor="middle" class="val">{esc(s.value_str)}</text>')
                 parts.append(f'<text x="{x:.1f}" y="{y + 22:.1f}" text-anchor="middle" class="ref">{esc(s.refdes)}</text>')
             else:
                 gap = 3.5
@@ -1179,11 +1255,11 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False, lang: str = "en") -> s
                 parts.append(f'<line x1="{x:.1f}" y1="{y + gap:.1f}" x2="{x:.1f}" y2="{y + h:.1f}" stroke="{wire_col}" stroke-width="1.6"/>')
                 parts.append(f'<line x1="{x - 11:.1f}" y1="{y - gap:.1f}" x2="{x + 11:.1f}" y2="{y - gap:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
                 parts.append(f'<line x1="{x - 11:.1f}" y1="{y + gap:.1f}" x2="{x + 11:.1f}" y2="{y + gap:.1f}" stroke="{sym_col}" stroke-width="2.2"/>')
-                parts.append(f'<text x="{x + 14:.1f}" y="{y - 6:.1f}" class="ref">{esc(s.refdes)}</text>')
+                parts.append(f'<text x="{x + 14:.1f}" y="{y - 8:.1f}" class="ref">{esc(s.refdes)}</text>')
                 if s.value_str:
-                    parts.append(f'<text x="{x + 14:.1f}" y="{y + 6:.1f}" class="val">{esc(s.value_str)}</text>')
-                if s.q_str:
-                    parts.append(f'<text x="{x + 14:.1f}" y="{y + 17:.1f}" class="q">{esc(s.q_str)}</text>')
+                    parts.append(f'<text x="{x + 14:.1f}" y="{y + 4:.1f}" class="val">{esc(s.value_str)}</text>')
+                for qi, ql_txt in enumerate(split_q_lines(s.q_str)):
+                    parts.append(f'<text x="{x + 14:.1f}" y="{y + 15 + qi * 10.5:.1f}" class="q">{esc(ql_txt)}</text>')
 
         elif s.kind == "resistor":
             if s.orientation == "H":
@@ -1251,8 +1327,9 @@ def to_svg(doc: SchematicDocument, *, dark: bool = False, lang: str = "en") -> s
         parts.append(f'<text x="{a.x:.1f}" y="{a.y:.1f}" text-anchor="{anchor}" class="{cls}">{esc(ann_txt)}</text>')
 
     if doc.badge:
-        bx = doc.width - 18.0
-        parts.append(f'<text x="{bx:.1f}" y="24.0" text-anchor="end" class="q">{esc(_tr_txt(doc.badge))}</text>')
+        hdr_ys = [a.y for a in doc.annotations if a.role in ("title", "subtitle")]
+        by = (max(hdr_ys) + 15.0) if hdr_ys else 44.0
+        parts.append(f'<text x="20.0" y="{by:.1f}" text-anchor="start" class="q">{esc(_tr_txt(doc.badge))}</text>')
 
     parts.append("</svg>")
     return "\n".join(parts)

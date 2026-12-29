@@ -2,7 +2,7 @@
 
 **Baseline:** FilterBench `v0.1.4` (2,388 passing verification tests, macOS `arm64`/`x86_64` + Windows + Linux, bilingual EN/RU GUI + CLI).  
 **North Star:** Build **FilterBench 1.0** into a complete, standalone, open-source production filter CAD workbench spanning lumped passive LC, active op-amp, RF matching, digital IIR/FIR, and analytical distributed transmission-line synthesis — matching the breadth of enterprise commercial RF & filter CAD suites while surpassing legacy desktop tools on **mathematical self-verification, modern EDA interop, real-world DFM yield, VNA measurement correlation, and headless CLI/CI automation**.  
-**Approved Execution Order:** **Track A1 (`v0.2.0`) → Track A2 (`v0.2.1`) → Track B (`v0.3.0`) → Track C (`v0.4.0`–`v0.5.0`) → Distributed RF & Intelligence (`v1.0.0`)**.
+**Approved Execution Order:** **Track A1 (`v0.2.0`) → Track A2 (`v0.2.1`) → Track A2b (`v0.2.1`, DSP Workbench) → Track B (`v0.3.0`) → Track C (`v0.4.0`–`v0.5.0`) → Distributed RF & Intelligence (`v1.0.0`)**.
 
 ---
 
@@ -26,7 +26,8 @@
 flowchart LR
     V014["v0.1.4 Baseline (2,388 tests)"] --> TrackA1["Track A1: v0.2.0 RF Hardware, Masks & EDA"]
     TrackA1 --> TrackA2["Track A2: v0.2.1 zh-CN & Monochrome Themes"]
-    TrackA2 --> TrackB["Track B: v0.3.0 Bench Tuning, Diplexers & Passive RF"]
+    TrackA2 --> TrackA2b["Track A2b: v0.2.1 DSP Workbench (EQ, CWT, Crossover)"]
+    TrackA2b --> TrackB["Track B: v0.3.0 Bench Tuning, Diplexers & Passive RF"]
     TrackB --> TrackC1["Track C1: v0.4.0 Precision Active & Non-Ideal Op-Amps"]
     TrackC1 --> TrackC2["Track C2: v0.5.0 Production DSP & Verified Codegen"]
     TrackC2 --> V10["v1.0.0 Distributed RF, VNA Fit & Yield DFM"]
@@ -79,6 +80,19 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
      - **Obsidian (`obsidian`):** Pure `#060709` / `#0B0D12` obsidian surfaces, crisp 1 px titanium hairlines (`rgba(255,255,255,0.11)`), sharp 2 px precision radii, monochrome white/silver active controls (zero decorative gradients or neon glows), monospace telemetry headers, and high-legibility dark-lab Bode/Smith/schematic palettes that keep $S_{21}$, $S_{11}$, phase, and group delay unambiguously distinct.
      - **Alabaster (`alabaster`):** Matching `#F3F4F2` warm-paper / `#FFFFFF` card / `#0A0C10` ink editorial light counterpart with crisp 1 px hairline grids for bright bench environments and presentations.
    - *Oracle:* Automated headless Qt theme sweep across all 6 palettes verifying QSS compilation, WCAG AA text/surface contrast ratios, and `plot_canvas` / `schematic_widget` trace-vs-background separability.
+
+### Track A2b — `v0.2.1`: DSP Workbench — REW/miniDSP Interactive EQ, Ringing & Crossover Alignment (`FB-01`, `FB-02`)
+*Sequenced inside `v0.2.1` after Track A2 localization plumbing and before Track B (if `zh-CN` slips, A2b ships independently as `v0.2.2` without renumbering). Master agent plan & audited specs: [docs/plans/v0.2.1_track_a2b/README.md](plans/v0.2.1_track_a2b/README.md).*
+
+1. **FB-01 — Digital RBJ Biquad Slot Cards, Node Dragging, Auto-EQ & Ringing Views** ([Spec](plans/v0.2.1_track_a2b/specs/FB-01_Biquad_Cards_AutoEQ.md))
+   - Headless modules `biquad.py` (RBJ Audio EQ Cookbook with exact $A = 10^{\text{gain\_dB}/40}$, constant-0 dB-peak Bandpass, SOS cascade + `DigitalFilter` conversion, `plain` & CMSIS-DSP `{b0, b1, b2, -a1, -a2}` export, headroom readout), `eq.py` (deterministic bounded `least_squares` Auto-EQ returning `ok=False` without mutating stages if `rms_err > flatness_db`), and `ringing.py` (STFT waterfall & NumPy-only Torrence–Compo Morlet CWT).
+   - GUI: collapsible **EQ Stages** slot strip in `iir` mode, interactive node dragging on Bode (`X=f0`, `Y=gain`, `Shift=Q`, `Ctrl=fine`), `Fill Each Filter`, crosshair-synced legend strip, Auto-EQ dialog, and Waterfall / CWT chart tabs appended at indices 5 & 6 (`active_chart_tab` bound raised to `6`).
+   - Persistence & CLI: additive optional `eq_chain` block in `.fbench.json` (whitelisted in `project.py`, omitted when `None`), plus `filterbench eq` and `filterbench autoeq`.
+   - *Oracle:* Exact RBJ peak/Q/notch/all-pass identities (`≤ 1e-9 dB`), CMSIS sign round-trip, synthetic Auto-EQ convergence (`< 0.5 dB` RMS) + impossible-target refusal, damped-sinusoid STFT/CWT ridge bin, and `tests/test_i18n.py` parity.
+2. **FB-02 — Vector Crossover Alignment, Minimum/Excess Phase, Trace Arithmetic & 4 Config Slots** ([Spec](plans/v0.2.1_track_a2b/specs/FB-02_Crossover_MinPhase.md))
+   - Headless flat modules `crossover.py` (phase-aware complex vector sum/diff with `deg2rad`, 180° polarity invert, cancellation-dip readout, `allpass.py` delay equalizer suggestion at crossover $\omega_0$), `minphase.py` (**uniform linear frequency grid** real-cepstrum / periodic Hilbert decomposition from exact complex `eval_complex_response` — never log-grid FFT Hilbert — with DC anchor `f=0`, excess phase, and excess group delay), and `trace_math.py` (`trace_diff_db`, `trace_sum_complex`, `trace_diff_complex`, `trace_diff_mag`, `vector_sum_diff`).
+   - GUI & CLI: Alignment drawer, `Total | Minimum | Excess` phase toggle, trace arithmetic bar, 4 in-memory top-bar Config Slots (`1–4` + `Copy A → B`), plus `filterbench align` and `filterbench minphase`.
+   - *Oracle:* Identical-branch 180° cancellation (`< -60 dB`), Butterworth LP excess phase (`< 0.5°`), `allpass.py` `phi_min ≈ 0°`, non-minimum-phase recovery on Butterworth+all-pass / linear-phase FIR / pure delay (plus sign-flip tamper test).
 
 ---
 
@@ -203,7 +217,8 @@ Every feature below follows FilterBench's engineering contract in [AGENTS.md](..
 
 | Milestone | Risk | Architectural Guardrail |
 |---|---|---|
-| **Track A (`v0.2.0` / `v0.2.1`)** | Scope density combining Darlington Class B/C math, EDA exporters, and cross-platform CJK PDF font QA in one release | Split cleanly into **`v0.2.0`** (RF/Masks/Overlays/EDA core) and **`v0.2.1`** (`zh-CN` localization + Obsidian/Alabaster themes) to preserve fast, low-risk release cadence |
+| **Track A (`v0.2.0` / `v0.2.1`)** | Scope density combining Darlington Class B/C math, EDA exporters, and cross-platform CJK PDF font QA in one release | Split cleanly into **`v0.2.0`** (RF/Masks/Overlays/EDA core), **`v0.2.1` Track A2** (`zh-CN` localization + Obsidian/Alabaster themes), and **`v0.2.1` Track A2b** (DSP Workbench `FB-01`/`FB-02`) |
+| **Track A2b (`FB-01` / `FB-02`)** | Conflating analog op-amp biquads with digital RBJ EQ biquads; CMSIS `-a1/-a2` sign mismatch; applying periodic FFT Hilbert to a log-spaced grid (~2,800° error) | Isolate digital RBJ EQ in `biquad.py` (`A = 10^(gain/40)`), explicitly document & round-trip CMSIS signs, compute `minphase.py` strictly via uniform linear-grid real-cepstrum Hilbert with Butterworth/all-pass/FIR oracles |
 | **Track B (`v0.3.0`)** | Combinatorial state/routing/exporter explosion in an arbitrary schematic graph editor | Scope `v0.3.0` strictly to a **linear 2-port cascade strip** (ordered series/shunt slots) with guaranteed undo/redo, BOM sync, and `.asc`/`.kicad_sch`/SPICE parity |
 | **Track C1 (`v0.4.0`)** | High-frequency large-signal active stages hitting slew-rate limiting before voltage-rail clipping | Include **Slew Rate (`SR`, V/µs)** alongside $A_0$, `GBW`, and $R_{\text{out}}$ in op-amp models and per-stage headroom / full-power-bandwidth checks |
 | **Phase 5 (`v1.0.0`)** | Parameter non-uniqueness (degeneracy between adjacent shunt $C$ and series $L$) in single-`.s2p` VNA parasitic fitting | Anchor solver box bounds to the user's nominal BOM, support locking known/measured parts, and emit Jacobian conditioning / collinearity diagnostics |

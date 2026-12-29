@@ -10,18 +10,20 @@ and JSON project workspace persistence (.fbench.json).
 """
 from __future__ import annotations
 
+import csv
 import datetime
 import html
 import math
 import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass, replace as _dc_replace
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
-from PySide6.QtCore import QEvent, QItemSelectionModel, QLocale, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QLocale, QObject, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -30,6 +32,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QKeySequence,
     QPainter,
+    QShortcut,
     QStandardItem,
     QStandardItemModel,
     QValidator,
@@ -61,6 +64,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -93,6 +97,7 @@ from ..core.tf import format_poly, format_poly_zinv
 from ..digital import DIGITAL_METHODS, WINDOWS, design_fir, design_iir
 from ..exports import timestamped_filename
 from ..ftr_import import FTR_EXTENSIONS, FTRImportError, is_ftr_path, load_ftr_file
+from ..lc import with_component_q, with_parasitics
 from ..pdf_report import (
     PDFReportData,
     export_pdf_report,
@@ -136,6 +141,7 @@ from ..settings import (
     load_settings,
     save_settings,
 )
+from ..ai.config import ThreadStore
 from .branding import create_app_icon
 from .component_dialog import (
     ComponentEditDialog,
@@ -143,16 +149,26 @@ from .component_dialog import (
     ManagePresetsDialog,
     SavePresetDialog,
 )
+from .copilot_panel import CopilotPanelWidget
 from .controls import (
     BlueCheckBox,
     CleanComboBox,
+    HairlineSplitter,
+    RoundedViewportDecorator,
     ToastNotification,
     ToggleSwitch,
+    autofit_table_columns,
     disable_wheel_scroll,
+    install_global_popup_polish,
+    install_rounded_viewport,
     make_gear_icon,
     make_sidebar_icon,
     make_undo_icon,
+    polish_data_table,
     polish_menu_popup,
+    set_global_menu_qss,
+    set_global_tooltip_qss,
+    sync_app_theme_palette,
 )
 from .docs_dialog import DocsDialog
 from .i18n import (
@@ -185,8 +201,12 @@ from .theme import (
     LIGHT_PALETTE,
     THEME_ORDER,
     THEMES,
+    _contrast_fg,
+    build_menu_qss,
     build_qss,
+    build_tooltip_qss,
     get_palette,
+    resolve_palette,
 )
 
 # Backwards-compatible alias
@@ -414,12 +434,18 @@ HELP: dict[str, str] = {
         "and Right Context Help (<b>Shift+F1</b>) toolbar buttons to toggle sidebars."
     ),
     "theme": (
-        "<b>Visual Theme</b>: switch between Dark, Dark Gray, Light, and Light Gray palettes "
-        "across all panels, schematics, charts, and documentation."
+        "<b>Visual Theme &amp; Color Schemes</b>: switch between Dark, Dark Gray, Light, and "
+        "Light Gray base themes, pick from 8 calibrated Color Schemes (including muted non-vivid "
+        "blues and studio neutrals), or fine-tune custom Accent / Primary / Secondary text colors "
+        "in <b>Settings → Appearance</b>."
     ),
     "bode_view": (
-        "<b>Full-Pane Bode Control</b>: switch between stacked All view or expand Magnitude, "
-        "Phase, or Group Delay individually to 100% pane height."
+        "<b>Interactive Charts, Zoom, Pin Points &amp; Export</b>: switch Bode between stacked All "
+        "or full-pane Magnitude / Phase / Group Delay, and switch Time &amp; Ringing between stacked "
+        "All or full-pane Step / Impulse. Scroll or use <b>− / + / Fit</b> to zoom, "
+        "drag to pan, double-click (or press <b>R</b>) to reset, <b>click any trace</b> to pin/unpin "
+        "annotated measurement markers (right-click or <b>Esc</b> clears), use <b>Export ▾</b> to save "
+        "PNG/SVG/CSV or copy to clipboard, and click <b>Detach</b> for a separate multi-monitor chart window."
     ),
     "edit_parts": (
         "<b>Interactive Schematic &amp; BOM Editing</b>: click any inductor, capacitor, resistor, "
@@ -464,6 +490,17 @@ HELP: dict[str, str] = {
         "• <b>Bessel</b>: minimal ringing (&lt; 3%), flat group delay.<br>"
         "• <b>Butterworth</b>: moderate ringing (~15–20%).<br>"
         "• <b>Chebyshev / Elliptic</b>: strong ringing traded for sharp stopband roll-off."
+    ),
+    "ai_copilot": (
+        "<b>AI Copilot &amp; MCP Connector</b><br>"
+        "Use the right-sidebar <b>AI Copilot</b> tab (or <code>Ctrl/Cmd+Shift+A</code>) to "
+        "design, sweep, optimize, run Monte Carlo yield analysis, match impedances, equalize "
+        "group delay, and export verified Touchstone/SPICE files via any OpenAI-compatible "
+        "model (Ollama, LM Studio, OpenRouter, OpenAI, DeepSeek, Z.AI).<br><br>"
+        "• <b>Bring Your Own Model</b>: FilterBench bundles no hosted AI models — add your "
+        "URL/API key in <b>Settings → AI Copilot &amp; MCP Connector</b>.<br>"
+        "• <b>External AI Harnesses</b>: Connect OpenCode, Claude Code, Claude Desktop, "
+        "Codex CLI, Antigravity, or Cursor in one click via <code>filterbench mcp</code>."
     ),
 }
 
@@ -518,6 +555,7 @@ HELP_TITLES: dict[str, str] = {
     "batch": "Batch CLI & Production",
     "export": "Verified SPICE & Exports",
     "ringing": "Filter Ringing (Impulse)",
+    "ai_copilot": "AI Copilot & MCP",
 }
 
 HELP_DOCS_TAB: dict[str, str] = {
@@ -571,27 +609,29 @@ HELP_DOCS_TAB: dict[str, str] = {
     "batch": "batch",
     "export": "cli_exports",
     "ringing": "realworld",
+    "ai_copilot": "cli_exports",
 }
 
 CHART_DESC = {
     "bode": (
-        "S21 / |H(f)| transmission, S11 return loss, ideal Base overlay, and derived synthesis markers "
-        "(fc, notches, S11 min, peak delay). Hover inside any chart for live on-chart snap tracking."
+        "S21 / |H(f)| transmission, S11 return loss, ideal Base overlay, and derived synthesis markers. "
+        "Scroll to zoom · Drag to pan · Click to pin point · Double-click to reset."
     ),
     "smith": (
-        "Smith chart of input reflection coefficient S11 (normalized to R0) with exact "
-        "constant-r circles and constant-x circular arcs."
+        "Smith chart of input reflection coefficient S11 (normalized to R0) with constant-r/x arcs. "
+        "Scroll to zoom · Drag to pan · Click to pin point · Double-click to reset."
     ),
     "polar": (
-        "Polar trajectory of H(jω): radius = |H(jω)|, angle = phase. Cutoff frequency is marked."
+        "Polar trajectory of H(jω): radius = |H(jω)|, angle = phase. "
+        "Scroll to zoom · Click to pin point · Double-click to reset."
     ),
     "pz": (
-        "s-plane (analog, ωc reference circle) or z-plane (digital IIR, unit circle) "
-        "pole-zero map, or FIR impulse response taps."
+        "s-plane (analog, ωc circle) or z-plane (digital IIR, unit circle) pole-zero map, or FIR taps. "
+        "Scroll to zoom · Drag to pan · Click to pin point · Double-click to reset."
     ),
     "time": (
-        "Unit step response (overshoot, 10–90% rise time) and Impulse Response / Filter Ringing "
-        "(1st ringing lobe, FIR pre-ringing, ringing frequency, and ±2% decay settling band)."
+        "Unit step (overshoot, 10–90% rise time) and Impulse / Filter Ringing response. "
+        "Scroll to zoom · Drag to pan · Click to pin point · Double-click to reset."
     ),
 }
 
@@ -1574,7 +1614,7 @@ class _UnitSpinBox(QWidget):
 
         self.unit_combo = CleanComboBox(self, min_popup_width=78)
         self.unit_combo.setObjectName("UnitCombo")
-        self.unit_combo.setFixedWidth(70)
+        self.unit_combo.setFixedWidth(76)
         for lbl, scale in self._units:
             self.unit_combo.addItem(lbl, float(scale))
 
@@ -1735,6 +1775,175 @@ def _nice_freq_in_range(
 
 
 # ---------------------------------------------------------------------------
+# Detachable Multi-Monitor Charts Window
+# ---------------------------------------------------------------------------
+
+class _DetachedChartWindow(QWidget):
+    """Independent top-level Charts & Analysis window for multi-monitor workflows.
+
+    Closing this window smoothly re-docks the Charts panel back into FilterBenchWindow.
+    """
+
+    def __init__(self, owner: "FilterBenchWindow") -> None:
+        super().__init__(None, Qt.Window)
+        self._owner = owner
+        self._closing_programmatically = False
+        self.setObjectName("DetachedChartWindow")
+        self.setWindowIcon(owner.windowIcon())
+        self.setWindowTitle(tr("FilterBench — Charts & Analysis", owner._language))
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(6, 6, 6, 6)
+        self.lay.setSpacing(0)
+
+        sc_fs = QShortcut(QKeySequence("F11"), self)
+        sc_fs.activated.connect(self._toggle_fullscreen)
+        sc_esc = QShortcut(QKeySequence("Escape"), self)
+        sc_esc.activated.connect(self._exit_fullscreen_or_clear)
+        sc_synth = QShortcut(QKeySequence("Ctrl+Return"), self)
+        sc_synth.activated.connect(self._owner.on_design)
+        self.resize(980, 740)
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def _exit_fullscreen_or_clear(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self._owner._active_chart_canvas().clear_pins()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._closing_programmatically:
+            self._owner.set_chart_detached(False)
+        event.accept()
+
+
+class _ChartControlBar(QFrame):
+    """Single-row on-chart control bar that wraps cleanly to 2 rows only when squeezed narrow."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("BodeViewBar")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(2, 1, 2, 1)
+        self._outer.setSpacing(2)
+
+        self._row1 = QHBoxLayout()
+        self._row1.setContentsMargins(0, 0, 0, 0)
+        self._row1.setSpacing(5)
+        self._outer.addLayout(self._row1)
+
+        self._row2_host = QWidget(self)
+        self._row2_host.setObjectName("TransparentHost")
+        self._row2 = QHBoxLayout(self._row2_host)
+        self._row2.setContentsMargins(0, 0, 0, 0)
+        self._row2.setSpacing(5)
+        self._row2_host.setVisible(False)
+        self._outer.addWidget(self._row2_host)
+
+        self._view_widgets: list[QWidget] = []
+        self._compare_widget: QWidget | None = None
+        self._right_widgets: list[QWidget] = []
+        self._wrapped: bool | None = None
+
+    def set_groups(
+        self,
+        view_widgets: list[QWidget],
+        compare_widget: QWidget,
+        right_widgets: list[QWidget],
+    ) -> None:
+        self._view_widgets = list(view_widgets)
+        self._compare_widget = compare_widget
+        self._right_widgets = list(right_widgets)
+        for w in (*self._view_widgets, compare_widget, *self._right_widgets):
+            w.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.relayout(force=True)
+
+    @staticmethod
+    def _clear_layout(lay: QHBoxLayout) -> None:
+        while lay.count():
+            item = lay.takeAt(0)
+            if item.widget() is None and item.spacerItem() is not None:
+                del item
+
+    def _needed_single_row_width(self) -> int:
+        vis = [
+            w for w in (*self._view_widgets, self._compare_widget, *self._right_widgets)
+            if w is not None and not w.isHidden()
+        ]
+        if not vis:
+            return 0
+        total = 0
+        for w in vis:
+            w.ensurePolished()
+            lay = w.layout()
+            if lay is not None:
+                lay.invalidate()
+                lay.activate()
+                lw = max(lay.sizeHint().width(), lay.minimumSize().width())
+            else:
+                lw = 0
+            total += max(w.sizeHint().width(), w.minimumSizeHint().width(), lw)
+        return total + 5 * max(0, len(vis) - 1) + 24
+
+    def relayout(self, *, force: bool = False) -> None:
+        if self._compare_widget is None:
+            return
+        has_view = any(not w.isHidden() for w in self._view_widgets)
+        avail = self.width()
+        need_wrap = has_view and avail > 100 and avail < self._needed_single_row_width()
+        if not force and need_wrap == self._wrapped:
+            return
+        self._wrapped = need_wrap
+        self._clear_layout(self._row1)
+        self._clear_layout(self._row2)
+
+        if not need_wrap:
+            for w in self._view_widgets:
+                w.setParent(self)
+                self._row1.addWidget(w)
+            self._row1.addStretch(1)
+            for w in self._right_widgets:
+                w.setParent(self)
+                self._row1.addWidget(w)
+                w.show()
+            self._compare_widget.setParent(self)
+            self._row1.addWidget(self._compare_widget)
+            self._compare_widget.show()
+            self._row2_host.setVisible(False)
+        else:
+            for w in self._view_widgets:
+                w.setParent(self)
+                self._row1.addWidget(w)
+            self._row1.addStretch(1)
+            self._row2_host.setVisible(True)
+            self._row2.addStretch(1)
+            for w in self._right_widgets:
+                w.setParent(self._row2_host)
+                self._row2.addWidget(w)
+                w.show()
+            self._compare_widget.setParent(self._row2_host)
+            self._row2.addWidget(self._compare_widget)
+            self._compare_widget.show()
+        self._outer.invalidate()
+        self._outer.activate()
+        self.setFixedHeight(max(24, self._outer.sizeHint().height()))
+        self.updateGeometry()
+        pw = self.parentWidget()
+        if pw is not None and pw.layout() is not None:
+            pw.layout().activate()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.relayout()
+
+
+# ---------------------------------------------------------------------------
 # Main Workbench Window
 # ---------------------------------------------------------------------------
 
@@ -1749,6 +1958,7 @@ class FilterBenchWindow(QMainWindow):
         prompt_on_close: bool | None = None,
     ):
         super().__init__()
+        install_global_popup_polish()
         self.setWindowIcon(create_app_icon())
         self.resize(1440, 900)
 
@@ -1766,10 +1976,12 @@ class FilterBenchWindow(QMainWindow):
         self._i18n_placeholders: list[tuple[QLineEdit, str]] = []
         self._i18n_combos: list[tuple[QComboBox, list[str]]] = []
         self._i18n_tips: list[tuple[QWidget, str]] = []
-        self._pal: dict[str, Any] = get_palette(self._settings.theme)
+        self._pal: dict[str, Any] = self._resolve_settings_palette(self._settings)
         self._user_presets_path: Path | None = Path(user_presets_path) if user_presets_path is not None else None
         self._presets_by_key: dict[str, dict[str, Any]] = {}
         self._themed_toggles: list[BlueCheckBox | ToggleSwitch] = []
+        self._hairline_splitters: list[HairlineSplitter] = []
+        self._rounded_viewports: list[RoundedViewportDecorator] = []
         self._prompt_on_close: bool = (
             bool(prompt_on_close)
             if prompt_on_close is not None
@@ -1812,8 +2024,13 @@ class FilterBenchWindow(QMainWindow):
 
         self._layout_mode: str = "side_by_side"
         self._prev_split_layout: str = "side_by_side"
+        self._chart_detached: bool = False
+        self._chart_window: _DetachedChartWindow | None = None
+        self._pre_detach_layout: str = "side_by_side"
         self._bode_view: str = "all"
+        self._time_view: str = "all"
         self._context_topic: str = "domain"
+        self._right_panel_mode: str = "help"
 
         self._project_path: Path | None = None
         self._project_name: str = "Untitled Project"
@@ -1857,6 +2074,18 @@ class FilterBenchWindow(QMainWindow):
             self._retranslate_ui()
         self._update_window_title()
 
+    @staticmethod
+    def _resolve_settings_palette(
+        s: AppSettings, *, theme_override: str | None = None
+    ) -> dict[str, Any]:
+        return resolve_palette(
+            theme_override if theme_override is not None else s.theme,
+            color_scheme=getattr(s, "color_scheme", "default"),
+            accent_color=getattr(s, "accent_color", ""),
+            text_color=getattr(s, "text_color", ""),
+            muted_text_color=getattr(s, "muted_text_color", ""),
+        )
+
     def _apply_initial_settings(self) -> None:
         s = self._settings
         self._language = normalize_language(s.language)
@@ -1872,9 +2101,15 @@ class FilterBenchWindow(QMainWindow):
             self.ck_base.setChecked(s.show_base_overlay)
             self.btn_toggle_left.setChecked(s.show_left_pane)
             self.btn_context_help.setChecked(s.show_right_pane)
-            self._apply_theme(get_palette(s.theme))
+            self.set_right_panel_mode(
+                getattr(s, "right_panel_mode", "help"),
+                show_pane=s.show_right_pane,
+                persist=False,
+            )
+            self._apply_theme(self._resolve_settings_palette(s))
             self._set_layout_mode(s.default_layout, mark_dirty=False)
             self._set_bode_view(s.default_bode_view, redraw=False, mark_dirty=False)
+            self._set_time_view("all", redraw=False, mark_dirty=False)
             self._sync_settings_menu_checks()
         finally:
             self._loading_state = False
@@ -2007,6 +2242,11 @@ class FilterBenchWindow(QMainWindow):
         act_ctx.triggered.connect(self._toggle_context_help)
         m_view.addAction(act_ctx)
 
+        self.act_ai_copilot = QAction("Toggle AI Copilot", self)
+        self.act_ai_copilot.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self.act_ai_copilot.triggered.connect(self._toggle_ai_copilot)
+        m_view.addAction(self.act_ai_copilot)
+
         m_view.addSeparator()
         for key, label in (
             ("side_by_side", "Layout: Side-by-Side (Circuit | Charts)"),
@@ -2027,6 +2267,16 @@ class FilterBenchWindow(QMainWindow):
         ):
             act = QAction(label, self)
             act.triggered.connect(lambda _c=False, k=key: self._set_bode_view(k))
+            m_view.addAction(act)
+
+        m_view.addSeparator()
+        for key, label in (
+            ("all", "Time View: All (Split)"),
+            ("step", "Time View: Step Response Full-Pane"),
+            ("impulse", "Time View: Impulse / Ringing Full-Pane"),
+        ):
+            act = QAction(label, self)
+            act.triggered.connect(lambda _c=False, k=key: self._set_time_view(k))
             m_view.addAction(act)
 
         m_view.addSeparator()
@@ -2196,18 +2446,6 @@ class FilterBenchWindow(QMainWindow):
         hlay.setContentsMargins(10, 6, 10, 6)
         hlay.setSpacing(6)
 
-        # Left Sidebar Toggle at far-left edge (crisp vector icon)
-        self.btn_toggle_left = QPushButton("", header)
-        self.btn_toggle_left.setObjectName("ToolButton")
-        self.btn_toggle_left.setCheckable(True)
-        self.btn_toggle_left.setChecked(True)
-        self.btn_toggle_left.setFixedSize(28, 28)
-        self.btn_toggle_left.setIconSize(QSize(16, 16))
-        self.btn_toggle_left.setToolTip("Show / Hide Left Inspector Pane (Ctrl+B)")
-        self.btn_toggle_left.toggled.connect(self._on_left_pane_toggled)
-        self._register_help(self.btn_toggle_left, "layout")
-        hlay.addWidget(self.btn_toggle_left)
-
         lbl_brand = QLabel("FilterBench", header)
         lbl_brand.setObjectName("BrandTitle")
         lbl_brand.setToolTip(f"FilterBench v{__version__}")
@@ -2346,26 +2584,37 @@ class FilterBenchWindow(QMainWindow):
         self.btn_help.clicked.connect(self._show_help)
         hlay.addWidget(self.btn_help)
 
-        self.btn_settings = QPushButton("", header)
-        self.btn_settings.setObjectName("ToolButton")
-        self.btn_settings.setFixedSize(28, 28)
-        self.btn_settings.setIconSize(QSize(15, 15))
-        self.btn_settings.setToolTip("Open FilterBench Settings (Cmd/Ctrl+,)")
-        self.btn_settings.clicked.connect(self.open_settings)
-        hlay.addWidget(self.btn_settings)
+        # Left & Right Sidebar toggles + Settings gear on the right (matching EMFieldBench)
+        self.btn_toggle_left = QPushButton("", header)
+        self.btn_toggle_left.setObjectName("ToolButton")
+        self.btn_toggle_left.setCheckable(True)
+        self.btn_toggle_left.setChecked(True)
+        self.btn_toggle_left.setFixedSize(30, 28)
+        self.btn_toggle_left.setIconSize(QSize(16, 16))
+        self.btn_toggle_left.setToolTip("Show / Hide Left Inspector Pane (Ctrl+B)")
+        self.btn_toggle_left.toggled.connect(self._on_left_pane_toggled)
+        self._register_help(self.btn_toggle_left, "layout")
+        hlay.addWidget(self.btn_toggle_left)
 
-        # Right Inspector / Context Help Sidebar Toggle at far-right edge (crisp vector icon)
         self.btn_context_help = QPushButton("", header)
         self.btn_context_help.setObjectName("ToolButton")
         self.btn_context_help.setCheckable(True)
         self.btn_context_help.setChecked(True)
-        self.btn_context_help.setFixedSize(28, 28)
+        self.btn_context_help.setFixedSize(30, 28)
         self.btn_context_help.setIconSize(QSize(16, 16))
         self.btn_context_help.setToolTip("Show / Hide Right Context Help Pane (Shift+F1)")
         self.btn_context_help.toggled.connect(self._on_context_help_toggled)
         self._register_help(self.btn_context_help, "layout")
         self.btn_toggle_right = self.btn_context_help
         hlay.addWidget(self.btn_context_help)
+
+        self.btn_settings = QPushButton("", header)
+        self.btn_settings.setObjectName("ToolButton")
+        self.btn_settings.setFixedSize(30, 28)
+        self.btn_settings.setIconSize(QSize(15, 15))
+        self.btn_settings.setToolTip("Open FilterBench Settings (Cmd/Ctrl+,)")
+        self.btn_settings.clicked.connect(self.open_settings)
+        hlay.addWidget(self.btn_settings)
 
         outer.addWidget(header)
 
@@ -2390,24 +2639,25 @@ class FilterBenchWindow(QMainWindow):
         pblay.addWidget(self.btn_apply_fix, 0)
         outer.addWidget(self.pending_banner)
 
-        # --- Main 3-Pane IDE Horizontal Splitter ----------------------------
+        # --- Main 3-Pane IDE Horizontal Splitter (edge-to-edge 1px hairline) ---
         # Pane 0: Left Inspector | Pane 1: Center Workbench | Pane 2: Right Context Help
         body_wrap = QWidget(self)
         body_lay = QVBoxLayout(body_wrap)
-        body_lay.setContentsMargins(8, 8, 8, 6)
+        body_lay.setContentsMargins(0, 0, 0, 0)
         body_lay.setSpacing(0)
         outer.addWidget(body_wrap, 1)
 
-        self.main_splitter = QSplitter(Qt.Horizontal, body_wrap)
-        self.main_splitter.setChildrenCollapsible(False)
-        self.main_splitter.setHandleWidth(6)
+        self.main_splitter = HairlineSplitter(Qt.Horizontal, body_wrap, palette=self._pal)
+        self._hairline_splitters.append(self.main_splitter)
         body_lay.addWidget(self.main_splitter, 1)
 
         # ---- Pane 0: Resizable Left Inspector ----
         self.left_pane = QWidget(self.main_splitter)
-        self.left_pane.setMinimumWidth(332)
+        self.left_pane.setObjectName("LeftSidePane")
+        self.left_pane.setAttribute(Qt.WA_StyledBackground, True)
+        self.left_pane.setMinimumWidth(348)
         lp_lay = QVBoxLayout(self.left_pane)
-        lp_lay.setContentsMargins(0, 0, 2, 0)
+        lp_lay.setContentsMargins(8, 6, 4, 6)
         lp_lay.setSpacing(0)
 
         self.inspector_scroll = QScrollArea(self.left_pane)
@@ -2416,8 +2666,8 @@ class FilterBenchWindow(QMainWindow):
         sidebar = QWidget()
         sidebar.setObjectName("SidebarInner")
         slay = QVBoxLayout(sidebar)
-        slay.setContentsMargins(2, 0, 8, 6)
-        slay.setSpacing(8)
+        slay.setContentsMargins(2, 0, 6, 6)
+        slay.setSpacing(6)
         self.inspector_scroll.setWidget(sidebar)
         lp_lay.addWidget(self.inspector_scroll, 1)
 
@@ -2507,8 +2757,8 @@ class FilterBenchWindow(QMainWindow):
 
         slay.addWidget(gb_spec)
 
-        # Card 2: Analog Realization & Real-World Components
-        self.gb_analog = QGroupBox("ANALOG CIRCUIT && REAL-WORLD PARTS", sidebar)
+        # Card 2: Analog Circuit Topology & Terminations
+        self.gb_analog = QGroupBox("ANALOG CIRCUIT", sidebar)
         form_an = QFormLayout(self.gb_analog)
         self._configure_form(form_an)
         self._form_an = form_an
@@ -2550,65 +2800,6 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.ck_rl_follow, "r_load")
         self._register_help(self.sp_rl, "r_load")
 
-        # Inductor Q_L (transparent RowWrap + fixed checkbox prevents overlap on macOS)
-        ql_box = QWidget()
-        ql_box.setObjectName("RowWrap")
-        ql_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        qll = QHBoxLayout(ql_box)
-        qll.setContentsMargins(0, 0, 0, 0)
-        qll.setSpacing(8)
-        self.ck_ql = ToggleSwitch("Finite", palette=self._pal, compact=True)
-        self._themed_toggles.append(self.ck_ql)
-        self.sp_ql = _CleanDoubleSpinBox()
-        self.sp_ql.setRange(1.0, 100000.0)
-        self.sp_ql.setDecimals(1)
-        self.sp_ql.setValue(130.0)
-        self.sp_ql.setEnabled(False)
-        qll.addWidget(self.ck_ql)
-        qll.addWidget(self.sp_ql, 1)
-        self._ql_row = ql_box
-        form_an.addRow("Inductor Q", ql_box)
-        self._register_help(self.ck_ql, "ql")
-        self._register_help(self.sp_ql, "ql")
-
-        # Capacitor Q_C
-        qc_box = QWidget()
-        qc_box.setObjectName("RowWrap")
-        qc_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        qcl = QHBoxLayout(qc_box)
-        qcl.setContentsMargins(0, 0, 0, 0)
-        qcl.setSpacing(8)
-        self.ck_qc = ToggleSwitch("Finite", palette=self._pal, compact=True)
-        self._themed_toggles.append(self.ck_qc)
-        self.sp_qc = _CleanDoubleSpinBox()
-        self.sp_qc.setRange(1.0, 100000.0)
-        self.sp_qc.setDecimals(1)
-        self.sp_qc.setValue(300.0)
-        self.sp_qc.setEnabled(False)
-        qcl.addWidget(self.ck_qc)
-        qcl.addWidget(self.sp_qc, 1)
-        self._qc_row = qc_box
-        form_an.addRow("Cap Q", qc_box)
-        self._register_help(self.ck_qc, "qc")
-        self._register_help(self.sp_qc, "qc")
-
-        self.ck_q_const = ToggleSwitch("Constant-Q RF model", palette=self._pal, compact=True)
-        self._themed_toggles.append(self.ck_q_const)
-        self.ck_q_const.setChecked(True)
-        form_an.addRow("", self.ck_q_const)
-        self._register_help(self.ck_q_const, "q_const")
-
-        self.cb_eseries_l = _AutoPopupComboBox()
-        self.cb_eseries_c = _AutoPopupComboBox()
-        for cb in (self.cb_eseries_l, self.cb_eseries_c):
-            cb.addItem("Exact (Ideal)", None)
-            for ser in ("E6", "E12", "E24", "E48", "E96"):
-                cb.addItem(ser, ser)
-        form_an.addRow("Inds E-Ser", self.cb_eseries_l)
-        form_an.addRow("Caps E-Ser", self.cb_eseries_c)
-        self._register_help(self.cb_eseries_l, "eseries_l")
-        self._register_help(self.cb_eseries_c, "eseries_c")
-
         self.ck_balanced = ToggleSwitch("Balanced (Diff Z/2)", palette=self._pal, compact=True)
         self._themed_toggles.append(self.ck_balanced)
         self.ck_balanced.setChecked(False)
@@ -2643,7 +2834,7 @@ class FilterBenchWindow(QMainWindow):
         self.sp_coupled_l.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
         self.sp_coupled_l.spin.setStyleSheet("padding: 3px 6px;")
         self.sp_coupled_l.spin.setMinimumWidth(52)
-        self.sp_coupled_l.unit_combo.setFixedWidth(64)
+        self.sp_coupled_l.unit_combo.setFixedWidth(72)
         self.sp_coupled_l.setEnabled(False)
         cll.addWidget(self.ck_coupled_auto_l)
         cll.addWidget(self.sp_coupled_l, 1)
@@ -2658,101 +2849,32 @@ class FilterBenchWindow(QMainWindow):
         form_an.addRow("", self.ck_swap_end_lc)
         self._register_help(self.ck_swap_end_lc, "coupled_l")
 
-        # Real-World Parasitics (SRF / DCR / ESL) — compact collapsible toggle
-        self.ck_parasitics = ToggleSwitch("Parasitics (SRF/DCR/ESL)", palette=self._pal, compact=True)
-        self._themed_toggles.append(self.ck_parasitics)
-        self.ck_parasitics.setChecked(False)
-        self.ck_parasitics.setToolTip("Model coil DC resistance (DCR), inductor SRF, and capacitor ESL")
-        form_an.addRow("", self.ck_parasitics)
-        self._register_help(self.ck_parasitics, "parasitics")
+        # LC Topology Transform tools (exact S-preserving zero sequencing & Norton / π↔T)
+        circ_tools_box = QWidget()
+        circ_tools_box.setObjectName("RowWrap")
+        circ_tools_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        ctlay = QVBoxLayout(circ_tools_box)
+        ctlay.setContentsMargins(0, 4, 0, 0)
+        ctlay.setSpacing(6)
 
-        self.sp_dcr = _UnitSpinBox(
-            OHM_UNITS, min_base=0.0, max_base=1e6, default_base=0.0, decimals=3
-        )
-        self.sp_dcr.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self.sp_dcr.spin.setStyleSheet("padding: 3px 6px;")
-        self.sp_dcr.unit_combo.setFixedWidth(64)
-        form_an.addRow("Coil DCR", self.sp_dcr)
-        self._register_help(self.sp_dcr, "parasitics")
-
-        srf_box = QWidget()
-        srf_box.setObjectName("RowWrap")
-        srf_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        srfl = QHBoxLayout(srf_box)
-        srfl.setContentsMargins(0, 0, 0, 0)
-        srfl.setSpacing(6)
-        self.ck_srf = ToggleSwitch("", palette=self._pal, compact=True)
-        self._themed_toggles.append(self.ck_srf)
-        self.sp_srf = _UnitSpinBox(
-            FREQ_UNITS, min_base=1.0, max_base=1e12, default_base=500e6, decimals=3
-        )
-        self.sp_srf.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self.sp_srf.spin.setStyleSheet("padding: 3px 6px;")
-        self.sp_srf.unit_combo.setFixedWidth(66)
-        self.sp_srf.setEnabled(False)
-        srfl.addWidget(self.ck_srf)
-        srfl.addWidget(self.sp_srf, 1)
-        self._srf_row = srf_box
-        form_an.addRow("Coil SRF", srf_box)
-        self._register_help(self.ck_srf, "parasitics")
-        self._register_help(self.sp_srf, "parasitics")
-
-        esl_box = QWidget()
-        esl_box.setObjectName("RowWrap")
-        esl_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        esll = QHBoxLayout(esl_box)
-        esll.setContentsMargins(0, 0, 0, 0)
-        esll.setSpacing(6)
-        self.ck_esl = ToggleSwitch("", palette=self._pal, compact=True)
-        self._themed_toggles.append(self.ck_esl)
-        self.sp_esl = _UnitSpinBox(
-            IND_UNITS, min_base=0.0, max_base=1.0, default_base=0.5e-9, decimals=3
-        )
-        self.sp_esl.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self.sp_esl.spin.setStyleSheet("padding: 3px 6px;")
-        self.sp_esl.unit_combo.setFixedWidth(64)
-        self.sp_esl.setEnabled(False)
-        esll.addWidget(self.ck_esl)
-        esll.addWidget(self.sp_esl, 1)
-        self._esl_row = esl_box
-        form_an.addRow("Cap ESL", esl_box)
-        self._register_help(self.ck_esl, "parasitics")
-        self._register_help(self.sp_esl, "parasitics")
-
-        # Quick RF Tuning & Circuit Transform buttons (full panel width, vertical stack)
-        tune_box = QWidget()
-        tune_box.setObjectName("RowWrap")
-        tune_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        tvlay = QVBoxLayout(tune_box)
-        tvlay.setContentsMargins(0, 4, 0, 0)
-        tvlay.setSpacing(6)
-
-        self.btn_discrete_fit = QPushButton("Discrete Fit Optimizer…", tune_box)
-        self.btn_discrete_fit.setObjectName("ToolButton")
-        self.btn_discrete_fit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_discrete_fit.setToolTip("Lock E-series inductors and re-tune capacitors to recover passband, S11 & notches")
-        self.btn_discrete_fit.clicked.connect(self._on_open_discrete_fit)
-        self._register_help(self.btn_discrete_fit, "discrete_fit")
-        tvlay.addWidget(self.btn_discrete_fit)
-
-        self.btn_seq_zeros = QPushButton("Sequence Zeros…", tune_box)
-        self.btn_seq_zeros.setObjectName("ToolButton")
+        self.btn_seq_zeros = QPushButton("Sequence Zeros…", circ_tools_box)
+        self.btn_seq_zeros.setObjectName("PaneActionButton")
         self.btn_seq_zeros.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_seq_zeros.setToolTip("Rank & choose optimal tank zero ordering for odd-N Elliptic / Chebyshev-II LC ladders")
         self.btn_seq_zeros.clicked.connect(self._on_open_sequence_zeros)
         self._register_help(self.btn_seq_zeros, "seq_zeros")
-        tvlay.addWidget(self.btn_seq_zeros)
+        ctlay.addWidget(self.btn_seq_zeros)
 
-        self.btn_lc_transforms = QPushButton("LC Transforms (Norton / π↔T)…", tune_box)
-        self.btn_lc_transforms.setObjectName("ToolButton")
+        self.btn_lc_transforms = QPushButton("LC Transforms (Norton / π↔T)…", circ_tools_box)
+        self.btn_lc_transforms.setObjectName("PaneActionButton")
         self.btn_lc_transforms.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_lc_transforms.setToolTip("Apply exact S-parameter-preserving Norton, star-delta (π↔T), element split, or scaling transforms")
         self.btn_lc_transforms.clicked.connect(self._on_open_lc_transforms)
         self._register_help(self.btn_lc_transforms, "lc_transforms")
-        tvlay.addWidget(self.btn_lc_transforms)
+        ctlay.addWidget(self.btn_lc_transforms)
 
-        self._tune_row = tune_box
-        form_an.addRow(tune_box)
+        self._circuit_tools_row = circ_tools_box
+        form_an.addRow(circ_tools_box)
 
         self.cb_active_stage_topo = _AutoPopupComboBox()
         for key in ACTIVE_TOPOLOGIES:
@@ -2768,17 +2890,6 @@ class FilterBenchWindow(QMainWindow):
         )
         form_an.addRow("Base Cap", self.sp_cap_nf)
         self._register_help(self.sp_cap_nf, "cap_nf")
-
-        self.cb_active_eseries_r = _AutoPopupComboBox()
-        self.cb_active_eseries_c = _AutoPopupComboBox()
-        for cb in (self.cb_active_eseries_r, self.cb_active_eseries_c):
-            cb.addItem("Exact (Ideal)", None)
-            for ser in ("E6", "E12", "E24", "E48", "E96"):
-                cb.addItem(ser, ser)
-        form_an.addRow("Res E-Ser", self.cb_active_eseries_r)
-        form_an.addRow("Cap E-Ser", self.cb_active_eseries_c)
-        self._register_help(self.cb_active_eseries_r, "eseries_l")
-        self._register_help(self.cb_active_eseries_c, "eseries_c")
 
         self.ed_notches = QLineEdit()
         self.ed_notches.setPlaceholderText("e.g., 60 Hz, 180 Hz")
@@ -2798,6 +2909,166 @@ class FilterBenchWindow(QMainWindow):
         self._register_help(self.sp_notch_q, "notches")
 
         slay.addWidget(self.gb_analog)
+
+        # Card 2b: Real-World Parts (Q, Constant-Q RF loss, E-series, SRF/DCR/ESL parasitics & Discrete Fit)
+        self.gb_real_parts = QGroupBox("REAL-WORLD PARTS", sidebar)
+        form_real = QFormLayout(self.gb_real_parts)
+        self._configure_form(form_real)
+        self._form_real = form_real
+
+        # Inductor Q_L (transparent RowWrap + fixed checkbox prevents overlap on macOS)
+        ql_box = QWidget()
+        ql_box.setObjectName("RowWrap")
+        ql_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        qll = QHBoxLayout(ql_box)
+        qll.setContentsMargins(0, 0, 0, 0)
+        qll.setSpacing(8)
+        self.ck_ql = ToggleSwitch("Finite", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_ql)
+        self.sp_ql = _CleanDoubleSpinBox()
+        self.sp_ql.setRange(1.0, 100000.0)
+        self.sp_ql.setDecimals(1)
+        self.sp_ql.setValue(130.0)
+        self.sp_ql.setEnabled(False)
+        qll.addWidget(self.ck_ql)
+        qll.addWidget(self.sp_ql, 1)
+        self._ql_row = ql_box
+        form_real.addRow("Inductor Q", ql_box)
+        self._register_help(self.ck_ql, "ql")
+        self._register_help(self.sp_ql, "ql")
+
+        # Capacitor Q_C
+        qc_box = QWidget()
+        qc_box.setObjectName("RowWrap")
+        qc_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        qcl = QHBoxLayout(qc_box)
+        qcl.setContentsMargins(0, 0, 0, 0)
+        qcl.setSpacing(8)
+        self.ck_qc = ToggleSwitch("Finite", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_qc)
+        self.sp_qc = _CleanDoubleSpinBox()
+        self.sp_qc.setRange(1.0, 100000.0)
+        self.sp_qc.setDecimals(1)
+        self.sp_qc.setValue(300.0)
+        self.sp_qc.setEnabled(False)
+        qcl.addWidget(self.ck_qc)
+        qcl.addWidget(self.sp_qc, 1)
+        self._qc_row = qc_box
+        form_real.addRow("Cap Q", qc_box)
+        self._register_help(self.ck_qc, "qc")
+        self._register_help(self.sp_qc, "qc")
+
+        self.ck_q_const = ToggleSwitch("Constant-Q RF model", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_q_const)
+        self.ck_q_const.setChecked(True)
+        form_real.addRow("", self.ck_q_const)
+        self._register_help(self.ck_q_const, "q_const")
+
+        self.cb_eseries_l = _AutoPopupComboBox()
+        self.cb_eseries_c = _AutoPopupComboBox()
+        for cb in (self.cb_eseries_l, self.cb_eseries_c):
+            cb.addItem("Exact (Ideal)", None)
+            for ser in ("E6", "E12", "E24", "E48", "E96"):
+                cb.addItem(ser, ser)
+        form_real.addRow("Inds E-Ser", self.cb_eseries_l)
+        form_real.addRow("Caps E-Ser", self.cb_eseries_c)
+        self._register_help(self.cb_eseries_l, "eseries_l")
+        self._register_help(self.cb_eseries_c, "eseries_c")
+
+        self.cb_active_eseries_r = _AutoPopupComboBox()
+        self.cb_active_eseries_c = _AutoPopupComboBox()
+        for cb in (self.cb_active_eseries_r, self.cb_active_eseries_c):
+            cb.addItem("Exact (Ideal)", None)
+            for ser in ("E6", "E12", "E24", "E48", "E96"):
+                cb.addItem(ser, ser)
+        form_real.addRow("Res E-Ser", self.cb_active_eseries_r)
+        form_real.addRow("Cap E-Ser", self.cb_active_eseries_c)
+        self._register_help(self.cb_active_eseries_r, "eseries_l")
+        self._register_help(self.cb_active_eseries_c, "eseries_c")
+
+        # Real-World Parasitics (SRF / DCR / ESL) — compact collapsible toggle
+        self.ck_parasitics = ToggleSwitch("Parasitics (SRF/DCR/ESL)", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_parasitics)
+        self.ck_parasitics.setChecked(False)
+        self.ck_parasitics.setToolTip("Model coil DC resistance (DCR), inductor SRF, and capacitor ESL")
+        form_real.addRow("", self.ck_parasitics)
+        self._register_help(self.ck_parasitics, "parasitics")
+
+        self.sp_dcr = _UnitSpinBox(
+            OHM_UNITS, min_base=0.0, max_base=1e6, default_base=0.0, decimals=3
+        )
+        self.sp_dcr.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_dcr.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_dcr.unit_combo.setFixedWidth(72)
+        form_real.addRow("Coil DCR", self.sp_dcr)
+        self._register_help(self.sp_dcr, "parasitics")
+
+        srf_box = QWidget()
+        srf_box.setObjectName("RowWrap")
+        srf_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        srfl = QHBoxLayout(srf_box)
+        srfl.setContentsMargins(0, 0, 0, 0)
+        srfl.setSpacing(6)
+        self.ck_srf = ToggleSwitch("", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_srf)
+        self.sp_srf = _UnitSpinBox(
+            FREQ_UNITS, min_base=1.0, max_base=1e12, default_base=500e6, decimals=3
+        )
+        self.sp_srf.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_srf.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_srf.spin.setMinimumWidth(52)
+        self.sp_srf.unit_combo.setFixedWidth(76)
+        self.sp_srf.setEnabled(False)
+        srfl.addWidget(self.ck_srf)
+        srfl.addWidget(self.sp_srf, 1)
+        self._srf_row = srf_box
+        form_real.addRow("Coil SRF", srf_box)
+        self._register_help(self.ck_srf, "parasitics")
+        self._register_help(self.sp_srf, "parasitics")
+
+        esl_box = QWidget()
+        esl_box.setObjectName("RowWrap")
+        esl_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        esll = QHBoxLayout(esl_box)
+        esll.setContentsMargins(0, 0, 0, 0)
+        esll.setSpacing(6)
+        self.ck_esl = ToggleSwitch("", palette=self._pal, compact=True)
+        self._themed_toggles.append(self.ck_esl)
+        self.sp_esl = _UnitSpinBox(
+            IND_UNITS, min_base=0.0, max_base=1.0, default_base=0.5e-9, decimals=3
+        )
+        self.sp_esl.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.sp_esl.spin.setStyleSheet("padding: 3px 6px;")
+        self.sp_esl.spin.setMinimumWidth(52)
+        self.sp_esl.unit_combo.setFixedWidth(72)
+        self.sp_esl.setEnabled(False)
+        esll.addWidget(self.ck_esl)
+        esll.addWidget(self.sp_esl, 1)
+        self._esl_row = esl_box
+        form_real.addRow("Cap ESL", esl_box)
+        self._register_help(self.ck_esl, "parasitics")
+        self._register_help(self.sp_esl, "parasitics")
+
+        # E-series Discrete Fit Optimizer (real-world part tuning)
+        tune_box = QWidget()
+        tune_box.setObjectName("RowWrap")
+        tune_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        tvlay = QVBoxLayout(tune_box)
+        tvlay.setContentsMargins(0, 4, 0, 0)
+        tvlay.setSpacing(6)
+
+        self.btn_discrete_fit = QPushButton("Discrete Fit Optimizer…", tune_box)
+        self.btn_discrete_fit.setObjectName("PaneActionButton")
+        self.btn_discrete_fit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_discrete_fit.setToolTip("Lock E-series inductors and re-tune capacitors to recover passband, S11 & notches")
+        self.btn_discrete_fit.clicked.connect(self._on_open_discrete_fit)
+        self._register_help(self.btn_discrete_fit, "discrete_fit")
+        tvlay.addWidget(self.btn_discrete_fit)
+
+        self._tune_row = tune_box
+        form_real.addRow(tune_box)
+
+        slay.addWidget(self.gb_real_parts)
 
         # Card 3: Digital Settings
         self.gb_digital = QGroupBox("DIGITAL PARAMETERS", sidebar)
@@ -2895,9 +3166,8 @@ class FilterBenchWindow(QMainWindow):
         self.main_splitter.addWidget(self.left_pane)
 
         # ---- Pane 1: Center Workbench Splitter (Circuit/BOM/Logs | Charts) ----
-        self.work_splitter = QSplitter(Qt.Horizontal, self.main_splitter)
-        self.work_splitter.setChildrenCollapsible(False)
-        self.work_splitter.setHandleWidth(6)
+        self.work_splitter = HairlineSplitter(Qt.Horizontal, self.main_splitter, palette=self._pal)
+        self._hairline_splitters.append(self.work_splitter)
         self.splitter = self.work_splitter  # backwards-compatible alias
 
         # Panel A: Schematic / BOM / App Logs
@@ -2906,7 +3176,7 @@ class FilterBenchWindow(QMainWindow):
         self.circuit_panel.setMinimumWidth(260)
         self.top_pane = self.circuit_panel  # backwards-compatible alias
         tlay = QVBoxLayout(self.circuit_panel)
-        tlay.setContentsMargins(8, 6, 8, 8)
+        tlay.setContentsMargins(10, 8, 10, 8)
         tlay.setSpacing(6)
 
         top_bar = QHBoxLayout()
@@ -2925,7 +3195,7 @@ class FilterBenchWindow(QMainWindow):
         st_lay.setSpacing(4)
 
         self.btn_zoom_out = QPushButton("−", self.schematic_toolbar)
-        self.btn_zoom_out.setObjectName("ToolButton")
+        self.btn_zoom_out.setObjectName("PaneActionButton")
         self.btn_zoom_out.setFixedSize(24, 24)
         self.btn_zoom_out.setStyleSheet("padding: 0px;")
         self.btn_zoom_out.setToolTip("Zoom out schematic")
@@ -2933,7 +3203,7 @@ class FilterBenchWindow(QMainWindow):
         st_lay.addWidget(self.btn_zoom_out)
 
         self.btn_zoom_in = QPushButton("+", self.schematic_toolbar)
-        self.btn_zoom_in.setObjectName("ToolButton")
+        self.btn_zoom_in.setObjectName("PaneActionButton")
         self.btn_zoom_in.setFixedSize(24, 24)
         self.btn_zoom_in.setStyleSheet("padding: 0px;")
         self.btn_zoom_in.setToolTip("Zoom in schematic")
@@ -2941,19 +3211,17 @@ class FilterBenchWindow(QMainWindow):
         st_lay.addWidget(self.btn_zoom_in)
 
         self.btn_fit = QPushButton("Fit", self.schematic_toolbar)
-        self.btn_fit.setObjectName("ToolButton")
-        self.btn_fit.setMinimumWidth(48)
+        self.btn_fit.setObjectName("PaneActionButton")
+        self.btn_fit.setMinimumWidth(46)
         self.btn_fit.setFixedHeight(24)
-        self.btn_fit.setStyleSheet("padding: 2px 6px;")
         self.btn_fit.setToolTip("Reset schematic zoom to fit (100%)")
         self.btn_fit.clicked.connect(lambda: self.schematic_view.reset_zoom())
         st_lay.addWidget(self.btn_fit)
 
         self.btn_svg_quick = QPushButton("SVG", self.schematic_toolbar)
-        self.btn_svg_quick.setObjectName("ToolButton")
+        self.btn_svg_quick.setObjectName("PaneActionButton")
         self.btn_svg_quick.setMinimumWidth(42)
         self.btn_svg_quick.setFixedHeight(24)
-        self.btn_svg_quick.setStyleSheet("padding: 2px 6px;")
         self.btn_svg_quick.setToolTip("Export schematic as vector SVG")
         self.btn_svg_quick.clicked.connect(self._on_export_svg)
         st_lay.addWidget(self.btn_svg_quick)
@@ -2961,7 +3229,7 @@ class FilterBenchWindow(QMainWindow):
         top_bar.addWidget(self.schematic_toolbar)
 
         self.btn_max_circuit = QPushButton("⤢", self.circuit_panel)
-        self.btn_max_circuit.setObjectName("ToolButton")
+        self.btn_max_circuit.setObjectName("PaneActionButton")
         self.btn_max_circuit.setFixedSize(26, 24)
         self.btn_max_circuit.setStyleSheet("padding: 0px;")
         self.btn_max_circuit.setToolTip("Expand / restore Circuit & Logs panel")
@@ -2980,7 +3248,7 @@ class FilterBenchWindow(QMainWindow):
         verify_row.addWidget(self.lbl_verify, 1)
         tlay.addLayout(verify_row)
 
-        # Shared LC Realization Variant Switcher (visible on Schematic & BOM tabs)
+        # Shared LC Realization Variant Switcher (stays pinned above circuit_tabs across all 4 tabs so tab positions never shift)
         self.bom_variant_bar = QWidget(self.circuit_panel)
         self.bom_variant_bar.setObjectName("RowWrap")
         bv_lay = QHBoxLayout(self.bom_variant_bar)
@@ -3013,9 +3281,8 @@ class FilterBenchWindow(QMainWindow):
         bv_lay.addStretch(1)
 
         self.btn_reset_bom = QPushButton("Reset BOM", self.bom_variant_bar)
-        self.btn_reset_bom.setObjectName("ToolButton")
+        self.btn_reset_bom.setObjectName("PaneActionButton")
         self.btn_reset_bom.setFixedHeight(24)
-        self.btn_reset_bom.setStyleSheet("padding: 2px 8px;")
         self.btn_reset_bom.setToolTip(
             "Clear stored Discrete Fit / LC Transformed schematic & BOM variants and revert to ABCD Verified"
         )
@@ -3030,6 +3297,9 @@ class FilterBenchWindow(QMainWindow):
         self.circuit_tabs.currentChanged.connect(self._update_circuit_tab_controls)
         self.schematic_view = SchematicWidget(self._pal, self.circuit_tabs)
         self.schematic_view.symbol_clicked.connect(self._on_schematic_symbol_clicked)
+        self._rounded_viewports.append(
+            install_rounded_viewport(self.schematic_view, palette=self._pal, show_border=False)
+        )
         self._register_help(self.schematic_view, "edit_parts")
         self.circuit_tabs.addTab(self.schematic_view, "Schematic")
 
@@ -3037,7 +3307,7 @@ class FilterBenchWindow(QMainWindow):
         self.bom_tab = QWidget(self.circuit_tabs)
         bom_tab = self.bom_tab
         bom_lay = QVBoxLayout(bom_tab)
-        bom_lay.setContentsMargins(6, 6, 6, 6)
+        bom_lay.setContentsMargins(0, 8, 0, 2)
         bom_lay.setSpacing(6)
 
         bom_bar = QHBoxLayout()
@@ -3048,14 +3318,14 @@ class FilterBenchWindow(QMainWindow):
         bom_bar.addWidget(lbl_bhint, 1)
 
         self.btn_copy_bom = QPushButton("Copy CSV", bom_tab)
-        self.btn_copy_bom.setObjectName("ToolButton")
+        self.btn_copy_bom.setObjectName("PaneActionButton")
         self.btn_copy_bom.setFixedHeight(24)
         self.btn_copy_bom.setToolTip("Copy Bill of Materials table as CSV to clipboard")
         self.btn_copy_bom.clicked.connect(self._on_copy_bom_csv)
         bom_bar.addWidget(self.btn_copy_bom)
 
         self.btn_edit_bom = QPushButton("Edit Selected…", bom_tab)
-        self.btn_edit_bom.setObjectName("ToolButton")
+        self.btn_edit_bom.setObjectName("PaneActionButton")
         self.btn_edit_bom.setFixedHeight(24)
         self.btn_edit_bom.clicked.connect(self._on_edit_selected_bom)
         bom_bar.addWidget(self.btn_edit_bom)
@@ -3065,13 +3335,16 @@ class FilterBenchWindow(QMainWindow):
         self.bom_table.setHorizontalHeaderLabels(
             ["RefDes", "Element", "Value", "Q / Loss", "Resonance", "Qty", "Ideal", "Δ / Status"]
         )
+        polish_data_table(
+            self.bom_table,
+            row_height=26,
+            alternating=True,
+            show_vertical_header=False,
+        )
         hdr_bom = self.bom_table.horizontalHeader()
         hdr_bom.setSectionResizeMode(QHeaderView.Interactive)
         hdr_bom.setStretchLastSection(True)
         hdr_bom.setMinimumSectionSize(44)
-        self.bom_table.setWordWrap(False)
-        self.bom_table.setHorizontalScrollMode(QTableWidget.ScrollPerPixel)
-        self.bom_table.verticalHeader().setVisible(False)
         self.bom_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.bom_table.setSelectionMode(QTableWidget.SingleSelection)
         self.bom_table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -3083,7 +3356,7 @@ class FilterBenchWindow(QMainWindow):
         # Tab 3: App Logs & Equivalent CLI Output
         self.logs_tab = QWidget(self.circuit_tabs)
         log_lay = QVBoxLayout(self.logs_tab)
-        log_lay.setContentsMargins(8, 8, 8, 8)
+        log_lay.setContentsMargins(0, 8, 0, 2)
         log_lay.setSpacing(6)
 
         cli_row = QHBoxLayout()
@@ -3100,7 +3373,7 @@ class FilterBenchWindow(QMainWindow):
         cli_row.addWidget(self.cli_cmd_edit, 1)
 
         btn_copy_cli = QPushButton("Copy CLI", self.logs_tab)
-        btn_copy_cli.setObjectName("ToolButton")
+        btn_copy_cli.setObjectName("PaneActionButton")
         btn_copy_cli.setFixedHeight(24)
         btn_copy_cli.clicked.connect(self._copy_cli_command)
         self.btn_copy_cli = btn_copy_cli
@@ -3115,20 +3388,20 @@ class FilterBenchWindow(QMainWindow):
         log_bar.addStretch(1)
 
         btn_copy_log = QPushButton("Copy Log", self.logs_tab)
-        btn_copy_log.setObjectName("ToolButton")
+        btn_copy_log.setObjectName("PaneActionButton")
         btn_copy_log.setFixedHeight(24)
         btn_copy_log.clicked.connect(self._copy_logs)
         self.btn_copy_log = btn_copy_log
         log_bar.addWidget(btn_copy_log)
 
         btn_save_log = QPushButton("Save Log…", self.logs_tab)
-        btn_save_log.setObjectName("ToolButton")
+        btn_save_log.setObjectName("PaneActionButton")
         btn_save_log.setFixedHeight(24)
         btn_save_log.clicked.connect(self._save_logs)
         log_bar.addWidget(btn_save_log)
 
         btn_clear_log = QPushButton("Clear", self.logs_tab)
-        btn_clear_log.setObjectName("ToolButton")
+        btn_clear_log.setObjectName("PaneActionButton")
         btn_clear_log.setFixedHeight(24)
         btn_clear_log.clicked.connect(self._clear_logs)
         log_bar.addWidget(btn_clear_log)
@@ -3146,7 +3419,7 @@ class FilterBenchWindow(QMainWindow):
         # Tab 4: Transfer Function H(s) / H(z) & Pole-Zero Readout (core/tf.py)
         self.tf_tab = QWidget(self.circuit_tabs)
         tf_lay = QVBoxLayout(self.tf_tab)
-        tf_lay.setContentsMargins(8, 8, 8, 8)
+        tf_lay.setContentsMargins(0, 8, 0, 2)
         tf_lay.setSpacing(6)
 
         tf_bar = QHBoxLayout()
@@ -3157,7 +3430,7 @@ class FilterBenchWindow(QMainWindow):
         tf_bar.addWidget(self.lbl_tf_title, 1)
 
         btn_copy_tf = QPushButton("Copy TF", self.tf_tab)
-        btn_copy_tf.setObjectName("ToolButton")
+        btn_copy_tf.setObjectName("PaneActionButton")
         btn_copy_tf.setFixedHeight(24)
         btn_copy_tf.clicked.connect(self._copy_tf)
         self.btn_copy_tf = btn_copy_tf
@@ -3181,8 +3454,8 @@ class FilterBenchWindow(QMainWindow):
         self.chart_panel.setObjectName("WorkPane")
         self.chart_panel.setMinimumWidth(310)
         blay = QVBoxLayout(self.chart_panel)
-        blay.setContentsMargins(8, 6, 8, 8)
-        blay.setSpacing(6)
+        blay.setContentsMargins(10, 8, 10, 8)
+        blay.setSpacing(5)
 
         chart_head = QHBoxLayout()
         chart_head.setContentsMargins(2, 0, 2, 0)
@@ -3192,17 +3465,26 @@ class FilterBenchWindow(QMainWindow):
         chart_head.addWidget(lbl_ch)
         chart_head.addStretch(1)
 
-        self.btn_pin_compare = QPushButton("Pin Compare", self.chart_panel)
-        self.btn_pin_compare.setObjectName("ToolButton")
-        self.btn_pin_compare.setFixedHeight(24)
-        self.btn_pin_compare.setToolTip("Pin current filter response as a dashed reference overlay to compare against other designs")
-        self.btn_pin_compare.clicked.connect(self.pin_compare_overlay)
-        self._register_help(self.btn_pin_compare, "compare")
-        chart_head.addWidget(self.btn_pin_compare)
+        self.btn_export_chart = QPushButton("Export", self.chart_panel)
+        self.btn_export_chart.setObjectName("PaneMenuButton")
+        self.btn_export_chart.setFixedHeight(24)
+        self.btn_export_chart.setToolTip("Export active chart image (PNG/SVG), copy to clipboard, or export chart data")
+        self._chart_export_menu = polish_menu_popup(QMenu(self.btn_export_chart))
+        self.btn_export_chart.setMenu(self._chart_export_menu)
+        chart_head.addWidget(self.btn_export_chart)
+
+        self.btn_detach_charts = QPushButton("Detach", self.chart_panel)
+        self.btn_detach_charts.setObjectName("PaneActionButton")
+        self.btn_detach_charts.setCheckable(True)
+        self.btn_detach_charts.setFixedHeight(24)
+        self.btn_detach_charts.setToolTip("Detach Charts panel into a separate window for multi-monitor workflows")
+        self.btn_detach_charts.clicked.connect(lambda _c=False: self.toggle_chart_detached())
+        chart_head.addWidget(self.btn_detach_charts)
 
         self.btn_max_charts = QPushButton("⤢", self.chart_panel)
-        self.btn_max_charts.setObjectName("ToolButton")
+        self.btn_max_charts.setObjectName("PaneActionButton")
         self.btn_max_charts.setFixedSize(26, 24)
+        self.btn_max_charts.setStyleSheet("padding: 0px;")
         self.btn_max_charts.setToolTip("Expand / restore Charts panel")
         self.btn_max_charts.clicked.connect(lambda: self._toggle_panel_maximize("charts_only"))
         chart_head.addWidget(self.btn_max_charts)
@@ -3211,7 +3493,7 @@ class FilterBenchWindow(QMainWindow):
         overlay_bar = QFrame(self.chart_panel)
         overlay_bar.setObjectName("OverlayBar")
         olay = QHBoxLayout(overlay_bar)
-        olay.setContentsMargins(8, 4, 8, 4)
+        olay.setContentsMargins(2, 2, 2, 2)
         olay.setSpacing(8)
 
         self.ck_base = BlueCheckBox("Base", palette=self._pal)
@@ -3243,7 +3525,7 @@ class FilterBenchWindow(QMainWindow):
         span_bar = QFrame(self.chart_panel)
         span_bar.setObjectName("OverlayBar")
         sp_lay = QHBoxLayout(span_bar)
-        sp_lay.setContentsMargins(8, 3, 8, 3)
+        sp_lay.setContentsMargins(2, 2, 2, 2)
         sp_lay.setSpacing(6)
 
         self.ck_auto_span = BlueCheckBox("Auto Span", palette=self._pal)
@@ -3299,9 +3581,8 @@ class FilterBenchWindow(QMainWindow):
         self.lbl_s2p_overlay.setObjectName("VerifyBadge")
         s2p_lay.addWidget(self.lbl_s2p_overlay, 1)
         self.btn_clear_s2p = QPushButton("Clear ✕", self.s2p_chip)
-        self.btn_clear_s2p.setObjectName("ToolButton")
+        self.btn_clear_s2p.setObjectName("PaneActionButton")
         self.btn_clear_s2p.setFixedHeight(22)
-        self.btn_clear_s2p.setStyleSheet("padding: 0px 8px;")
         self.btn_clear_s2p.setToolTip("Clear Touchstone .s2p overlay")
         self.btn_clear_s2p.clicked.connect(self.clear_touchstone_overlay)
         s2p_lay.addWidget(self.btn_clear_s2p, 0)
@@ -3312,15 +3593,14 @@ class FilterBenchWindow(QMainWindow):
         self.compare_chip = QFrame(self.chart_panel)
         self.compare_chip.setObjectName("OverlayBar")
         cmp_lay = QHBoxLayout(self.compare_chip)
-        cmp_lay.setContentsMargins(8, 3, 6, 3)
+        cmp_lay.setContentsMargins(2, 2, 2, 2)
         cmp_lay.setSpacing(6)
         self.lbl_compare_overlay = QLabel("", self.compare_chip)
         self.lbl_compare_overlay.setObjectName("VerifyBadge")
         cmp_lay.addWidget(self.lbl_compare_overlay, 1)
         self.btn_clear_compare = QPushButton("Clear ✕", self.compare_chip)
-        self.btn_clear_compare.setObjectName("ToolButton")
+        self.btn_clear_compare.setObjectName("PaneActionButton")
         self.btn_clear_compare.setFixedHeight(22)
-        self.btn_clear_compare.setStyleSheet("padding: 0px 8px;")
         self.btn_clear_compare.setToolTip("Clear pinned Filter-vs-Filter comparison overlay")
         self.btn_clear_compare.clicked.connect(self.clear_compare_overlay)
         cmp_lay.addWidget(self.btn_clear_compare, 0)
@@ -3332,7 +3612,7 @@ class FilterBenchWindow(QMainWindow):
         self.info_zone.setObjectName("ChartSummaryZone")
         self.info_zone.setProperty("state", "normal")
         iz_lay = QVBoxLayout(self.info_zone)
-        iz_lay.setContentsMargins(12, 8, 12, 8)
+        iz_lay.setContentsMargins(10, 7, 10, 7)
         iz_lay.setSpacing(2)
         self.lbl_info = QLabel(tr("Ready.", self._language), self.info_zone)
         self.lbl_info.setObjectName("ChartSummaryLabel")
@@ -3341,7 +3621,7 @@ class FilterBenchWindow(QMainWindow):
         self.lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         iz_lay.addWidget(self.lbl_info)
         blay.addWidget(self.info_zone)
-        blay.addSpacing(3)
+        blay.addSpacing(2)
 
         self.tabs = QTabWidget(self.chart_panel)
         self.canvases: dict[str, PlotCanvas] = {
@@ -3351,25 +3631,20 @@ class FilterBenchWindow(QMainWindow):
             "pz": PlotCanvas(self._pal, language=self._language),
             "time": PlotCanvas(self._pal, language=self._language),
         }
+        for _cv in self.canvases.values():
+            self._rounded_viewports.append(
+                install_rounded_viewport(_cv, palette=self._pal, show_border=False)
+            )
+            _cv.pins_changed.connect(lambda _n: self._sync_chart_toolbar_state())
+            _cv.view_changed.connect(lambda _z: self._sync_chart_toolbar_state())
 
-        bode_tab = QWidget(self.tabs)
-        bode_lay = QVBoxLayout(bode_tab)
-        bode_lay.setContentsMargins(6, 6, 6, 6)
-        bode_lay.setSpacing(6)
+        # Shared single-row on-chart control bar (adapts cleanly if squeezed narrow)
+        self._chart_ctrl_widget = _ChartControlBar(self.tabs)
 
-        bode_bar = QFrame(bode_tab)
-        bode_bar.setObjectName("BodeViewBar")
-        bv_lay = QHBoxLayout(bode_bar)
-        bv_lay.setContentsMargins(8, 3, 8, 3)
-        bv_lay.setSpacing(6)
-
-        lbl_bv = QLabel("Bode:", bode_bar)
-        lbl_bv.setObjectName("MutedLabel")
-        bv_lay.addWidget(lbl_bv)
-
-        bode_seg = QFrame(bode_bar)
-        bode_seg.setObjectName("SegTrack")
-        bs_lay = QHBoxLayout(bode_seg)
+        # Bode subplot view switcher (shown on Bode tab only)
+        self._bode_seg = QFrame(self._chart_ctrl_widget)
+        self._bode_seg.setObjectName("SegTrack")
+        bs_lay = QHBoxLayout(self._bode_seg)
         bs_lay.setContentsMargins(2, 2, 2, 2)
         bs_lay.setSpacing(2)
 
@@ -3382,10 +3657,11 @@ class FilterBenchWindow(QMainWindow):
             ("phase", "Phase", "Show unwrapped Phase at full pane height"),
             ("gd", "Delay", "Show Group Delay at full pane height"),
         ):
-            btn = QPushButton(label, bode_seg)
+            btn = QPushButton(label, self._bode_seg)
             btn.setObjectName("SegButton")
             btn.setCheckable(True)
             btn.setFixedHeight(22)
+            btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             btn.setToolTip(tip)
             btn.clicked.connect(lambda _c=False, k=key: self._set_bode_view(k))
             self._register_help(btn, "bode_view")
@@ -3393,9 +3669,36 @@ class FilterBenchWindow(QMainWindow):
             self._bode_buttons[key] = btn
             bs_lay.addWidget(btn)
 
-        bv_lay.addWidget(bode_seg)
-        bv_lay.addStretch(1)
+        # Time & Ringing subplot view switcher (shown on Time & Ringing tab only)
+        self._time_seg = QFrame(self._chart_ctrl_widget)
+        self._time_seg.setObjectName("SegTrack")
+        ts_lay = QHBoxLayout(self._time_seg)
+        ts_lay.setContentsMargins(2, 2, 2, 2)
+        ts_lay.setSpacing(2)
+
+        self._time_group = QButtonGroup(self)
+        self._time_group.setExclusive(True)
+        self._time_buttons: dict[str, QPushButton] = {}
+        for key, label, tip in (
+            ("all", "All", "Show Step Response and Impulse / Ringing stacked together"),
+            ("step", "Step", "Show Step Response at full pane height"),
+            ("impulse", "Impulse", "Show Impulse / Filter Ringing at full pane height"),
+        ):
+            btn = QPushButton(label, self._time_seg)
+            btn.setObjectName("SegButton")
+            btn.setCheckable(True)
+            btn.setFixedHeight(22)
+            btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _c=False, k=key: self._set_time_view(k))
+            self._register_help(btn, "bode_view")
+            self._time_group.addButton(btn)
+            self._time_buttons[key] = btn
+            ts_lay.addWidget(btn)
+        self._time_seg.setVisible(False)
+
         self.ck_clip_gd = BlueCheckBox("Clip GD", palette=self._pal)
+        self.ck_clip_gd.setParent(self._chart_ctrl_widget)
         self.ck_clip_gd.setChecked(True)
         self.ck_clip_gd.setToolTip(
             "Clip deep negative finite-Q group-delay spikes at transmission zeros so the passband stays readable "
@@ -3403,15 +3706,74 @@ class FilterBenchWindow(QMainWindow):
         )
         self._themed_toggles.append(self.ck_clip_gd)
         self.ck_clip_gd.toggled.connect(self._on_overlay_toggled)
-        bv_lay.addWidget(self.ck_clip_gd)
-        bode_lay.addWidget(bode_bar)
-        bode_lay.addWidget(self.canvases["bode"], 1)
 
-        self.tabs.addTab(bode_tab, "Bode")
-        self.tabs.addTab(self.canvases["smith"], "Smith")
-        self.tabs.addTab(self.canvases["polar"], "Polar")
-        self.tabs.addTab(self.canvases["pz"], "P-Z / Taps")
-        self.tabs.addTab(self.canvases["time"], "Time && Ringing")
+        self.btn_pin_compare = QPushButton("Pin Compare", self._chart_ctrl_widget)
+        self.btn_pin_compare.setObjectName("PaneActionButton")
+        self.btn_pin_compare.setFixedHeight(22)
+        self.btn_pin_compare.setToolTip("Pin current filter response as a dashed reference overlay to compare against other designs")
+        self.btn_pin_compare.clicked.connect(self.pin_compare_overlay)
+        self._register_help(self.btn_pin_compare, "compare")
+
+        self.btn_chart_clear_pins = QPushButton("Clear Pins", self._chart_ctrl_widget)
+        self.btn_chart_clear_pins.setObjectName("ToolButton")
+        self.btn_chart_clear_pins.setFixedHeight(22)
+        self.btn_chart_clear_pins.setEnabled(False)
+        self.btn_chart_clear_pins.setToolTip("Clear all pinned points on the active chart (Esc / Right-click)")
+        self.btn_chart_clear_pins.clicked.connect(lambda: self._active_chart_canvas().clear_pins())
+
+        self.btn_chart_zoom_out = QPushButton("−", self._chart_ctrl_widget)
+        self.btn_chart_zoom_out.setObjectName("PaneActionButton")
+        self.btn_chart_zoom_out.setFixedSize(22, 22)
+        self.btn_chart_zoom_out.setStyleSheet("padding: 0px;")
+        self.btn_chart_zoom_out.setToolTip("Zoom out active chart (-)")
+        self.btn_chart_zoom_out.clicked.connect(lambda: self._active_chart_canvas().zoom_out())
+
+        self.btn_chart_zoom_in = QPushButton("+", self._chart_ctrl_widget)
+        self.btn_chart_zoom_in.setObjectName("PaneActionButton")
+        self.btn_chart_zoom_in.setFixedSize(22, 22)
+        self.btn_chart_zoom_in.setStyleSheet("padding: 0px;")
+        self.btn_chart_zoom_in.setToolTip("Zoom in active chart (+)")
+        self.btn_chart_zoom_in.clicked.connect(lambda: self._active_chart_canvas().zoom_in())
+
+        self.btn_chart_fit = QPushButton("Fit", self._chart_ctrl_widget)
+        self.btn_chart_fit.setObjectName("PaneActionButton")
+        self.btn_chart_fit.setMinimumWidth(38)
+        self.btn_chart_fit.setFixedHeight(22)
+        self.btn_chart_fit.setToolTip("Reset chart zoom and pan (R / Double-click)")
+        self.btn_chart_fit.clicked.connect(lambda: self._active_chart_canvas().reset_view())
+
+        self._chart_ctrl_widget.set_groups(
+            view_widgets=[self._bode_seg, self._time_seg, self.ck_clip_gd],
+            compare_widget=self.btn_pin_compare,
+            right_widgets=[
+                self.btn_chart_clear_pins,
+                self.btn_chart_zoom_out,
+                self.btn_chart_zoom_in,
+                self.btn_chart_fit,
+            ],
+        )
+
+        self._chart_ctrl_hosts: dict[str, QVBoxLayout] = {}
+
+        def _wrap_chart_tab(tab_key: str, canvas: PlotCanvas) -> QWidget:
+            page = QWidget(self.tabs)
+            play = QVBoxLayout(page)
+            play.setContentsMargins(0, 3, 0, 0)
+            play.setSpacing(2)
+            slot = QVBoxLayout()
+            slot.setContentsMargins(0, 0, 0, 0)
+            slot.setSpacing(0)
+            self._chart_ctrl_hosts[tab_key] = slot
+            play.addLayout(slot)
+            play.addWidget(canvas, 1)
+            return page
+
+        self.tabs.addTab(_wrap_chart_tab("bode", self.canvases["bode"]), "Bode")
+        self.tabs.addTab(_wrap_chart_tab("smith", self.canvases["smith"]), "Smith")
+        self.tabs.addTab(_wrap_chart_tab("polar", self.canvases["polar"]), "Polar")
+        self.tabs.addTab(_wrap_chart_tab("pz", self.canvases["pz"]), "P-Z / Taps")
+        self.tabs.addTab(_wrap_chart_tab("time", self.canvases["time"]), "Time && Ringing")
+        self._mount_chart_controls("bode")
         # Live cursor tracking renders directly inside each chart window (not bottom status bar)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         blay.addWidget(self.tabs, 1)
@@ -3424,60 +3786,81 @@ class FilterBenchWindow(QMainWindow):
         self.work_splitter.addWidget(self.chart_panel)
         self.main_splitter.addWidget(self.work_splitter)
 
-        # ---- Pane 2: Right-Side IDE Context Help Sidebar ----
+        # ---- Pane 2: Right-Side IDE Sidebar (Context Help | AI Copilot) ----
         self.right_pane = QFrame(self.main_splitter)
         self.right_pane.setObjectName("RightSidePane")
-        self.right_pane.setMinimumWidth(220)
+        self.right_pane.setMinimumWidth(236)
         rp_lay = QVBoxLayout(self.right_pane)
-        rp_lay.setContentsMargins(8, 8, 8, 8)
+        rp_lay.setContentsMargins(10, 8, 10, 8)
         rp_lay.setSpacing(8)
 
         rp_head = QHBoxLayout()
         rp_head.setSpacing(6)
-        lbl_rp = QLabel("CONTEXT HELP", self.right_pane)
-        lbl_rp.setObjectName("PaneTitle")
-        rp_head.addWidget(lbl_rp, 1)
+        self.lbl_rp_title = QLabel("CONTEXT HELP", self.right_pane)
+        self.lbl_rp_title.setObjectName("PaneTitle")
+        rp_head.addWidget(self.lbl_rp_title, 1)
 
         btn_rp_hide = QPushButton("×", self.right_pane)
         btn_rp_hide.setObjectName("ToolButton")
         btn_rp_hide.setFixedSize(22, 22)
+        btn_rp_hide.setStyleSheet("padding: 0px;")
         btn_rp_hide.setToolTip("Hide Right Context Help Pane (Shift+F1)")
         btn_rp_hide.clicked.connect(lambda: self.btn_context_help.setChecked(False))
         rp_head.addWidget(btn_rp_hide)
         rp_lay.addLayout(rp_head)
 
-        self.context_help_card = QFrame(self.right_pane)
+        self.right_stack = QStackedWidget(self.right_pane)
+        self.right_stack.setContentsMargins(0, 0, 0, 0)
+
+        # Page 0: Context Help
+        self._right_help_page = QWidget(self.right_stack)
+        self._right_help_page.setObjectName("RowWrap")
+        help_page_lay = QVBoxLayout(self._right_help_page)
+        help_page_lay.setContentsMargins(0, 0, 0, 0)
+        help_page_lay.setSpacing(8)
+
+        self.context_help_card = QFrame(self._right_help_page)
         self.context_help_card.setObjectName("ContextHelpCard")
         ch_lay = QVBoxLayout(self.context_help_card)
-        ch_lay.setContentsMargins(10, 10, 10, 10)
+        ch_lay.setContentsMargins(0, 2, 0, 2)
         ch_lay.setSpacing(8)
-
-        self.lbl_ctx_title = QLabel("CONTEXT HELP · Filter Domain", self.context_help_card)
-        self.lbl_ctx_title.setObjectName("PaneTitle")
-        self.lbl_ctx_title.setWordWrap(True)
-        ch_lay.addWidget(self.lbl_ctx_title)
 
         ctx_scroll = QScrollArea(self.context_help_card)
         ctx_scroll.setWidgetResizable(True)
         ctx_scroll.setFrameShape(QFrame.NoFrame)
-        self.lbl_context_help = QLabel(self.context_help_card)
+        ctx_inner = QWidget(ctx_scroll)
+        ctx_inner.setObjectName("RowWrap")
+        ctx_inner_lay = QVBoxLayout(ctx_inner)
+        ctx_inner_lay.setContentsMargins(0, 2, 2, 2)
+        ctx_inner_lay.setSpacing(6)
+
+        self.lbl_ctx_title = QLabel("CONTEXT HELP · Filter Domain", ctx_inner)
+        self.lbl_ctx_title.setObjectName("ContextHelpTitle")
+        self.lbl_ctx_title.setWordWrap(True)
+        self.lbl_ctx_title.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.lbl_ctx_title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        ctx_inner_lay.addWidget(self.lbl_ctx_title)
+
+        self.lbl_context_help = QLabel(ctx_inner)
         self.lbl_context_help.setWordWrap(True)
         self.lbl_context_help.setTextFormat(Qt.RichText)
         self.lbl_context_help.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        ctx_scroll.setWidget(self.lbl_context_help)
+        ctx_inner_lay.addWidget(self.lbl_context_help)
+        ctx_inner_lay.addStretch(1)
+        ctx_scroll.setWidget(ctx_inner)
         ch_lay.addWidget(ctx_scroll, 1)
 
         self.btn_ctx_docs = QPushButton("Open in Documentation →", self.context_help_card)
-        self.btn_ctx_docs.setObjectName("ToolButton")
+        self.btn_ctx_docs.setObjectName("PaneActionButton")
         self.btn_ctx_docs.setFixedHeight(26)
         self.btn_ctx_docs.clicked.connect(self._open_context_in_docs)
         ch_lay.addWidget(self.btn_ctx_docs)
-        rp_lay.addWidget(self.context_help_card, 1)
+        help_page_lay.addWidget(self.context_help_card, 1)
 
-        # Quick-topic reference pills in right sidebar
-        topics_box = QGroupBox("QUICK TOPICS", self.right_pane)
+        # Quick-topic reference pills in right sidebar (compact non-clipping ChipBtn grid)
+        topics_box = QGroupBox("QUICK TOPICS", self._right_help_page)
         tgrid = QGridLayout(topics_box)
-        tgrid.setContentsMargins(6, 6, 6, 6)
+        tgrid.setContentsMargins(0, 4, 0, 2)
         tgrid.setSpacing(5)
         quick_topics = [
             ("analog_mode", "Topologies"),
@@ -3491,34 +3874,68 @@ class FilterBenchWindow(QMainWindow):
             ("edit_parts", "Edit Parts"),
             ("compare", "Compare/s2p"),
             ("batch", "Batch CLI"),
-            ("export", "SPICE / PDF"),
+            ("ai_copilot", "AI Copilot"),
         ]
         for idx, (tkey, tlabel) in enumerate(quick_topics):
             tb = QPushButton(tlabel, topics_box)
-            tb.setObjectName("ToolButton")
+            tb.setObjectName("ChipBtn")
             tb.setFixedHeight(24)
+            tb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             tb.clicked.connect(lambda _c=False, k=tkey: self.show_context_help(k))
             tgrid.addWidget(tb, idx // 2, idx % 2)
-        rp_lay.addWidget(topics_box)
+        help_page_lay.addWidget(topics_box)
 
-        tip_box = QFrame(self.right_pane)
-        tip_box.setObjectName("OverlayBar")
+        tip_box = QFrame(self._right_help_page)
+        tip_box.setObjectName("HelpTipBox")
         tip_lay = QVBoxLayout(tip_box)
-        tip_lay.setContentsMargins(8, 8, 8, 8)
+        tip_lay.setContentsMargins(0, 8, 0, 2)
         lbl_tip = QLabel(TIPS_HTML_EN, tip_box)
         self.lbl_tip = lbl_tip
         lbl_tip.setObjectName("MutedLabel")
         lbl_tip.setWordWrap(True)
         lbl_tip.setTextFormat(Qt.RichText)
         tip_lay.addWidget(lbl_tip)
-        rp_lay.addWidget(tip_box)
+        help_page_lay.addWidget(tip_box)
+        self.right_stack.addWidget(self._right_help_page)
+
+        # Page 1: Internal AI Copilot Panel
+        if self._settings_path is not None and self._settings_path != default_settings_path():
+            _tstore = ThreadStore(self._settings_path.parent / "ai_threads")
+        elif self._settings_path is None and os.environ.get("PYTEST_CURRENT_TEST"):
+            _tstore = ThreadStore(Path(tempfile.mkdtemp(prefix="fb_ai_threads_")))
+        else:
+            _tstore = ThreadStore()
+        self.copilot_panel = CopilotPanelWidget(
+            self.right_stack,
+            palette=self._pal,
+            lang=self._language,
+            thread_store=_tstore,
+            opencode_json=self._settings.ai_opencode_config,
+            active_model=self._settings.ai_active_model,
+            reasoning_effort=self._settings.ai_reasoning_effort,
+            max_steps=self._settings.ai_max_steps,
+            workspace_dir=self._settings.ai_workspace_dir,
+            permissions=self._settings.ai_permissions,
+            project_provider=self._copilot_project_provider,
+        )
+        self.copilot_panel.document_mutated.connect(self._on_copilot_document_mutated)
+        self.copilot_panel.open_settings_requested.connect(
+            lambda: self.open_settings(scroll_to_ai=True)
+        )
+        self.copilot_panel.active_model_changed.connect(self._on_copilot_model_changed)
+        self.copilot_panel.effort_changed.connect(self._on_copilot_effort_changed)
+        self.copilot_panel.workspace_dir_changed.connect(self._on_copilot_workspace_changed)
+        self.copilot_panel.permissions_changed.connect(self._on_copilot_permissions_changed)
+        self.right_stack.addWidget(self.copilot_panel)
+
+        rp_lay.addWidget(self.right_stack, 1)
 
         self.main_splitter.addWidget(self.right_pane)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([340, 855, 225])
-        self.work_splitter.setSizes([390, 465])
+        self.main_splitter.setSizes([354, 842, 244])
+        self.work_splitter.setSizes([390, 466])
 
         # Status bar (stays empty at startup; updated on cursor/export/project I/O)
         self.statusBar().showMessage("")
@@ -3602,6 +4019,12 @@ class FilterBenchWindow(QMainWindow):
         )
 
     def _register_help(self, widget: QWidget, key: str) -> None:
+        """Bind ``widget`` hover/focus to the Right Context Help sidebar (EMFieldBench layout).
+
+        Long explanatory HTML essays live exclusively in the Context Help sidebar
+        and ``whatsThis`` — popup tooltips stay compact, single-line, and never
+        clobber interactive canvas/element tooltips.
+        """
         tip = HELP.get(key, "")
         targets: list[QWidget] = [widget]
         if isinstance(widget, _UnitSpinBox):
@@ -3615,7 +4038,6 @@ class FilterBenchWindow(QMainWindow):
                 targets.append(le)
         for t in targets:
             if tip:
-                t.setToolTip(tip)
                 t.setWhatsThis(tip)
             self._help_widgets[t] = key
             t.installEventFilter(self)
@@ -4483,6 +4905,7 @@ class FilterBenchWindow(QMainWindow):
             body = HELP[key]
             prefix = "CONTEXT HELP"
         self.lbl_ctx_title.setText(f"{prefix} · {title}")
+        self.lbl_ctx_title.updateGeometry()
         self.lbl_context_help.setText(body)
 
     def _refresh_chrome_icons(self) -> None:
@@ -4511,7 +4934,144 @@ class FilterBenchWindow(QMainWindow):
         self._mark_dirty()
 
     def _toggle_context_help(self) -> None:
+        if self.btn_context_help.isChecked() and self._right_panel_mode != "help":
+            self.set_right_panel_mode("help", show_pane=True, persist=False)
+            return
         self.btn_context_help.setChecked(not self.btn_context_help.isChecked())
+
+    def _update_right_pane_title(self) -> None:
+        if not hasattr(self, "lbl_rp_title"):
+            return
+        key = "AI COPILOT" if self._right_panel_mode == "copilot" else "CONTEXT HELP"
+        self.lbl_rp_title.setText(tr(key, self._language))
+
+    def _ensure_copilot_pane_width(self) -> None:
+        if self._right_panel_mode != "copilot" or not self.btn_context_help.isChecked():
+            return
+        sizes = self.main_splitter.sizes()
+        if len(sizes) == 3 and sizes[2] < 340 and sum(sizes) >= 900:
+            target_w = min(380, max(340, int(sum(sizes) * 0.27)))
+            delta = target_w - sizes[2]
+            if sizes[1] - delta >= 380:
+                self.main_splitter.setSizes([sizes[0], sizes[1] - delta, target_w])
+
+    def set_right_panel_mode(
+        self, mode: str, *, show_pane: bool = True, persist: bool = False
+    ) -> None:
+        """Switch right sidebar between ``'help'`` (Context Help) and ``'copilot'`` (AI Copilot)."""
+        norm = "copilot" if str(mode or "").strip().lower() == "copilot" else "help"
+        self._right_panel_mode = norm
+        if hasattr(self, "right_stack"):
+            self.right_stack.setCurrentIndex(1 if norm == "copilot" else 0)
+        self._update_right_pane_title()
+        if show_pane and not self.btn_context_help.isChecked():
+            self.btn_context_help.setChecked(True)
+        if norm == "copilot" and self.btn_context_help.isChecked():
+            self._ensure_copilot_pane_width()
+            QTimer.singleShot(0, self._ensure_copilot_pane_width)
+        self._refresh_chrome_icons()
+        if persist and self._settings.right_panel_mode != norm:
+            self._settings = _dc_replace(self._settings, right_panel_mode=norm).normalized()
+            if self._settings_path is not None:
+                try:
+                    save_settings(self._settings, self._settings_path)
+                except OSError:
+                    pass
+            if self._settings_dialog is not None and not self._settings_dialog._loading:
+                self._settings_dialog.load_from_settings(self._settings)
+
+    def _on_copilot_toolbar_clicked(self) -> None:
+        if self.btn_context_help.isChecked() and self._right_panel_mode == "copilot":
+            self.btn_context_help.setChecked(False)
+            return
+        self.set_right_panel_mode("copilot", show_pane=True, persist=False)
+        if hasattr(self, "copilot_panel"):
+            self.copilot_panel.input_edit.setFocus()
+
+    def _toggle_ai_copilot(self) -> None:
+        self._on_copilot_toolbar_clicked()
+
+    def _copilot_active_summary(self) -> str:
+        """Return a concise single-line summary of the active workbench filter for Copilot."""
+        parts: list[str] = []
+        if self._project_path is not None:
+            parts.append(self._project_path.name)
+        st = self._last_state
+        if isinstance(st, dict):
+            dom = str(st.get("domain") or "")
+            if dom == "analog" and self._last_spec is not None:
+                sp = self._last_spec
+                fc_str = format_si(sp.cutoff_hz, "Hz", 3)
+                if sp.cutoff2_hz:
+                    fc_str = f"{fc_str}–{format_si(sp.cutoff2_hz, 'Hz', 3)}"
+                r0_val = float(self.sp_r0.value())
+                parts.append(
+                    f"{sp.approx.value.title()} {sp.ftype.value.upper()} N={sp.order} · {fc_str} · R0={r0_val:g} Ω"
+                )
+            elif dom in ("iir", "fir") and st.get("dig") is not None:
+                parts.append(st["dig"].describe())
+        return " · ".join(parts)
+
+    def _update_copilot_context(self) -> None:
+        if hasattr(self, "copilot_panel"):
+            self.copilot_panel.set_active_context(self._copilot_active_summary())
+
+    def _copilot_project_provider(self) -> tuple[str | None, str]:
+        """Provide the active project path (snapshotting unsaved edits into thread folder) + summary."""
+        summary = self._copilot_active_summary()
+        if (
+            self._project_path is not None
+            and not self._project_dirty
+            and self._project_path.exists()
+        ):
+            return str(self._project_path), summary
+        try:
+            proj = self.export_project()
+            art_dir = self.copilot_panel.current_thread_artifacts_dir(create=True)
+            snap_path = art_dir / f"active_filter{PROJECT_EXTENSION}"
+            saved = save_project(proj, snap_path)
+            return str(saved), summary
+        except Exception:
+            return (str(self._project_path) if self._project_path else None), summary
+
+    def _on_copilot_document_mutated(self, path_str: str, reason: str) -> None:
+        """Reload a filter project created/updated by AI Copilot directly into the workbench."""
+        p = Path(path_str)
+        if not p.exists() or not p.is_file():
+            return
+        if is_ftr_path(p):
+            self.import_ftr_file(p)
+            return
+        if not (p.name.endswith(PROJECT_EXTENSION) or p.suffix.lower() == ".json"):
+            return
+        try:
+            proj = load_project(p)
+        except ProjectFileError:
+            return
+        # Preserve active UI chrome (theme, layout, open Copilot sidebar)
+        proj.ui_state["theme"] = self._pal["name"]
+        proj.ui_state["layout"] = self._layout_mode
+        proj.ui_state["left_pane_visible"] = self.btn_toggle_left.isChecked()
+        proj.ui_state["context_help_visible"] = self.btn_context_help.isChecked()
+        self.apply_project(proj, path=p)
+        self._record_undo_step(f"AI: {reason or p.name}")
+        self._append_log("AI", f"Copilot loaded filter project '{proj.name}' from {p}")
+        self.show_toast(tr_fmt("AI updated filter · {name}", self._language, name=p.name))
+
+    def _on_copilot_model_changed(self, model_key: str) -> None:
+        if model_key != self._settings.ai_active_model:
+            self.apply_settings(_dc_replace(self._settings, ai_active_model=model_key))
+
+    def _on_copilot_effort_changed(self, effort: str) -> None:
+        if effort != self._settings.ai_reasoning_effort:
+            self.apply_settings(_dc_replace(self._settings, ai_reasoning_effort=effort))
+
+    def _on_copilot_workspace_changed(self, path_str: str) -> None:
+        if path_str != self._settings.ai_workspace_dir:
+            self.apply_settings(_dc_replace(self._settings, ai_workspace_dir=path_str))
+
+    def _on_copilot_permissions_changed(self, perms: dict) -> None:
+        self.apply_settings(_dc_replace(self._settings, ai_permissions=dict(perms)))
 
     def _open_context_in_docs(self) -> None:
         tab_key = HELP_DOCS_TAB.get(self._context_topic, "overview")
@@ -5091,6 +5651,8 @@ class FilterBenchWindow(QMainWindow):
     def _set_layout_mode(self, mode: str, *, mark_dirty: bool = True) -> None:
         if mode not in ("side_by_side", "stacked", "circuit_only", "charts_only"):
             mode = "side_by_side"
+        if self._chart_detached and mode in ("side_by_side", "stacked", "charts_only"):
+            self.set_chart_detached(False, restore_layout=False)
         self._layout_mode = mode
         if mode in ("side_by_side", "stacked"):
             self._prev_split_layout = mode
@@ -5110,7 +5672,8 @@ class FilterBenchWindow(QMainWindow):
             self.work_splitter.setSizes([235, 595])
         elif mode == "circuit_only":
             self.circuit_panel.setVisible(True)
-            self.chart_panel.setVisible(False)
+            if not self._chart_detached:
+                self.chart_panel.setVisible(False)
         elif mode == "charts_only":
             self.circuit_panel.setVisible(False)
             self.chart_panel.setVisible(True)
@@ -5121,10 +5684,62 @@ class FilterBenchWindow(QMainWindow):
             self._mark_dirty()
 
     def _toggle_panel_maximize(self, target_mode: str) -> None:
+        if target_mode == "charts_only" and self._chart_detached and self._chart_window is not None:
+            self._chart_window._toggle_fullscreen()
+            return
         if self._layout_mode == target_mode:
             self._set_layout_mode(self._prev_split_layout)
         else:
             self._set_layout_mode(target_mode)
+
+    def toggle_chart_detached(self) -> None:
+        """Detach the Charts panel into a separate window or re-dock it back into the workbench."""
+        self.set_chart_detached(not self._chart_detached)
+
+    def set_chart_detached(self, detached: bool, *, restore_layout: bool = True) -> None:
+        """Move ``self.chart_panel`` to/from a top-level multi-monitor window cleanly."""
+        detached = bool(detached)
+        if detached == self._chart_detached:
+            if detached and self._chart_window is not None:
+                self._chart_window.raise_()
+                self._chart_window.activateWindow()
+            return
+
+        if detached:
+            self._pre_detach_layout = (
+                "side_by_side" if self._layout_mode == "charts_only" else self._layout_mode
+            )
+            if self._chart_window is None:
+                cw = _DetachedChartWindow(self)
+                cw.setStyleSheet(build_qss(self._pal))
+                self._chart_window = cw
+            else:
+                cw = self._chart_window
+                cw.setStyleSheet(build_qss(self._pal))
+                cw.setWindowTitle(tr("FilterBench — Charts & Analysis", self._language))
+            self._chart_detached = True
+            self.chart_panel.setParent(cw)
+            cw.lay.addWidget(self.chart_panel)
+            self.chart_panel.setVisible(True)
+            self.circuit_panel.setVisible(True)
+            cw.show()
+            cw.raise_()
+            cw.activateWindow()
+        else:
+            self._chart_detached = False
+            cw = self._chart_window
+            if cw is not None:
+                cw.lay.removeWidget(self.chart_panel)
+                cw._closing_programmatically = True
+                try:
+                    cw.hide()
+                finally:
+                    cw._closing_programmatically = False
+            self.work_splitter.addWidget(self.chart_panel)
+            self.chart_panel.setVisible(True)
+            if restore_layout:
+                self._set_layout_mode(self._pre_detach_layout, mark_dirty=False)
+        self._sync_chart_toolbar_state()
 
     def _set_bode_view(self, view_mode: str, *, redraw: bool = True, mark_dirty: bool = True) -> None:
         if view_mode not in ("all", "mag", "phase", "gd"):
@@ -5132,6 +5747,17 @@ class FilterBenchWindow(QMainWindow):
         self._bode_view = view_mode
         if view_mode in self._bode_buttons:
             self._bode_buttons[view_mode].setChecked(True)
+        if mark_dirty:
+            self._mark_dirty()
+        if redraw and self._last_state is not None:
+            self._redraw_plots()
+
+    def _set_time_view(self, view_mode: str, *, redraw: bool = True, mark_dirty: bool = True) -> None:
+        if view_mode not in ("all", "step", "impulse"):
+            view_mode = "all"
+        self._time_view = view_mode
+        if view_mode in self._time_buttons:
+            self._time_buttons[view_mode].setChecked(True)
         if mark_dirty:
             self._mark_dirty()
         if redraw and self._last_state is not None:
@@ -5454,15 +6080,14 @@ class FilterBenchWindow(QMainWindow):
         return True
 
     def _update_circuit_tab_controls(self, _index: int = -1) -> None:
-        """Show schematic zoom/Fit/SVG buttons on Schematic tab and variant bar on Schematic/BOM."""
+        """Show schematic zoom/Fit/SVG buttons on Schematic tab while keeping variant bar pinned."""
         if hasattr(self, "schematic_toolbar") and hasattr(self, "circuit_tabs"):
             cur_w = self.circuit_tabs.currentWidget()
             is_schematic = cur_w is self.schematic_view
             self.schematic_toolbar.setVisible(is_schematic)
             if hasattr(self, "bom_variant_bar"):
                 has_lc = self._last_lc_real is not None and ("base" in self._lc_variants)
-                is_sch_or_bom = is_schematic or (cur_w is getattr(self, "bom_tab", None))
-                self.bom_variant_bar.setVisible(has_lc and is_sch_or_bom)
+                self.bom_variant_bar.setVisible(has_lc)
 
     def _update_window_title(self) -> None:
         star = "*" if self._project_dirty else ""
@@ -5519,6 +6144,18 @@ class FilterBenchWindow(QMainWindow):
                     if self._zero_order is not None
                     else ""
                 ),
+                "fitted_elements": (
+                    [
+                        {
+                            "kind": el.kind,
+                            "value": float(el.value),
+                            "value2": float(el.value2),
+                        }
+                        for el in self._last_lc_real.elements
+                    ]
+                    if (self._active_lc_variant == "fit" and self._last_lc_real is not None)
+                    else None
+                ),
                 "cap_nf": float(self.sp_cap_nf.value()),
                 "active_stage_topo": str(self.cb_active_stage_topo.currentData() or "auto"),
                 "active_eseries_r": self.cb_active_eseries_r.currentData(),
@@ -5535,6 +6172,7 @@ class FilterBenchWindow(QMainWindow):
                 "theme": self._pal["name"],
                 "layout": self._layout_mode,
                 "bode_view": self._bode_view,
+                "time_view": self._time_view,
                 "show_base": bool(self.ck_base.isChecked()),
                 "show_s21": bool(self.ck_s21.isChecked()),
                 "show_s11": bool(self.ck_s11.isChecked()),
@@ -5700,16 +6338,16 @@ class FilterBenchWindow(QMainWindow):
             self.ck_gd.setChecked(bool(ui.get("show_gd", True)))
             self.ck_markers.setChecked(bool(ui.get("show_markers", True)))
             self._set_bode_view(str(ui.get("bode_view", "all")), redraw=False, mark_dirty=False)
+            self._set_time_view(str(ui.get("time_view", "all")), redraw=False, mark_dirty=False)
             self._set_layout_mode(str(ui.get("layout", "side_by_side")), mark_dirty=False)
             self.btn_toggle_left.setChecked(bool(ui.get("left_pane_visible", True)))
             self.btn_context_help.setChecked(bool(ui.get("context_help_visible", True)))
             self.tabs.setCurrentIndex(int(ui.get("active_chart_tab", 0)))
             self.circuit_tabs.setCurrentIndex(int(ui.get("active_circuit_tab", 0)))
 
-            target_pal = get_palette(str(ui.get("theme", "dark")))
-            if target_pal["name"] != self._pal["name"]:
-                self._apply_theme(target_pal)
-
+            # Preserve the user's active application Color Theme from Settings
+            # rather than letting a loaded project's ui_state["theme"] (e.g.
+            # headless AI/MCP default "dark") hijack the workbench theme.
             self._sync_visibility()
         finally:
             self._loading_state = False
@@ -5718,6 +6356,57 @@ class FilterBenchWindow(QMainWindow):
         self._update_window_title()
         self._clear_lc_variants()
         self.on_design()
+        fitted_els = project.params.get("fitted_elements")
+        if (
+            isinstance(fitted_els, list)
+            and self._last_lc_ideal is not None
+            and len(fitted_els) == len(self._last_lc_ideal.elements)
+            and all(
+                isinstance(r, dict) and str(r.get("kind") or "") == el.kind
+                for r, el in zip(fitted_els, self._last_lc_ideal.elements)
+            )
+        ):
+            p = project.params
+            fitted_lad = _dc_replace(
+                self._last_lc_ideal,
+                elements=[
+                    _dc_replace(
+                        el,
+                        value=float(r["value"]),
+                        value2=float(r.get("value2", 0.0) or 0.0),
+                    )
+                    for el, r in zip(self._last_lc_ideal.elements, fitted_els)
+                ],
+            )
+            q_coil = float(p["ql"]) if p.get("use_ql") else None
+            q_cap = float(p["qc"]) if p.get("use_qc") else None
+            if q_coil is not None or q_cap is not None:
+                fitted_lad = with_component_q(
+                    fitted_lad,
+                    q_coil=q_coil,
+                    q_cap=q_cap,
+                    freq_dependent=bool(p.get("q_const", True)),
+                )
+            if p.get("use_parasitics"):
+                dcr = float(p.get("dcr_ohm", 0.0))
+                srf = float(p["srf_hz"]) if p.get("use_srf") else None
+                esl = float(p["esl_h"]) if p.get("use_esl") else 0.0
+                if dcr > 0.0 or srf is not None or esl > 0.0:
+                    fitted_lad = with_parasitics(fitted_lad, dcr_ohm=dcr, srf_hz=srf, esl_h=esl)
+            ser_l = str(p.get("eseries_l") or "exact")
+            ser_c = p.get("eseries_c")
+            badge_s = f"✓ Discrete Fit (L={ser_l}, C={ser_c or 'Opt'})"
+            self._store_lc_variant(
+                "fit",
+                fitted_lad,
+                meta={"source_mode": "fit", "series_l": ser_l, "series_c": ser_c, "badge": badge_s},
+                verify_label="✓ Discrete Fit",
+                tooltip=badge_s,
+                activate=True,
+            )
+            self.switch_lc_variant("fit", show_toast_msg=False)
+            self._project_dirty = False
+            self._update_window_title()
 
     def new_project(self) -> None:
         """Reset workspace to a clean default project."""
@@ -5882,13 +6571,28 @@ class FilterBenchWindow(QMainWindow):
 
     def _apply_theme(self, pal: dict[str, Any]) -> None:
         self._pal = pal
+        sync_app_theme_palette(pal)
         self.setStyleSheet(build_qss(pal))
+        set_global_tooltip_qss(build_tooltip_qss(pal))
+        is_dark = bool(pal.get("is_dark", True))
+        set_global_menu_qss(
+            build_menu_qss(pal),
+            fg=str(pal["text"]),
+            sel_fg=str(pal.get("accent_fg", "#FFFFFF")),
+            dis_fg="#6B7080" if is_dark else "#9EA4B0",
+        )
         self.schematic_view.set_palette(pal)
         for c in self.canvases.values():
             c.set_palette(pal)
         for tog in self._themed_toggles:
             tog.set_palette(pal)
+        for sp in self._hairline_splitters:
+            sp.set_palette(pal)
+        for rv in self._rounded_viewports:
+            rv.set_palette(pal)
         self.toast.set_palette(pal)
+        if hasattr(self, "copilot_panel"):
+            self.copilot_panel.set_palette(pal)
         if hasattr(self, "_preset_delegate"):
             self._preset_delegate.set_palette(pal)
         self._refresh_chrome_icons()
@@ -5896,6 +6600,8 @@ class FilterBenchWindow(QMainWindow):
             self._docs_dialog.apply_palette(pal)
         if self._settings_dialog is not None:
             self._settings_dialog.apply_palette(pal)
+        if self._chart_window is not None:
+            self._chart_window.setStyleSheet(build_qss(pal))
         # Refresh preset group header accent colors
         cur_pre = self.cb_preset.currentData()
         self._populate_presets_combo(select_key=cur_pre)
@@ -5945,7 +6651,14 @@ class FilterBenchWindow(QMainWindow):
         if hasattr(self, "_export_more_menu"):
             _walk_menu(self._export_more_menu)
 
+        def _in_copilot(w: QWidget) -> bool:
+            return hasattr(self, "copilot_panel") and (
+                w is self.copilot_panel or self.copilot_panel.isAncestorOf(w)
+            )
+
         for gb in self.findChildren(QGroupBox):
+            if _in_copilot(gb):
+                continue
             if gb.title():
                 self._i18n_groupboxes.append((gb, gb.title()))
 
@@ -5956,6 +6669,7 @@ class FilterBenchWindow(QMainWindow):
             id(self.lbl_info),
             id(self.lbl_log_count),
             id(self.lbl_chart_desc),
+            id(self.lbl_rp_title),
             id(self.lbl_ctx_title),
             id(self.lbl_context_help),
             id(self.lbl_tip),
@@ -5963,7 +6677,7 @@ class FilterBenchWindow(QMainWindow):
             id(self.lbl_compare_overlay),
         }
         for lbl in self.findChildren(QLabel):
-            if id(lbl) in dynamic_label_ids:
+            if _in_copilot(lbl) or id(lbl) in dynamic_label_ids:
                 continue
             txt = lbl.text()
             if txt and txt not in ("FilterBench", "CLI:"):
@@ -5975,10 +6689,13 @@ class FilterBenchWindow(QMainWindow):
             id(self.btn_max_circuit),
             id(self.btn_max_charts),
             id(self.btn_var_base),
+            id(self.btn_export_chart),
+            id(self.btn_detach_charts),
+            id(self.btn_chart_clear_pins),
         }
         icon_only_texts = {"", "▶", "+", "−", "×", "⤢", "↙", "SVG"}
         for btn in self.findChildren(QPushButton):
-            if id(btn) in dynamic_btn_ids:
+            if _in_copilot(btn) or id(btn) in dynamic_btn_ids:
                 continue
             txt = btn.text()
             if txt and txt not in icon_only_texts:
@@ -6031,7 +6748,7 @@ class FilterBenchWindow(QMainWindow):
             *{id(w) for w in self._help_widgets},
         }
         for w in self.findChildren(QWidget):
-            if id(w) in skip_tip_ids:
+            if _in_copilot(w) or id(w) in skip_tip_ids:
                 continue
             tip = w.toolTip()
             if tip and not tip.startswith("FilterBench v"):
@@ -6084,12 +6801,11 @@ class FilterBenchWindow(QMainWindow):
         for w, raw_tip in self._i18n_tips:
             w.setToolTip(tr(raw_tip, lang))
 
-        # Update hover/context-help tooltips on all registered widgets
+        # Update Context Help whatsThis text on registered widgets (keeping compact tooltips intact)
         help_map = HELP_RU if lang == "ru" else HELP
         for target, key in self._help_widgets.items():
             tip = help_map.get(key, HELP.get(key, ""))
             if tip:
-                target.setToolTip(tip)
                 target.setWhatsThis(tip)
 
         # Dynamic controls (preserving current selections & keeping presets/units/E-series EN)
@@ -6108,6 +6824,9 @@ class FilterBenchWindow(QMainWindow):
             self.lbl_verify.setToolTip(loc_badge)
         self._sync_undo_ui()
         self._sync_bom_variant_ui()
+        self._sync_chart_toolbar_state()
+        if self._chart_window is not None:
+            self._chart_window.setWindowTitle(tr("FilterBench — Charts & Analysis", lang))
         self._update_preset_actions()
         self._update_window_title()
         self._populate_bom(self._last_doc)
@@ -6123,6 +6842,10 @@ class FilterBenchWindow(QMainWindow):
 
         if self._docs_dialog is not None:
             self._docs_dialog.apply_language(lang)
+        self._update_right_pane_title()
+        if hasattr(self, "copilot_panel"):
+            self.copilot_panel.set_lang(lang)
+            self._update_copilot_context()
 
     # ------------------------------------------------------------------
     # Application Settings (Grouped-Card Dialog + Persistent Preferences)
@@ -6203,8 +6926,9 @@ class FilterBenchWindow(QMainWindow):
         need_redraw = False
         lang_changed = (s.language != prev.language) or (s.language != self._language)
         try:
-            if s.theme != self._pal["name"]:
-                self._apply_theme(get_palette(s.theme))
+            new_pal = self._resolve_settings_palette(s)
+            if new_pal != self._pal:
+                self._apply_theme(new_pal)
             if lang_changed:
                 self._language = normalize_language(s.language)
                 set_global_language(self._language)
@@ -6217,6 +6941,27 @@ class FilterBenchWindow(QMainWindow):
                 self.btn_toggle_left.setChecked(s.show_left_pane)
             if s.show_right_pane != prev.show_right_pane:
                 self.btn_context_help.setChecked(s.show_right_pane)
+            if s.right_panel_mode != prev.right_panel_mode:
+                self.set_right_panel_mode(
+                    s.right_panel_mode, show_pane=s.show_right_pane, persist=False
+                )
+            if hasattr(self, "copilot_panel"):
+                if (
+                    s.ai_opencode_config != prev.ai_opencode_config
+                    or s.ai_active_model != prev.ai_active_model
+                    or s.ai_max_steps != prev.ai_max_steps
+                    or s.ai_reasoning_effort != prev.ai_reasoning_effort
+                ):
+                    self.copilot_panel.apply_config(
+                        s.ai_opencode_config,
+                        active_model=s.ai_active_model,
+                        max_steps=s.ai_max_steps,
+                        reasoning_effort=s.ai_reasoning_effort,
+                    )
+                if s.ai_workspace_dir != prev.ai_workspace_dir:
+                    self.copilot_panel.set_workspace_dir(s.ai_workspace_dir)
+                if s.ai_permissions != prev.ai_permissions:
+                    self.copilot_panel.set_permissions(s.ai_permissions)
             if s.show_derived_points != prev.show_derived_points:
                 self.ck_markers.setChecked(s.show_derived_points)
                 need_redraw = True
@@ -6243,7 +6988,7 @@ class FilterBenchWindow(QMainWindow):
         if s.display_digits != prev.display_digits:
             self._rebuild_current_schematic()
 
-    def open_settings(self) -> None:
+    def open_settings(self, *, scroll_to_ai: bool = False) -> None:
         """Open the FilterBench Settings dialog."""
         if self._settings_dialog is None:
             self._settings_dialog = SettingsDialog(self._settings, self._pal, self)
@@ -6251,6 +6996,9 @@ class FilterBenchWindow(QMainWindow):
         else:
             self._settings_dialog.apply_palette(self._pal)
             self._settings_dialog.load_from_settings(self._settings)
+            self._settings_dialog.refresh_mcp_harnesses(self._language)
+        if scroll_to_ai:
+            self._settings_dialog.scroll_to_ai_section()
         self._settings_dialog.exec()
 
     def _on_menu_auto_synth_toggled(self, enabled: bool) -> None:
@@ -6283,9 +7031,22 @@ class FilterBenchWindow(QMainWindow):
 
     def set_theme(self, theme_name: str) -> None:
         """Switch to any of the four supported themes ('dark', 'dark_gray', 'light', 'light_gray')."""
-        pal = get_palette(theme_name)
+        base_pal = get_palette(theme_name)
+        is_dark = bool(base_pal.get("is_dark", True))
+        txt_ov = self._settings.text_color
+        mut_ov = self._settings.muted_text_color
+        if txt_ov and (is_dark != (_contrast_fg(txt_ov) == "#14161A")):
+            txt_ov = ""
+        if mut_ov and (is_dark != (_contrast_fg(mut_ov) == "#14161A")):
+            mut_ov = ""
+        self._settings = _dc_replace(
+            self._settings,
+            theme=base_pal["name"],
+            text_color=txt_ov,
+            muted_text_color=mut_ov,
+        ).normalized()
+        pal = self._resolve_settings_palette(self._settings)
         self._apply_theme(pal)
-        self._settings = _dc_replace(self._settings, theme=pal["name"])
         if self._settings_path is not None:
             try:
                 save_settings(self._settings, self._settings_path)
@@ -6446,15 +7207,16 @@ class FilterBenchWindow(QMainWindow):
         lang = self._language
         help_map = HELP_RU if lang == "ru" else HELP
 
+        title_map = HELP_TITLES_RU if lang == "ru" else HELP_TITLES
         ord_c = allowed_order_constraint(domain, approx, ftype, mode, asymmetric=asym)
         snapped_ord = self.sp_order.set_constraint(
             ord_c,
             snap_current=snap_current and (domain != "fir"),
         )
-        base_ord_tip = help_map.get("order", HELP.get("order", ""))
+        base_ord_tip = title_map.get("order", HELP_TITLES.get("order", "Filter Order (N)"))
         ord_hint = ord_c.hint(lang)
         if ord_hint:
-            self.sp_order.setToolTip(f"{base_ord_tip}<br><br><i>{html.escape(ord_hint)}</i>")
+            self.sp_order.setToolTip(f"{base_ord_tip} · {ord_hint}")
         else:
             self.sp_order.setToolTip(base_ord_tip)
         if (
@@ -6472,10 +7234,10 @@ class FilterBenchWindow(QMainWindow):
             tap_c,
             snap_current=snap_current and (domain == "fir"),
         )
-        base_tap_tip = help_map.get("taps", HELP.get("taps", ""))
+        base_tap_tip = title_map.get("taps", HELP_TITLES.get("taps", "FIR Tap Count"))
         tap_hint = tap_c.hint(lang)
         if tap_hint:
-            self.sp_taps.setToolTip(f"{base_tap_tip}<br><br><i>{html.escape(tap_hint)}</i>")
+            self.sp_taps.setToolTip(f"{base_tap_tip} · {tap_hint}")
         else:
             self.sp_taps.setToolTip(base_tap_tip)
         if (
@@ -6539,23 +7301,33 @@ class FilterBenchWindow(QMainWindow):
             is_st = isinstance(mode, str) and mode.startswith("st_")
             is_coupled = mode in ("lc_coupled_shunt_c", "lc_coupled_series_c")
             is_dt_lc = (not is_active) and (not is_st)
+            self.gb_real_parts.setVisible(is_dt_lc or is_active)
+            # Card 2: Analog Circuit topology & port impedances
             self._form_an.setRowVisible(self._r0_row, not is_active)
             self._form_an.setRowVisible(self._rl_row, is_dt_lc)
-            self._form_an.setRowVisible(self._ql_row, is_dt_lc)
-            self._form_an.setRowVisible(self._qc_row, is_dt_lc)
-            self._form_an.setRowVisible(self.ck_q_const, is_dt_lc)
-            self._form_an.setRowVisible(self.cb_eseries_l, is_dt_lc)
-            self._form_an.setRowVisible(self.cb_eseries_c, is_dt_lc)
             self._form_an.setRowVisible(self.ck_balanced, is_dt_lc)
             self._form_an.setRowVisible(self.ck_end_coupled, is_coupled)
             self._form_an.setRowVisible(self._coupled_l_row, is_coupled)
             self._form_an.setRowVisible(self.ck_swap_end_lc, is_coupled)
-            self._form_an.setRowVisible(self.ck_parasitics, is_dt_lc)
+            self._form_an.setRowVisible(self._circuit_tools_row, is_dt_lc)
+            self._form_an.setRowVisible(self.cb_active_stage_topo, is_active)
+            self._form_an.setRowVisible(self.sp_cap_nf, is_active)
+            self._form_an.setRowVisible(self.ed_notches, is_active)
+            self._form_an.setRowVisible(self.sp_notch_q, is_active)
+            # Card 2b: Real-World Parts (Q, E-series, parasitics, Discrete Fit)
+            self._form_real.setRowVisible(self._ql_row, is_dt_lc)
+            self._form_real.setRowVisible(self._qc_row, is_dt_lc)
+            self._form_real.setRowVisible(self.ck_q_const, is_dt_lc)
+            self._form_real.setRowVisible(self.cb_eseries_l, is_dt_lc)
+            self._form_real.setRowVisible(self.cb_eseries_c, is_dt_lc)
+            self._form_real.setRowVisible(self.cb_active_eseries_r, is_active)
+            self._form_real.setRowVisible(self.cb_active_eseries_c, is_active)
+            self._form_real.setRowVisible(self.ck_parasitics, is_dt_lc)
             show_par = is_dt_lc and self.ck_parasitics.isChecked()
-            self._form_an.setRowVisible(self.sp_dcr, show_par)
-            self._form_an.setRowVisible(self._srf_row, show_par)
-            self._form_an.setRowVisible(self._esl_row, show_par)
-            self._form_an.setRowVisible(self._tune_row, is_dt_lc)
+            self._form_real.setRowVisible(self.sp_dcr, show_par)
+            self._form_real.setRowVisible(self._srf_row, show_par)
+            self._form_real.setRowVisible(self._esl_row, show_par)
+            self._form_real.setRowVisible(self._tune_row, is_dt_lc)
             can_seq = (
                 is_dt_lc
                 and approx in (Approximation.ELLIPTIC, Approximation.CHEBYSHEV2)
@@ -6572,14 +7344,9 @@ class FilterBenchWindow(QMainWindow):
                     self.ck_coupled_auto_l.setChecked(True)
                     self.ck_coupled_auto_l.blockSignals(False)
                 self.sp_coupled_l.setEnabled(end_on and (not self.ck_coupled_auto_l.isChecked()))
-            self._form_an.setRowVisible(self.cb_active_stage_topo, is_active)
-            self._form_an.setRowVisible(self.sp_cap_nf, is_active)
-            self._form_an.setRowVisible(self.cb_active_eseries_r, is_active)
-            self._form_an.setRowVisible(self.cb_active_eseries_c, is_active)
-            self._form_an.setRowVisible(self.ed_notches, is_active)
-            self._form_an.setRowVisible(self.sp_notch_q, is_active)
             self.btn_mc.setEnabled(not is_st)
         else:
+            self.gb_real_parts.setVisible(False)
             self.btn_mc.setEnabled(False)
 
     # ------------------------------------------------------------------
@@ -6665,9 +7432,13 @@ class FilterBenchWindow(QMainWindow):
                 if row.editable:
                     item.setToolTip(tr_fmt("Double-click to edit {refdes}", lang, refdes=row.refdes))
                 self.bom_table.setItem(r, c, item)
-        self.bom_table.resizeColumnsToContents()
-        for c in range(self.bom_table.columnCount()):
-            self.bom_table.setColumnWidth(c, self.bom_table.columnWidth(c) + 12)
+        autofit_table_columns(
+            self.bom_table,
+            min_col_w=46,
+            cell_pad=18,
+            header_pad=22,
+            stretch_last=True,
+        )
 
     def _update_info_label_analog(self) -> None:
         spec = self._last_spec
@@ -7522,6 +8293,7 @@ class FilterBenchWindow(QMainWindow):
             if self._last_net_issue is not None:
                 self._apply_param_issue(self._last_net_issue, from_design_error=False)
             self._update_activity_pill()
+            self._update_copilot_context()
 
         except (ValueError, NotImplementedError, MaxOrderError, OverflowError, RuntimeError) as exc:
             issue = self._validate_current_params() or self._diagnose_exception(exc)
@@ -7789,7 +8561,15 @@ class FilterBenchWindow(QMainWindow):
                     if abs(z.real) < 1e-4 * max(1.0, abs(z.imag)) and z.imag > 0:
                         notch_freqs.append(float(z.imag / (2.0 * math.pi)))
 
-            self.canvases["bode"].plot_response(
+            active_key = self._active_chart_key()
+
+            def _dispatch_plot(key: str, fn) -> None:
+                if key == active_key:
+                    fn()
+                else:
+                    self.canvases[key].schedule_deferred_render(fn)
+
+            _dispatch_plot("bode", lambda: self.canvases["bode"].plot_response(
                 f_hz, s21_db, phase_deg, gd_s,
                 title=plot_title,
                 cutoff_hz=spec.cutoff_hz,
@@ -7815,7 +8595,7 @@ class FilterBenchWindow(QMainWindow):
                 compare_overlay=self._compare_overlay,
                 ftype=spec.ftype.value,
                 clip_negative_notch=self.ck_clip_gd.isChecked(),
-            )
+            ))
             smith_r0 = self._last_lc_real.r_source if self._last_lc_real is not None else self.sp_r0.value()
             smith_pfx = "Диаграмма Смита" if is_ru else "Smith Chart"
             if (
@@ -7829,7 +8609,7 @@ class FilterBenchWindow(QMainWindow):
                 )
             else:
                 smith_title = f"{smith_pfx} (R0 = {format_si(smith_r0, 'Ω', 3)})"
-            self.canvases["smith"].plot_smith(
+            _dispatch_plot("smith", lambda: self.canvases["smith"].plot_smith(
                 s11_c, base_s11=base_s11_c, f_hz=f_hz,
                 cutoff_hz=spec.cutoff_hz, r0=smith_r0,
                 show_base=show_base, show_markers=show_markers,
@@ -7837,38 +8617,47 @@ class FilterBenchWindow(QMainWindow):
                 overlay_s11=ov_s11_c,
                 overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
-            )
-            self.canvases["polar"].plot_polar(
+            ))
+            _dispatch_plot("polar", lambda: self.canvases["polar"].plot_polar(
                 f_hz, s21_db, phase_deg,
                 cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
                 title=f"{'Полярная' if is_ru else 'Polar'} · {short_desc}",
                 compare_overlay=self._compare_overlay,
-            )
-            self.canvases["pz"].plot_pz(
+            ))
+            _dispatch_plot("pz", lambda: self.canvases["pz"].plot_pz(
                 proto.poles, proto.zeros, domain="s",
                 cutoff_hz=spec.cutoff_hz, show_markers=show_markers,
                 title=f"{'Полюсы/нули s-плоскости' if is_ru else 's-Plane Pole-Zero'} (N = {len(proto.poles)})",
-            )
+            ))
             step_t = step_y = imp_t = imp_y = None
             self._last_ringing = None
+            settle_band = self._settings.ringing_settle_band
             try:
                 tr_s = step_response(proto, points=1200)
                 tr_i = impulse_response(proto, points=1200)
                 step_t, step_y, imp_t, imp_y = tr_s.t, tr_s.y, tr_i.t, tr_i.y
-                self.canvases["time"].plot_time(
+                try:
+                    if len(tr_i.t) >= 2 and np.all(np.isfinite(tr_i.t)) and np.all(np.isfinite(tr_i.y)):
+                        self._last_ringing = analyze_ringing(tr_i, settle_band=settle_band)
+                except ValueError:
+                    self._last_ringing = None
+                self.canvases["time"]._last_ringing = self._last_ringing
+                _dispatch_plot("time", lambda: self.canvases["time"].plot_time(
                     tr_s.t, tr_s.y, tr_i.t, tr_i.y,
                     show_markers=show_markers,
-                    ringing_settle_band=self._settings.ringing_settle_band,
+                    ringing_settle_band=settle_band,
                     title=f"{'Время и звон' if is_ru else 'Time & Filter Ringing'} · {short_desc}",
                     compare_overlay=self._compare_overlay,
-                )
-                self._last_ringing = self.canvases["time"].last_ringing
+                    view_mode=self._time_view,
+                ))
             except Exception:
-                self.canvases["time"].plot_time(
+                self.canvases["time"]._last_ringing = None
+                _dispatch_plot("time", lambda: self.canvases["time"].plot_time(
                     np.array([0.0, 1.0]), np.array([0.0, 0.0]),
                     show_markers=False,
                     title="Временная характеристика недоступна" if is_ru else "Time-Domain Response unavailable",
-                )
+                    view_mode="step",
+                ))
 
             self._last_plot_data = {
                 "title": short_desc,
@@ -7925,7 +8714,15 @@ class FilterBenchWindow(QMainWindow):
                     if abs(abs(z) - 1.0) < 1e-3 and z.imag > 1e-5:
                         dig_notches.append(float(abs(np.angle(z)) * fs / (2.0 * math.pi)))
             dig_title = _format_digital_short_ru(dig) if is_ru else dig.describe()
-            self.canvases["bode"].plot_response(
+            active_key = self._active_chart_key()
+
+            def _dispatch_dig(key: str, fn) -> None:
+                if key == active_key:
+                    fn()
+                else:
+                    self.canvases[key].schedule_deferred_render(fn)
+
+            _dispatch_dig("bode", lambda: self.canvases["bode"].plot_response(
                 f_dig, mag_dig, ph_dig, gd_dig,
                 title=dig_title,
                 cutoff_hz=dig.info.get("cutoff_hz"),
@@ -7945,38 +8742,48 @@ class FilterBenchWindow(QMainWindow):
                 compare_overlay=self._compare_overlay,
                 ftype=dig.ftype.value if dig.ftype else None,
                 clip_negative_notch=self.ck_clip_gd.isChecked(),
-            )
-            self.canvases["smith"].plot_smith(
+            ))
+            _dispatch_dig("smith", lambda: self.canvases["smith"].plot_smith(
                 None,
                 title="Диаграмма Смита (только пассивн. LC)" if is_ru else "Smith Chart (Passive LC Only)",
                 overlay_s11=ov_s11_c, overlay_label=ov_lbl,
                 compare_overlay=self._compare_overlay,
-            )
-            self.canvases["polar"].plot_polar(
+            ))
+            _dispatch_dig("polar", lambda: self.canvases["polar"].plot_polar(
                 resp.f_hz, resp.mag_db, resp.phase_deg,
                 cutoff_hz=dig.info.get("cutoff_hz"),
                 show_markers=show_markers,
                 title=f"{'Полярная' if is_ru else 'Polar'} · {dig_title}",
                 compare_overlay=self._compare_overlay,
-            )
+            ))
             if dig.kind == "fir":
-                self.canvases["pz"].plot_fir_taps(dig.taps, dig.window, show_markers=show_markers)
+                _dispatch_dig("pz", lambda: self.canvases["pz"].plot_fir_taps(
+                    dig.taps, dig.window, show_markers=show_markers,
+                ))
             else:
-                self.canvases["pz"].plot_pz(
+                _dispatch_dig("pz", lambda: self.canvases["pz"].plot_pz(
                     dig.poles, dig.zeros, domain="z",
                     show_markers=show_markers,
                     title=f"{'Полюсы/нули z-плоскости' if is_ru else 'z-Plane Pole-Zero Map'} (N = {dig.order})",
-                )
+                ))
             tr_s = dig.time_response("step", n=256)
             tr_i = dig.time_response("impulse", n=256)
-            self.canvases["time"].plot_time(
+            settle_band = self._settings.ringing_settle_band
+            self._last_ringing = None
+            try:
+                if len(tr_i.t) >= 2 and np.all(np.isfinite(tr_i.t)) and np.all(np.isfinite(tr_i.y)):
+                    self._last_ringing = analyze_ringing(tr_i, settle_band=settle_band)
+            except ValueError:
+                self._last_ringing = None
+            self.canvases["time"]._last_ringing = self._last_ringing
+            _dispatch_dig("time", lambda: self.canvases["time"].plot_time(
                 tr_s.t, tr_s.y, tr_i.t, tr_i.y,
                 show_markers=show_markers,
-                ringing_settle_band=self._settings.ringing_settle_band,
+                ringing_settle_band=settle_band,
                 title=f"{'Цифр. время и звон' if is_ru else 'Digital Time & Filter Ringing'} · {dig_title}",
                 compare_overlay=self._compare_overlay,
-            )
-            self._last_ringing = self.canvases["time"].last_ringing
+                view_mode=self._time_view,
+            ))
             self._last_plot_data = {
                 "title": dig.describe(),
                 "f_hz": resp.f_hz,
@@ -8005,11 +8812,298 @@ class FilterBenchWindow(QMainWindow):
                 "notch_freqs_hz": dig_notches,
             }
 
+        self._sync_chart_toolbar_state()
+
+    def _active_chart_key(self) -> str:
+        keys = ("bode", "smith", "polar", "pz", "time")
+        idx = self.tabs.currentIndex() if hasattr(self, "tabs") else 0
+        return keys[idx] if 0 <= idx < len(keys) else "bode"
+
+    def _active_chart_canvas(self) -> PlotCanvas:
+        return self.canvases[self._active_chart_key()]
+
+    def _sync_chart_toolbar_state(self) -> None:
+        """Keep chart Zoom/Fit/Clear Pins/Export/Detach controls in sync with active canvas & language."""
+        if not hasattr(self, "btn_chart_clear_pins"):
+            return
+        lang = self._language
+        canvas = self._active_chart_canvas()
+        n_pins = canvas.pin_count()
+        self.btn_chart_clear_pins.setEnabled(n_pins > 0)
+        if n_pins > 0:
+            self.btn_chart_clear_pins.setText(tr_fmt("Clear Pins ({n})", lang, n=n_pins))
+        else:
+            self.btn_chart_clear_pins.setText(tr("Clear Pins", lang))
+
+        self.btn_export_chart.setText(tr("Export", lang))
+        self.btn_detach_charts.blockSignals(True)
+        self.btn_detach_charts.setChecked(self._chart_detached)
+        self.btn_detach_charts.blockSignals(False)
+        self.btn_detach_charts.setText(tr("Dock", lang) if self._chart_detached else tr("Detach", lang))
+        self.btn_detach_charts.setToolTip(
+            tr(
+                "Dock Charts panel back into the main workbench window"
+                if self._chart_detached
+                else "Detach Charts panel into a separate window for multi-monitor workflows",
+                lang,
+            )
+        )
+        self._sync_chart_export_menu()
+        if hasattr(self, "_chart_ctrl_widget"):
+            self._chart_ctrl_widget.relayout(force=True)
+
+    def _sync_chart_export_menu(self) -> None:
+        """Rebuild the contextual Export ▾ dropdown for the currently active chart tab."""
+        menu = getattr(self, "_chart_export_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        lang = self._language
+        key = self._active_chart_key()
+        canvas = self.canvases[key]
+        pd = self._last_plot_data or {}
+
+        act_png = QAction(tr("Save Chart Image (.png)…", lang), menu)
+        act_png.triggered.connect(self._on_export_chart_png)
+        menu.addAction(act_png)
+
+        act_svg = QAction(tr("Save Chart Vector (.svg)…", lang), menu)
+        act_svg.triggered.connect(self._on_export_chart_svg)
+        menu.addAction(act_svg)
+
+        act_copy = QAction(tr("Copy Chart Image", lang), menu)
+        act_copy.triggered.connect(self._on_copy_chart_image)
+        menu.addAction(act_copy)
+
+        menu.addSeparator()
+
+        if key in ("bode", "smith", "polar"):
+            act_csv = QAction(tr("Export Frequency Response (.csv)…", lang), menu)
+            act_csv.setEnabled(bool(self._last_resp is not None or pd.get("f_hz") is not None))
+            act_csv.triggered.connect(self._on_export_csv)
+            menu.addAction(act_csv)
+
+            act_s2p = QAction(tr("Export Touchstone (.s2p)…", lang), menu)
+            act_s2p.setEnabled(self._last_lc_real is not None)
+            act_s2p.triggered.connect(self._on_export_s2p)
+            menu.addAction(act_s2p)
+        elif key == "pz":
+            is_fir = pd.get("fir_taps") is not None
+            lbl_pz = tr("Export FIR Taps (.csv)…", lang) if is_fir else tr("Export Poles & Zeros (.csv)…", lang)
+            act_pz = QAction(lbl_pz, menu)
+            act_pz.setEnabled(bool(is_fir or pd.get("poles") is not None or pd.get("zeros") is not None))
+            act_pz.triggered.connect(self._on_export_pz_or_taps_csv)
+            menu.addAction(act_pz)
+        elif key == "time":
+            act_tm = QAction(tr("Export Time Response (.csv)…", lang), menu)
+            act_tm.setEnabled(pd.get("step_t") is not None)
+            act_tm.triggered.connect(self._on_export_time_csv)
+            menu.addAction(act_tm)
+
+        act_pins = QAction(tr("Export Pinned Points (.csv)…", lang), menu)
+        act_pins.setEnabled(canvas.pin_count() > 0)
+        act_pins.triggered.connect(self._on_export_pins_csv)
+        menu.addAction(act_pins)
+
+    def export_active_chart_png(self, path: str | Path, *, dpi: int = 220) -> Path:
+        """Save the active chart tab directly as a HiDPI PNG."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return self._active_chart_canvas().export_png(dest, dpi=dpi)
+
+    def export_active_chart_svg(self, path: str | Path) -> Path:
+        """Save the active chart tab directly as a vector SVG."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return self._active_chart_canvas().export_svg(dest)
+
+    def export_active_pins_csv(self, path: str | Path) -> Path:
+        """Save the active chart's pinned points as UTF-8 CSV."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return self._active_chart_canvas().export_pins_csv(dest)
+
+    def export_pz_or_taps_csv(self, path: str | Path) -> Path:
+        """Save active poles & zeros (s/z-plane) or FIR impulse taps to CSV."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        pd = self._last_plot_data or {}
+        taps = pd.get("fir_taps")
+        with dest.open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            if taps is not None:
+                w.writerow(["tap_n", "h_n"])
+                for idx_t, val in enumerate(np.asarray(taps, dtype=float)):
+                    w.writerow([idx_t, f"{float(val):.12g}"])
+            else:
+                dom = str(pd.get("pz_domain", "s"))
+                w.writerow(["kind", "domain", "real", "imag", "magnitude"])
+                for kind_lbl, arr in (("pole", pd.get("poles")), ("zero", pd.get("zeros"))):
+                    if arr is None:
+                        continue
+                    for c in np.asarray(arr, dtype=complex):
+                        w.writerow([
+                            kind_lbl,
+                            dom,
+                            f"{float(c.real):.12g}",
+                            f"{float(c.imag):.12g}",
+                            f"{abs(c):.12g}",
+                        ])
+        return dest
+
+    def export_time_csv(self, path: str | Path) -> Path:
+        """Save active step & impulse time-domain response curves to CSV."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        pd = self._last_plot_data or {}
+        st = np.asarray(pd.get("step_t", []), dtype=float)
+        sy = np.asarray(pd.get("step_y", []), dtype=float)
+        it = pd.get("imp_t")
+        iy = pd.get("imp_y")
+        has_imp = it is not None and iy is not None and len(it) == len(st)
+        with dest.open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            if has_imp:
+                iy_arr = np.asarray(iy, dtype=float)
+                w.writerow(["t_s", "step_response", "impulse_response"])
+                for k in range(len(st)):
+                    w.writerow([f"{st[k]:.12g}", f"{sy[k]:.12g}", f"{iy_arr[k]:.12g}"])
+            else:
+                w.writerow(["t_s", "step_response"])
+                for k in range(len(st)):
+                    w.writerow([f"{st[k]:.12g}", f"{sy[k]:.12g}"])
+        return dest
+
+    def _on_export_chart_png(self) -> None:
+        key = self._active_chart_key()
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("Save Chart PNG", self._language),
+            self._default_export_path(".png", suffix=f"chart_{key}"),
+            "PNG Images (*.png);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = self.export_active_chart_png(chosen)
+            self._remember_export_dir(dest)
+            self._append_log("EXPORT", f"Chart PNG ({key}) -> {dest}")
+            self._notify_saved(tr_fmt("Chart PNG exported · {name}", self._language, name=dest.name))
+        except Exception as exc:
+            QMessageBox.critical(self, tr("Save Chart PNG", self._language), str(exc))
+
+    def _on_export_chart_svg(self) -> None:
+        key = self._active_chart_key()
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("Save Chart SVG", self._language),
+            self._default_export_path(".svg", suffix=f"chart_{key}"),
+            "SVG Vector (*.svg);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = self.export_active_chart_svg(chosen)
+            self._remember_export_dir(dest)
+            self._append_log("EXPORT", f"Chart SVG ({key}) -> {dest}")
+            self._notify_saved(tr_fmt("Chart SVG exported · {name}", self._language, name=dest.name))
+        except Exception as exc:
+            QMessageBox.critical(self, tr("Save Chart SVG", self._language), str(exc))
+
+    def _on_copy_chart_image(self) -> None:
+        if self._active_chart_canvas().copy_image_to_clipboard():
+            self._notify_saved(tr("Copied chart image to clipboard", self._language), kind="info")
+
+    def _on_export_pins_csv(self) -> None:
+        key = self._active_chart_key()
+        if self.canvases[key].pin_count() == 0:
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("Export Pinned Points CSV", self._language),
+            self._default_export_path(".csv", suffix=f"pins_{key}"),
+            "CSV Files (*.csv);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = self.export_active_pins_csv(chosen)
+            self._remember_export_dir(dest)
+            self._append_log("EXPORT", f"Pinned points CSV ({key}) -> {dest}")
+            self._notify_saved(tr_fmt("Pinned points exported · {name}", self._language, name=dest.name))
+        except Exception as exc:
+            QMessageBox.critical(self, tr("Export Pinned Points CSV", self._language), str(exc))
+
+    def _on_export_pz_or_taps_csv(self) -> None:
+        pd = self._last_plot_data or {}
+        is_fir = pd.get("fir_taps") is not None
+        title = tr("Export FIR Taps CSV" if is_fir else "Export Poles & Zeros CSV", self._language)
+        suffix = "fir_taps" if is_fir else "poles_zeros"
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            self._default_export_path(".csv", suffix=suffix),
+            "CSV Files (*.csv);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = self.export_pz_or_taps_csv(chosen)
+            self._remember_export_dir(dest)
+            self._append_log("EXPORT", f"{suffix} CSV -> {dest}")
+            msg_key = "FIR taps exported · {name}" if is_fir else "Poles & zeros exported · {name}"
+            self._notify_saved(tr_fmt(msg_key, self._language, name=dest.name))
+        except Exception as exc:
+            QMessageBox.critical(self, title, str(exc))
+
+    def _on_export_time_csv(self) -> None:
+        pd = self._last_plot_data or {}
+        if pd.get("step_t") is None:
+            return
+        title = tr("Export Time Response CSV", self._language)
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            self._default_export_path(".csv", suffix="time_response"),
+            "CSV Files (*.csv);;All Files (*)",
+        )
+        if not chosen:
+            return
+        try:
+            dest = self.export_time_csv(chosen)
+            self._remember_export_dir(dest)
+            self._append_log("EXPORT", f"Time response CSV -> {dest}")
+            self._notify_saved(tr_fmt("Time response exported · {name}", self._language, name=dest.name))
+        except Exception as exc:
+            QMessageBox.critical(self, title, str(exc))
+
+    def _mount_chart_controls(self, key: str) -> None:
+        """Mount the unified single-row chart control bar atop the active chart."""
+        hosts = getattr(self, "_chart_ctrl_hosts", None)
+        ctrl = getattr(self, "_chart_ctrl_widget", None)
+        if not hosts or ctrl is None or key not in hosts:
+            return
+        if hasattr(self, "_bode_seg"):
+            self._bode_seg.setVisible(key == "bode")
+        if hasattr(self, "ck_clip_gd"):
+            self.ck_clip_gd.setVisible(key == "bode")
+        if hasattr(self, "_time_seg"):
+            self._time_seg.setVisible(key == "time")
+        target_lay = hosts[key]
+        if target_lay.indexOf(ctrl) < 0:
+            target_lay.addWidget(ctrl)
+        ctrl.setVisible(True)
+        ctrl.relayout(force=True)
+
     def _on_tab_changed(self, idx: int) -> None:
         keys = ("bode", "smith", "polar", "pz", "time")
         if 0 <= idx < len(keys):
+            key = keys[idx]
             desc_map = CHART_DESC_RU if self._language == "ru" else CHART_DESC
-            self.lbl_chart_desc.setText(desc_map[keys[idx]])
+            self.lbl_chart_desc.setText(desc_map[key])
+            self._mount_chart_controls(key)
+            self.canvases[key].flush_deferred_render()
+        self._sync_chart_toolbar_state()
 
     def _on_cursor_moved(self, text: str) -> None:
         self.statusBar().showMessage(text)
@@ -8178,9 +9272,7 @@ class FilterBenchWindow(QMainWindow):
 
     def _sync_bom_variant_ui(self) -> None:
         has_lc = self._last_lc_real is not None and ("base" in self._lc_variants)
-        cur_w = self.circuit_tabs.currentWidget() if hasattr(self, "circuit_tabs") else None
-        is_sch_or_bom = (cur_w is self.schematic_view) or (cur_w is getattr(self, "bom_tab", None))
-        self.bom_variant_bar.setVisible(has_lc and is_sch_or_bom)
+        self.bom_variant_bar.setVisible(has_lc)
         if not has_lc:
             return
         has_fit = "fit" in self._lc_variants
@@ -9100,7 +10192,14 @@ class FilterBenchWindow(QMainWindow):
         elif self._last_dig is not None:
             net_details = self._last_dig.describe()
 
-        raw_proj = self._project_path.stem if self._project_path else self._project_name
+        if self._project_path is not None:
+            fname = self._project_path.name
+            if fname.lower().endswith(PROJECT_EXTENSION):
+                raw_proj = fname[: -len(PROJECT_EXTENSION)]
+            else:
+                raw_proj = self._project_path.stem
+        else:
+            raw_proj = self._project_name
         if raw_proj == "Untitled Project":
             proj_name = _k("Untitled Project", "Безымянный проект")
         else:
@@ -9212,21 +10311,86 @@ class FilterBenchWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Flush auto-save for saved projects, or prompt before closing unsaved changes."""
+        if hasattr(self, "copilot_panel"):
+            self.copilot_panel.stop_generation()
         if self._settings.auto_save_project and self._project_path is not None and self._project_dirty:
             self._perform_autosave()
         if not self._project_dirty or not self._prompt_on_close:
+            if self._chart_window is not None:
+                self._chart_window._closing_programmatically = True
+                self._chart_window.close()
             event.accept()
             return
         choice = self._ask_save_before_close()
         if choice == QMessageBox.Save:
             if self.save_project_file() is not None:
+                if self._chart_window is not None:
+                    self._chart_window._closing_programmatically = True
+                    self._chart_window.close()
                 event.accept()
             else:
                 event.ignore()
         elif choice == QMessageBox.Discard:
+            if self._chart_window is not None:
+                self._chart_window._closing_programmatically = True
+                self._chart_window.close()
             event.accept()
         else:
             event.ignore()
+
+
+def _is_supported_open_file(path: Path) -> bool:
+    """Return True when ``path`` is an existing FilterBench project or legacy filter file."""
+    if not path.is_file():
+        return False
+    name_l = path.name.lower()
+    suf_l = path.suffix.lower()
+    return (
+        name_l.endswith(PROJECT_EXTENSION)
+        or suf_l in (".json", ".fbench")
+        or suf_l in FTR_EXTENSIONS
+    )
+
+
+class _FileOpenEventFilter(QObject):
+    """Handle macOS Finder 'Open With' / double-click ``QEvent.FileOpen`` events."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._window: FilterBenchWindow | None = None
+        self._pending: list[Path] = []
+
+    def attach(self, window: FilterBenchWindow) -> None:
+        self._window = window
+        while self._pending:
+            p = self._pending.pop(0)
+            self._open_in_window(p)
+
+    def _open_in_window(self, path: Path) -> bool:
+        if self._window is None or not _is_supported_open_file(path):
+            return False
+        ok = self._window.open_project(path)
+        if ok:
+            if self._window.isMinimized():
+                self._window.showNormal()
+            self._window.raise_()
+            self._window.activateWindow()
+        return ok
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.FileOpen:
+            raw_file = getattr(event, "file", None)
+            file_path = str(raw_file() if callable(raw_file) else "").strip()
+            if file_path:
+                p = Path(file_path).expanduser()
+                if _is_supported_open_file(p):
+                    if self._window is None:
+                        self._pending.append(p)
+                    else:
+                        self._open_in_window(p)
+                    event.accept()
+                    return True
+        return super().eventFilter(obj, event)
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -9248,6 +10412,10 @@ def run(argv: list[str] | None = None) -> int:
     # Use Qt's cross-platform Fusion style so dark/gray/light QSS renders crisply
     # across macOS, Windows, and Linux without native clipping on spinbox/checkbox controls.
     app.setStyle("Fusion")
+    install_global_popup_polish(app)
+    file_open_filter = _FileOpenEventFilter(app)
+    app.installEventFilter(file_open_filter)
+    app._fb_file_open_filter = file_open_filter
     app.setApplicationName("FilterBench")
     app.setApplicationDisplayName("FilterBench")
     app.setOrganizationName("FilterBench")
@@ -9256,12 +10424,14 @@ def run(argv: list[str] | None = None) -> int:
     app.setWindowIcon(create_app_icon())
     win = FilterBenchWindow(settings_path=default_settings_path())
     win.show()
-    # Support dragging/opening a .fbench.json or .ftr/.tfr file directly with FilterBench
+    # Flush any macOS Finder QEvent.FileOpen delivered during startup before win existed
+    file_open_filter.attach(win)
+    # Support dragging/opening a .fbench.json or .ftr/.tfr file passed via argv
     for cand in args[1:]:
         if cand.startswith("-"):
             continue
-        p = Path(cand)
-        if p.is_file() and (p.suffix.lower() in (".json", ".fbench") or p.suffix.lower() in FTR_EXTENSIONS):
+        p = Path(cand).expanduser()
+        if _is_supported_open_file(p):
             win.open_project(p)
             break
     return app.exec()

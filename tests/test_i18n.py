@@ -97,6 +97,17 @@ def test_live_en_ru_switching_and_english_invariants(qt_app, tmp_path: Path):
         assert win.lbl_ctx_title.text().startswith("КОНТЕКСТНАЯ СПРАВКА ·")
         assert "Домен фильтра" in win.lbl_context_help.text()
         assert "Коэффициент передачи S21" in win.lbl_chart_desc.text()
+        assert win.btn_export_chart.text() == "Экспорт"
+        assert win.btn_detach_charts.text() == "Открепить"
+        assert win.btn_chart_clear_pins.text() == "Сброс точек"
+        assert [win._time_buttons[k].text() for k in ("all", "step", "impulse")] == ["Все", "ПХ", "Импульс"]
+        exp_texts_ru = [a.text() for a in win._chart_export_menu.actions() if not a.isSeparator()]
+        assert "Сохранить график как PNG…" in exp_texts_ru
+        assert "Копировать график в буфер" in exp_texts_ru
+        assert win.canvases["bode"].toggle_pin_at(win.canvases["bode"].axes["mag"], 1.0, -3.0) is True
+        assert win.btn_chart_clear_pins.text() == "Сброс точек (1)"
+        win.canvases["bode"].clear_pins()
+        assert win.btn_chart_clear_pins.text() == "Сброс точек"
         assert win.menu_settings.title() == "&Настройки"
         assert win._language_actions["ru"].isChecked()
         assert not win._language_actions["en"].isChecked()
@@ -140,6 +151,7 @@ def test_live_en_ru_switching_and_english_invariants(qt_app, tmp_path: Path):
         assert win.btn_design.text() == "Synthesize && Analyze"
         assert win.btn_new_proj.text() == "New"
         assert win.bom_table.horizontalHeaderItem(2).text() == "Value"
+        assert [win._time_buttons[k].text() for k in ("all", "step", "impulse")] == ["All", "Step", "Impulse"]
         assert win.lbl_ctx_title.text().startswith("CONTEXT HELP ·")
         assert win.cb_eseries_l.itemText(0) == "Exact (Ideal)"
         en_preset_texts = [win.cb_preset.itemText(i) for i in range(win.cb_preset.count())]
@@ -168,6 +180,12 @@ def test_settings_dialog_and_docs_dialog_in_ru(qt_app, tmp_path: Path):
         assert sdlg.windowTitle() == "Настройки FilterBench"
         assert sdlg.cb_language.currentData() == "ru"
         assert sdlg.btn_done.text() == "Готово"
+        assert sdlg.btn_accent_color.text() == "Акцент"
+        assert sdlg.btn_text_color.text() == "Текст"
+        assert sdlg.btn_muted_color.text() == "Приглуш."
+        scheme_texts = [sdlg.cb_color_scheme.itemText(i) for i in range(sdlg.cb_color_scheme.count())]
+        assert "Спокойный стальной синий" in scheme_texts
+        assert "Мягкий кобальт" in scheme_texts
 
         # DocsDialog renders all 7 HTML tabs + Worked Examples in Russian while keeping preset titles English
         ddlg = DocsDialog(win._pal, win, user_presets_path=tmp_path / "presets.json", language="ru")
@@ -270,6 +288,29 @@ def test_popup_menu_and_docs_combo_translucent_corners(qt_app, tmp_path: Path):
         ddlg = DocsDialog(win._pal, win, user_presets_path=tmp_path / "presets.json")
         assert isinstance(ddlg.cb_ex_filter, CleanComboBox)
         ddlg.close()
+
+        # GlobalPopupPolishFilter eliminates macOS square black frame on QToolTip (QTipLabel)
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QToolTip
+
+        QToolTip.showText(QPoint(100, 100), win.btn_pin_compare.toolTip(), win.btn_pin_compare)
+        qt_app.processEvents()
+        tips = [w for w in qt_app.topLevelWidgets() if w.metaObject().className() == "QTipLabel"]
+        assert tips, "Expected QTipLabel top-level widget"
+        tip = tips[0]
+        assert tip.testAttribute(Qt.WA_TranslucentBackground)
+        assert bool(tip.windowFlags() & Qt.FramelessWindowHint)
+        assert tip.margin() == 0
+        tsz = tip.size()
+        timg = QImage(tsz, QImage.Format_ARGB32_Premultiplied)
+        timg.fill(Qt.transparent)
+        tip.render(timg)
+        assert timg.pixelColor(0, 0).alpha() == 0
+        assert timg.pixelColor(tsz.width() - 1, 0).alpha() == 0
+        assert timg.pixelColor(0, tsz.height() - 1).alpha() == 0
+        assert timg.pixelColor(tsz.width() - 1, tsz.height() - 1).alpha() == 0
+        assert timg.pixelColor(tsz.width() // 2, tsz.height() // 2).alpha() == 255
+        QToolTip.hideText()
     finally:
         set_language("en")
         win.close()

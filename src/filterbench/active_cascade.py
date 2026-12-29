@@ -175,6 +175,15 @@ _R_PRACTICAL_MIN = 1e3     # soft floor for feedback-stage input/shunt legs
 _R_WARN_MAX = 200e3        # threshold above which describe() emits a PCB note
 
 
+def _clamp_r_ulp(v: float) -> float:
+    """Absorb 1-2 ULP IEEE-754 drift when a resistor ratio hits _R_MIN or _R_MAX."""
+    if _R_MIN * (1.0 - 1e-12) <= v < _R_MIN:
+        return _R_MIN
+    if _R_MAX < v <= _R_MAX * (1.0 + 1e-12):
+        return _R_MAX
+    return v
+
+
 class ActiveSynthesisError(ValueError):
     """A prototype cannot be expressed as a verified active cascade.
 
@@ -300,6 +309,7 @@ def notch_section(omega0: float, q: float, zero_omega: float,
     elif rb > _R_MAX:
         rf *= _R_MAX / rb
         rb = _R_MAX
+    rf = _clamp_r_ulp(rf)
     ra = rf
     if not (_R_MIN <= ra <= _R_MAX):
         raise ActiveSynthesisError(
@@ -395,6 +405,8 @@ def gain_stage(g: float, r_ref: float = 10e3) -> GainStage:
 
     def _window(lo: float, hi: float, what: str, *, target: float = r_ref):
         """The feasible interval for one resistor; raises if empty."""
+        if lo > hi > 0.0 and lo <= hi * (1.0 + 1e-12):
+            lo = hi
         if not (lo <= hi):
             raise ActiveSynthesisError(
                 f"gain stage G = {g:.6g} cannot be realized by a single "
@@ -415,7 +427,7 @@ def gain_stage(g: float, r_ref: float = 10e3) -> GainStage:
         hi = min(_R_MAX, _R_MAX / a)
         pref_hi = min(hi, max(lo, _R_PRACTICAL_MIN, _R_PRACTICAL_MAX / a))
         rin = _window(lo, hi, "inverting Rin", target=min(r_ref, pref_hi))
-        st = GainStage(mode="inverting", g=g, Rin=rin, Rf=a * rin)
+        st = GainStage(mode="inverting", g=g, Rin=rin, Rf=_clamp_r_ulp(a * rin))
     elif g < 1.0:
         # Rg2 in [_R_MIN, _R_MAX] and Rg1 = Rg2·(1-g)/g in [_R_MIN, _R_MAX].
         # The preceding stage sees R_load = Rg + Rg2, so scaling Rg2 down
@@ -426,14 +438,15 @@ def gain_stage(g: float, r_ref: float = 10e3) -> GainStage:
         pref_hi = min(hi, max(lo, _R_PRACTICAL_MAX * g / (1.0 - g)))
         rg2 = _window(lo, hi, "divider Rg2", target=min(r_ref, pref_hi))
         st = GainStage(mode="divider", g=g,
-                       Rg=rg2 * (1.0 - g) / g, Rg2=rg2)
+                       Rg=_clamp_r_ulp(rg2 * (1.0 - g) / g), Rg2=rg2)
     else:
         # Rg in [_R_MIN, _R_MAX] and Rf = (g-1)·Rg in [_R_MIN, _R_MAX]
         lo = max(_R_MIN, _R_MIN / (g - 1.0))
         hi = min(_R_MAX, _R_MAX / (g - 1.0))
         pref_hi = min(hi, max(lo, _R_PRACTICAL_MIN, _R_PRACTICAL_MAX / (g - 1.0)))
         rg = _window(lo, hi, "noninverting Rg", target=min(r_ref, pref_hi))
-        st = GainStage(mode="noninverting", g=g, Rg=rg, Rf=(g - 1.0) * rg)
+        st = GainStage(mode="noninverting", g=g, Rg=rg,
+                       Rf=_clamp_r_ulp((g - 1.0) * rg))
 
     # belt-and-braces: every placed resistor inside the sane range
     for name in ("Rin", "Rf", "Rg", "Rg2"):

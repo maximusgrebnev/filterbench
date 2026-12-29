@@ -178,3 +178,29 @@ def test_sensitivity_on_lossy_ladder():
     s = sensitivity(lad, np.array([FC]))
     assert s.shape == (3, 1)
     assert np.all(np.isfinite(s))
+
+
+def test_batched_monte_carlo_matches_scalar_reference_elliptic_parasitics():
+    """Vectorized 2D batched ABCD Monte Carlo matches scalar per-trial evaluation to <1e-12 dB."""
+    from filterbench.lc import with_component_q, with_parasitics
+    from filterbench.lc_elliptic import stopband_lc_ladder
+    from filterbench.montecarlo import _draw, _n_units, _perturbed
+
+    base = stopband_lc_ladder(7, "elliptic", "lowpass", 50.0, 58e6, rp_db=0.08, rs_db=50.0, topology="pi")
+    lad = with_parasitics(
+        with_component_q(base, q_coil=130.0, q_cap=300.0, freq_dependent=True),
+        dcr_ohm=0.02, srf_hz=500e6, esl_h=50e-12,
+    )
+    f = np.geomspace(10e6, 150e6, 61)
+    rep = monte_carlo_gt(lad, f, tol_pct=5.0, n=40, seed=77, distribution="gaussian")
+
+    rng = np.random.default_rng(77)
+    n_u = _n_units(lad)
+    ref = np.empty((40, len(f)))
+    for i in range(40):
+        fac = _draw(rng, n_u, 5.0, "gaussian")
+        ref[i] = ladder_gt_db(_perturbed(lad, fac), f)
+
+    assert np.allclose(rep.gt_mean_db, ref.mean(axis=0), atol=1e-12, rtol=0.0)
+    assert np.allclose(rep.gt_p05_db, np.percentile(ref, 5, axis=0), atol=1e-12, rtol=0.0)
+    assert np.allclose(rep.gt_p95_db, np.percentile(ref, 95, axis=0), atol=1e-12, rtol=0.0)

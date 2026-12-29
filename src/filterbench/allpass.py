@@ -339,22 +339,59 @@ def design_delay_equalizer(proto, f_band_hz, n_sections: int = 3,
     tau_fn = tau_f * w_scale
     c0_n = max(float(tau_fn.mean()), 1e-6)
 
+    u2 = u_band * u_band  # shape (points,)
+
     def unpack_norm(p):
         u0 = np.exp(p[:n_sections])
         q = np.exp(p[n_sections:2 * n_sections])
         return u0, q
 
     def tot_delay_norm(u0, q):
-        tot = tau_fn.copy()
-        for i in range(n_sections):
-            tot = tot + _ap2_delay(u_band, float(u0[i]), float(q[i]))
-        return tot
+        # Vectorized across (n_sections, points)
+        u0_c = u0[:, None]
+        u02 = u0_c * u0_c
+        a = (u0 / q)[:, None]
+        diff = u02 - u2[None, :]
+        au = a * u_band[None, :]
+        denom = diff * diff + au * au
+        num = 2.0 * a * (u2[None, :] + u02)
+        return tau_fn + np.sum(num / denom, axis=0)
 
     def resid_norm(p):
         u0, q = unpack_norm(p)
         tot = tot_delay_norm(u0, q)
         c_opt = float(np.mean(tot))
         return (tot - c_opt) / max(abs(c_opt), 1e-12)
+
+    def jac_norm(p):
+        u0, q = unpack_norm(p)
+        u0_c = u0[:, None]
+        u02 = u0_c * u0_c
+        a = (u0 / q)[:, None]
+        u2_row = u2[None, :]
+        diff = u02 - u2_row
+        au = a * u_band[None, :]
+        au2 = au * au
+        denom = diff * diff + au2
+        denom2 = denom * denom
+        num = 2.0 * a * (u2_row + u02)
+        tot = tau_fn + np.sum(num / denom, axis=0)
+        c_opt = float(np.mean(tot))
+        inv_c = 1.0 / max(abs(c_opt), 1e-12)
+        # Exact d(tau_i)/d(ln u0_i) and d(tau_i)/d(ln q_i), shape (n_sections, points)
+        dnum_du = 2.0 * a * (u2_row + 3.0 * u02)
+        dden_du = 4.0 * u02 * diff + 2.0 * au2
+        dtau_du = (denom * dnum_du - num * dden_du) / denom2
+        dtau_dq = (num * (au2 - diff * diff)) / denom2
+        # Chain rule through r = (T - mean(T)) / c_opt
+        dtau_all = np.vstack((dtau_du, dtau_dq))  # (2*n_sections, points)
+        mean_dtau = np.mean(dtau_all, axis=1, keepdims=True)
+        if abs(c_opt) > 1e-12:
+            ratio = (tot * inv_c)[None, :]
+            dr = (dtau_all - ratio * mean_dtau) * inv_c
+        else:
+            dr = (dtau_all - mean_dtau) * inv_c
+        return dr.T
 
     lo = np.concatenate([np.full(n_sections, math.log(u_band[0] / 4.0)),
                          np.full(n_sections, math.log(0.01))])
@@ -372,19 +409,27 @@ def design_delay_equalizer(proto, f_band_hz, n_sections: int = 3,
         q_r = np.exp(rng.uniform(math.log(0.05), math.log(50.0), n_sections))
         starts.append(np.concatenate([np.log(u0_r), np.log(q_r)]))
 
-    best = None
-    for s0 in starts:
-        s0 = np.clip(s0, lo, hi)
-        sol = least_squares(resid_norm, s0, bounds=(lo, hi), x_scale="jac",
+    def _solve_start(s0_raw: np.ndarray):
+        s0 = np.clip(s0_raw, lo, hi)
+        sol = least_squares(resid_norm, s0, jac=jac_norm, bounds=(lo, hi), x_scale="jac",
                             xtol=1e-13, ftol=1e-13, gtol=1e-13, max_nfev=15000)
         u0_s, q_s = unpack_norm(sol.x)
         tot_s = tot_delay_norm(u0_s, q_s)
         c_s = float(np.mean(tot_s))
         if c_s <= 0.0 or not math.isfinite(c_s):
-            continue
+            return None
         rms_pct_s = float(np.sqrt(np.mean((tot_s - c_s) ** 2))) / c_s * 100.0
-        if best is None or rms_pct_s < best[0]:
-            best = (rms_pct_s, u0_s, q_s, tot_s, c_s)
+        return (rms_pct_s, u0_s, q_s, tot_s, c_s)
+
+    best = None
+    for s0_raw in starts:
+        cand = _solve_start(s0_raw)
+        if cand is None:
+            continue
+        if best is None or cand[0] < best[0]:
+            best = cand
+            if best[0] < 1e-4:
+                break
 
     if best is None:
         raise DelayEqualizerError("equalizer optimization failed to find a valid positive delay target")

@@ -9,7 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, Q
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..pdf_report import localize_bom_field, localize_engineering_phrase, localize_network_report
-from ..schematic import SchematicDocument, Symbol, to_svg
+from ..schematic import SchematicDocument, Symbol, split_q_lines, to_svg
 from .i18n import get_language, tr
 from .theme import DARK_PALETTE
 
@@ -463,12 +463,19 @@ class SchematicWidget(QWidget):
                     for k in range(n_loops):
                         rx = x - h + k * step
                         p.drawArc(QRectF(rx, y - step * 0.55, step, step * 1.1), 0, 180 * 16)
+                    q_lines = split_q_lines(s.q_str)
+                    q_lh = 11.5
+                    if q_lines:
+                        p.setPen(q_col); p.setFont(font_q)
+                        for qi, ql_txt in enumerate(q_lines):
+                            qy = (y - 22.0) - (len(q_lines) - 1 - qi) * q_lh
+                            p.drawText(QRectF(x - 78, qy, 156, 13), Qt.AlignCenter, ql_txt)
+                        val_y = (y - 22.0) - (len(q_lines) - 1) * q_lh - 16.0
+                    else:
+                        val_y = y - 30.0
                     if s.value_str:
                         p.setPen(text_col); p.setFont(font_val)
-                        p.drawText(QRectF(x - 62, y - 36, 124, 15), Qt.AlignCenter, s.value_str)
-                    if s.q_str:
-                        p.setPen(q_col); p.setFont(font_q)
-                        p.drawText(QRectF(x - 62, y - 22, 124, 14), Qt.AlignCenter, s.q_str)
+                        p.drawText(QRectF(x - 78, val_y, 156, 15), Qt.AlignCenter, s.value_str)
                     p.setPen(muted_col); p.setFont(font_ref)
                     p.drawText(QRectF(x - 36, y + 3, 72, 14), Qt.AlignCenter, s.refdes)
                 else:
@@ -476,13 +483,15 @@ class SchematicWidget(QWidget):
                         ry = y - h + k * step
                         p.drawArc(QRectF(x - step * 0.55, ry, step * 1.1, step), -90 * 16, 180 * 16)
                     p.setPen(muted_col); p.setFont(font_ref)
-                    p.drawText(QRectF(x + 11, y - 18, 92, 13), Qt.AlignLeft | Qt.AlignVCenter, s.refdes)
+                    p.drawText(QRectF(x + 11, y - 20, 108, 13), Qt.AlignLeft | Qt.AlignVCenter, s.refdes)
                     if s.value_str:
                         p.setPen(text_col); p.setFont(font_val)
-                        p.drawText(QRectF(x + 11, y - 5, 92, 14), Qt.AlignLeft | Qt.AlignVCenter, s.value_str)
-                    if s.q_str:
+                        p.drawText(QRectF(x + 11, y - 7, 108, 14), Qt.AlignLeft | Qt.AlignVCenter, s.value_str)
+                    q_lines = split_q_lines(s.q_str)
+                    if q_lines:
                         p.setPen(q_col); p.setFont(font_q)
-                        p.drawText(QRectF(x + 11, y + 9, 92, 13), Qt.AlignLeft | Qt.AlignVCenter, s.q_str)
+                        for qi, ql_txt in enumerate(q_lines):
+                            p.drawText(QRectF(x + 11, y + 7 + qi * 11.5, 108, 13), Qt.AlignLeft | Qt.AlignVCenter, ql_txt)
 
             elif s.kind == "capacitor":
                 if s.orientation == "H":
@@ -493,12 +502,19 @@ class SchematicWidget(QWidget):
                     p.setPen(QPen(QColor(pal["sym_color"]), 2.4, Qt.SolidLine, Qt.RoundCap))
                     p.drawLine(QPointF(x - gap, y - 11), QPointF(x - gap, y + 11))
                     p.drawLine(QPointF(x + gap, y - 11), QPointF(x + gap, y + 11))
+                    q_lines = split_q_lines(s.q_str)
+                    q_lh = 11.5
+                    if q_lines:
+                        p.setPen(q_col); p.setFont(font_q)
+                        for qi, ql_txt in enumerate(q_lines):
+                            qy = (y - 23.0) - (len(q_lines) - 1 - qi) * q_lh
+                            p.drawText(QRectF(x - 78, qy, 156, 13), Qt.AlignCenter, ql_txt)
+                        val_y = (y - 23.0) - (len(q_lines) - 1) * q_lh - 16.0
+                    else:
+                        val_y = y - 31.0
                     if s.value_str:
                         p.setPen(text_col); p.setFont(font_val)
-                        p.drawText(QRectF(x - 62, y - 37, 124, 15), Qt.AlignCenter, s.value_str)
-                    if s.q_str:
-                        p.setPen(q_col); p.setFont(font_q)
-                        p.drawText(QRectF(x - 62, y - 23, 124, 14), Qt.AlignCenter, s.q_str)
+                        p.drawText(QRectF(x - 78, val_y, 156, 15), Qt.AlignCenter, s.value_str)
                     p.setPen(muted_col); p.setFont(font_ref)
                     p.drawText(QRectF(x - 36, y + 12, 72, 14), Qt.AlignCenter, s.refdes)
                 else:
@@ -510,13 +526,15 @@ class SchematicWidget(QWidget):
                     p.drawLine(QPointF(x - 11, y - gap), QPointF(x + 11, y - gap))
                     p.drawLine(QPointF(x - 11, y + gap), QPointF(x + 11, y + gap))
                     p.setPen(muted_col); p.setFont(font_ref)
-                    p.drawText(QRectF(x + 14, y - 18, 92, 13), Qt.AlignLeft | Qt.AlignVCenter, s.refdes)
+                    p.drawText(QRectF(x + 14, y - 20, 108, 13), Qt.AlignLeft | Qt.AlignVCenter, s.refdes)
                     if s.value_str:
                         p.setPen(text_col); p.setFont(font_val)
-                        p.drawText(QRectF(x + 14, y - 5, 92, 14), Qt.AlignLeft | Qt.AlignVCenter, s.value_str)
-                    if s.q_str:
+                        p.drawText(QRectF(x + 14, y - 7, 108, 14), Qt.AlignLeft | Qt.AlignVCenter, s.value_str)
+                    q_lines = split_q_lines(s.q_str)
+                    if q_lines:
                         p.setPen(q_col); p.setFont(font_q)
-                        p.drawText(QRectF(x + 14, y + 9, 92, 13), Qt.AlignLeft | Qt.AlignVCenter, s.q_str)
+                        for qi, ql_txt in enumerate(q_lines):
+                            p.drawText(QRectF(x + 14, y + 7 + qi * 11.5, 108, 13), Qt.AlignLeft | Qt.AlignVCenter, ql_txt)
 
             elif s.kind == "resistor":
                 p.setPen(wire_pen)
@@ -600,7 +618,7 @@ class SchematicWidget(QWidget):
             ann_txt = localize_engineering_phrase(a.text, lang) if a.role != "freq" else a.text
             if a.role == "title":
                 p.setPen(text_col); p.setFont(font_title)
-                p.drawText(QRectF(a.x, a.y - 16, doc.width - 180, 22),
+                p.drawText(QRectF(a.x, a.y - 16, doc.width - 40, 22),
                            Qt.AlignLeft | Qt.AlignVCenter, ann_txt)
             elif a.role == "freq":
                 p.setPen(freq_col); p.setFont(font_freq)
@@ -611,6 +629,8 @@ class SchematicWidget(QWidget):
                            Qt.AlignLeft | Qt.AlignVCenter, ann_txt)
 
         if draw_header and doc.badge:
+            hdr_ys = [a.y for a in doc.annotations if a.role in ("title", "subtitle")]
+            by = (max(hdr_ys) + 4.0) if hdr_ys else 42.0
             p.setPen(q_col); p.setFont(font_ref)
-            p.drawText(QRectF(doc.width - 230, 8, 214, 22),
-                       Qt.AlignRight | Qt.AlignVCenter, localize_engineering_phrase(doc.badge, lang))
+            p.drawText(QRectF(20.0, by, doc.width - 40.0, 18),
+                       Qt.AlignLeft | Qt.AlignVCenter, localize_engineering_phrase(doc.badge, lang))

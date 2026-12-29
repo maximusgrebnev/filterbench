@@ -22,9 +22,10 @@ This document describes the complete layered software architecture, core data mo
 
 ```mermaid
 flowchart TD
-    subgraph L5["Layer 5 — Frontends & Packaging"]
-        CLI["cli.py (design / iir / fir / match / s2p / allpass / gui)"]
-        GUI["ui/ PySide6 Desktop Workbench (EN / RU)"]
+    subgraph L5["Layer 5 — Frontends, AI / MCP & Packaging"]
+        CLI["cli.py (design / iir / fir / match / s2p / allpass / gui / mcp)"]
+        AI["ai/ (Pure-Stdlib Copilot Kernel, 13 Tools, Permissions, Compaction) + mcp_server.py"]
+        GUI["ui/ PySide6 Desktop Workbench + Internal AI Copilot (EN / RU)"]
         PKG["packaging/ + runtime.py (Win .exe / macOS .dmg / Linux .AppImage)"]
     end
 
@@ -142,8 +143,9 @@ flowchart LR
 - **Left Inspector:** Domain selector (Analog / Digital IIR / Digital FIR), Approximation, Type, Order/Auto, Cutoff/Band/Notches, Topology (`LC π`, `LC T`, `Coupled Shunt-C/Series-C/Equal-L`, `Singly-Terminated`, `Active Op-Amp`), Real-World Loss/Parasitics/E-Series, and Quick Tool launchers.
 - **Top Center Panel:** Interactive `SchematicWidget` (zoom/pan/click-to-edit), synchronized **BOM** table (`Copy CSV`), **TF** polynomial & pole-zero readout, and **Logs** tab (exact CLI command + localized diagnostics).
   - **Variant Switcher Bar:** Independently preserves up to 3 LC circuit variants (`ABCD Verified`, `Discrete Fit`, `LC Transformed`) across Q/parasitic edits until `Reset BOM` or base spec change.
-- **Bottom / Right Charts (`PlotCanvas`):** Bode (`All`, `Mag`, `Phase`, `Delay`), Smith, Polar, P-Z / FIR Taps, and Time & Ringing tabs with `FreeSpacePlacer` anti-overlap special-point callouts, live snapped cursor tracking, Pin Compare, and measured Touchstone `.s2p`/`.s1p` overlay.
-- **Right Context Help & Integrated `DocsDialog`:** Bilingual EN/RU live-switching documentation without restart.
+- **Bottom / Right Charts (`PlotCanvas`):** Bode (`All`, `Mag`, `Phase`, `Delay`), Smith, Polar, P-Z / FIR Taps, and Time & Ringing (`All`, `Step`, `Impulse`) tabs with `FreeSpacePlacer` anti-overlap special-point callouts, cursor-centered wheel/button zoom (`−`/`+`/`Fit`), 4-way drag/keyboard pan, double-click/`R` reset, click-to-pin/unpin measurement callouts (`Clear Pins`), contextual `Export ▾` menu (HiDPI PNG, vector SVG, Clipboard copy, active-tab CSV, Pinned Points CSV), detachable multi-monitor `_DetachedChartWindow`, live snapped cursor tracking, Pin Compare, and measured Touchstone `.s2p`/`.s1p` overlay.
+- **Appearance & IDE Chrome (`ui/theme.py`, `ui/controls.py`, `ui/settings_dialog.py`):** Flat borderless IDE chrome with 4 calibrated base themes (`dark`, `dark_gray`, `light`, `light_gray`), 8 calibrated Color Schemes (including muted Steel Blue, Soft Cobalt, and studio neutrals), custom Accent/Text/Muted color pickers with polarity auto-protection, 1 px `HairlineSplitter` dividers, borderless smooth `RoundedViewportDecorator` canvases, and unified Antigravity data tables (`polish_data_table`, `autofit_table_columns`).
+- **Right Sidebar (Context Help & AI Copilot) + Integrated `DocsDialog`:** Toggleable right sidebar configured in **Settings → Workspace & Panels** (between Context Help and AI Copilot, with quick toggle via `Ctrl/Cmd+Shift+A` / `Shift+F1`). `CopilotPanelWidget` (`ui/copilot_panel.py`, `ui/copilot_popovers.py`, `ui/model_import_dialog.py`) connects to any user-configured OpenAI-compatible provider (empty-by-default model registry, cascading Model + Reasoning Effort popover, adaptive compact composer with binary 1024 context gauge, collapsible work traces, inline `fb_ask_user` & permission cards, and live workbench reload on `document_mutated`). One-click external MCP harness installers (`ai/mcp_install.py`) register `filterbench mcp` (stdio or streamable-HTTP on port `8766`) into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, and Cursor. Bilingual EN/RU live switching covers every panel and `DocsDialog` tab without restart.
 - **Undo / Redo & Auto-Save:** Full snapshot stack covering parameter edits, preset loads, manual component tweaks, and BOM variants.
 
 ---

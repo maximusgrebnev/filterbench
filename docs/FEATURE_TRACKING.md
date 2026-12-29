@@ -133,6 +133,8 @@ Legend: ✅ done & verified · 🟡 partial · ⬜ planned · ⛔ out of scope (
 | Standard / cascade / parallel forms | 🟡 SOS (cascade) only |
 | sin(x)/x compensation | ⬜ missing (Tier 3) |
 | Automatic C code generation | ⬜ missing (Tier 3 — text emission, cheap once forms exist) |
+| Digital RBJ EQ slot cards, node dragging & Auto-EQ (`FB-01`, Track A2b) | ⬜ planned & spec-audited ([docs/plans/v0.2.1_track_a2b/specs/FB-01_Biquad_Cards_AutoEQ.md](plans/v0.2.1_track_a2b/specs/FB-01_Biquad_Cards_AutoEQ.md) — `biquad.py`, `eq.py`, `ringing.py` STFT waterfall & Morlet CWT, `eq`/`autoeq` CLI) |
+| Vector crossover alignment, minimum/excess phase & trace math (`FB-02`, Track A2b) | ⬜ planned & spec-audited ([docs/plans/v0.2.1_track_a2b/specs/FB-02_Crossover_MinPhase.md](plans/v0.2.1_track_a2b/specs/FB-02_Crossover_MinPhase.md) — `crossover.py`, `minphase.py` uniform-grid real-cepstrum Hilbert, `trace_math.py`, 4 in-memory config slots, `align`/`minphase` CLI) |
 | Switched-capacitor | ⛔ deferred (niche; z-transform theory reusable if ever needed) |
 
 ### 2.6 RF matching, equalization & tooling

@@ -596,6 +596,88 @@ def test_bode_full_pane_subchart_controls(win):
     assert len(win.canvases["bode"].fig.axes) == 1
 
 
+def test_time_full_pane_subchart_controls(win):
+    win._load_example("ellip7_58m")
+    win.tabs.setCurrentIndex(4)
+    tm = win.canvases["time"]
+
+    # Default 'all' stacks step and impulse / ringing together
+    win._set_time_view("all")
+    assert win._time_buttons["all"].isChecked()
+    assert set(tm.axes.keys()) == {"step", "impulse"}
+    assert len(tm.fig.axes) == 2
+    assert tm.last_ringing is not None
+
+    # Full-pane Step shows only step subplot while preserving ringing metrics
+    win._time_buttons["step"].click()
+    assert win._time_view == "step"
+    assert list(tm.axes.keys()) == ["step"]
+    assert len(tm.fig.axes) == 1
+    assert tm.last_ringing is not None
+    step_xlim = tm.axes["step"].get_xlim()
+    tm.zoom_in()
+    assert tm.axes["step"].get_xlim()[1] - tm.axes["step"].get_xlim()[0] < step_xlim[1] - step_xlim[0]
+    tm.reset_view()
+    assert tm.toggle_pin_at(tm.axes["step"], 0.5 * (step_xlim[0] + step_xlim[1]), 0.5) is True
+    assert tm.pin_count() == 1
+    tm.clear_pins()
+
+    # Full-pane Impulse shows only impulse / ringing subplot
+    win._time_buttons["impulse"].click()
+    assert win._time_view == "impulse"
+    assert list(tm.axes.keys()) == ["impulse"]
+    assert len(tm.fig.axes) == 1
+    assert tm.last_ringing is not None
+    imp_xlim = tm.axes["impulse"].get_xlim()
+    tm.zoom_in()
+    assert tm.axes["impulse"].get_xlim()[1] - tm.axes["impulse"].get_xlim()[0] < imp_xlim[1] - imp_xlim[0]
+    tm.reset_view()
+    assert tm.toggle_pin_at(tm.axes["impulse"], 0.5 * (imp_xlim[0] + imp_xlim[1]), 0.0) is True
+    assert tm.pin_count() == 1
+    tm.clear_pins()
+
+    # Digital domain also respects full-pane time_view
+    win._load_example("iir_ellip_8k")
+    assert list(tm.axes.keys()) == ["impulse"]
+    assert len(tm.fig.axes) == 1
+
+    # Restore All (stacked)
+    win._time_buttons["all"].click()
+    assert set(tm.axes.keys()) == {"step", "impulse"}
+    assert len(tm.fig.axes) == 2
+
+    # Adaptive single-row chart bar stays single-row when wide and keeps controls unclipped when narrow
+    cc = win._chart_ctrl_widget
+    cc.resize(820, cc.height())
+    cc.relayout(force=True)
+    assert cc._wrapped is False
+    assert cc.height() <= 32
+    assert not win.btn_pin_compare.isHidden() and not win.btn_chart_fit.isHidden()
+    assert win.btn_pin_compare.geometry().x() > win.btn_chart_fit.geometry().x()
+    cc.resize(360, cc.height())
+    cc.relayout(force=True)
+    assert cc._wrapped is True
+    assert not win.btn_pin_compare.isHidden() and not win.btn_chart_fit.isHidden()
+    cc.resize(820, cc.height())
+    cc.relayout(force=True)
+    assert cc._wrapped is False
+    assert not win.btn_pin_compare.isHidden() and not win.btn_chart_fit.isHidden()
+
+    # Lazy tab rendering defers hidden tabs on on_design() and flushes transparently on view/access
+    win.tabs.setCurrentIndex(0)
+    win.on_design()
+    assert win.canvases["bode"]._deferred_render is None
+    assert win.canvases["smith"]._deferred_render is not None
+    assert win.canvases["time"]._deferred_render is not None
+    assert win._last_ringing is not None  # ringing diagnostics still eagerly computed
+    win.tabs.setCurrentIndex(1)
+    assert win.canvases["smith"]._deferred_render is None
+    assert "smith" in win.canvases["smith"].axes
+    # Direct .axes access on a still-hidden tab flushes transparently
+    assert "step" in win.canvases["time"].axes
+    assert win.canvases["time"]._deferred_render is None
+
+
 def test_app_logs_and_cli_command_sync(win):
     win._clear_logs()
     assert win.log_view.toPlainText() == ""
@@ -651,6 +733,7 @@ def test_project_workspace_new_save_load_round_trip(win, tmp_path):
     win._load_example("ellip7_58m")
     win._set_layout_mode("stacked")
     win._set_bode_view("mag")
+    win._set_time_view("impulse")
     win._toggle_theme()  # light
     assert win._project_dirty
 
@@ -665,6 +748,7 @@ def test_project_workspace_new_save_load_round_trip(win, tmp_path):
     assert win._current_approx() is Approximation.BUTTERWORTH
     assert win.sp_order.value() == 4
     assert win._bode_view == "all"
+    assert win._time_view == "all"
 
     # Loading saved project restores parameters AND UI layout/theme/Bode view
     assert win.open_project(proj_file)
@@ -674,6 +758,7 @@ def test_project_workspace_new_save_load_round_trip(win, tmp_path):
     assert win.ck_ql.isChecked() and win.sp_ql.value() == pytest.approx(130.0)
     assert win._layout_mode == "stacked"
     assert win._bode_view == "mag"
+    assert win._time_view == "impulse"
     assert win._pal["name"] == "light"
     assert not win._project_dirty
 
@@ -691,13 +776,30 @@ def test_four_themes_including_dark_gray_and_light_gray(win, tmp_path):
         assert win._pal["name"] == name
         assert win._settings.theme == name
 
-    # Verify Dark Gray persists cleanly through project save/load
+    # Loading a project saved with another theme (e.g. AI/MCP default "dark")
+    # must NOT hijack the user's active Settings theme or desync SettingsDialog
     win.set_theme("dark_gray")
     p = tmp_path / "dg.fbench.json"
     win.save_project_file(p)
     win.set_theme("light_gray")
     assert win.open_project(p)
-    assert win._pal["name"] == "dark_gray"
+    assert win._pal["name"] == "light_gray"
+    assert win._settings.theme == "light_gray"
+
+    # SettingsDialog color scheme combo fits full Russian label + dual-dot swatch without clipping
+    win.set_language("ru", persist=False)
+    from filterbench.ui.settings_dialog import SettingsDialog
+    dlg = SettingsDialog(win._settings, win._pal, win)
+    try:
+        assert dlg._pal["name"] == "light_gray"
+        cb = dlg.cb_color_scheme
+        txt = cb.currentText()
+        assert txt.endswith(")")
+        fm = cb.fontMetrics()
+        assert cb.sizeHint().width() >= fm.horizontalAdvance(txt) + cb.iconSize().width() + 56
+    finally:
+        dlg.close()
+        win.set_language("en", persist=False)
 
 
 def test_pending_synthesis_banner_triggers_and_clears(win):
@@ -2203,15 +2305,11 @@ def test_bom_variants_persist_across_synthesize_switch_and_confirm_reset(win, mo
     from filterbench.lc_tuning import discrete_fit_optimize
 
     win._load_example("ellip7_58m")
-    # Variant bar is shared across Schematic & BOM tabs and hidden on Logs & TF
-    win.circuit_tabs.setCurrentIndex(0)  # Schematic
-    assert not win.bom_variant_bar.isHidden()
-    win.circuit_tabs.setCurrentIndex(1)  # BOM
-    assert not win.bom_variant_bar.isHidden()
-    win.circuit_tabs.setCurrentIndex(2)  # Logs
-    assert win.bom_variant_bar.isHidden()
+    # Variant bar stays pinned above circuit_tabs across all 4 tabs (Schematic/BOM/Logs/TF) so tab bar never shifts
+    for tab_idx in (0, 1, 2, 3):
+        win.circuit_tabs.setCurrentIndex(tab_idx)
+        assert not win.bom_variant_bar.isHidden()
     win.circuit_tabs.setCurrentIndex(0)  # Back to Schematic
-    assert not win.bom_variant_bar.isHidden()
     assert win.btn_var_base.isEnabled() and win.btn_var_base.isChecked()
     assert not win.btn_var_fit.isEnabled()
     assert not win.btn_var_xform.isEnabled()
@@ -3227,6 +3325,387 @@ def test_new_presets_pack_grid_accuracy_state_isolation_and_ru_i18n(win, capsys)
     finally:
         set_language("en")
         win.set_language("en", persist=False)
+
+
+def test_antigravity_ui_appearance_schemes_splitters_viewports_and_color_dialog_guard(qapp, tmp_path):
+    """Verify EMFieldBench-parity UI/UX upgrade:
+    - 4 base themes × 8 calibrated Color Schemes + custom Accent/Text/Muted overrides
+    - polarity auto-protection when switching Dark <-> Light
+    - macOS non-closing QColorDialog stray-reject guard on SettingsDialog
+    - HairlineSplitter on main/work splitters, borderless RoundedViewportDecorator on canvases.
+    """
+    from PySide6.QtWidgets import QDialog
+
+    from filterbench.settings import AppSettings, load_settings
+    from filterbench.ui.controls import HairlineSplitter, RoundedViewportDecorator
+    from filterbench.ui.settings_dialog import SettingsDialog
+    from filterbench.ui.theme import COLOR_SCHEME_ORDER, THEME_ORDER, resolve_palette
+
+    # 1. All 4 base themes × 8 color schemes resolve cleanly with matching plot_bg == panel_bg
+    for tk in THEME_ORDER:
+        for sk in COLOR_SCHEME_ORDER:
+            pal = resolve_palette(tk, color_scheme=sk)
+            assert pal["name"] == tk
+            assert pal["color_scheme"] == sk
+            assert pal["plot_bg"] == pal["panel_bg"]
+            assert pal["accent"].startswith("#") and len(pal["accent"]) == 7
+            assert pal["accent_fg"].startswith("#") and len(pal["accent_fg"]) == 7
+
+    custom_pal = resolve_palette(
+        "dark",
+        color_scheme="nordic_slate",
+        accent_color="#499892",
+        text_color="#E8ECEB",
+        muted_text_color="#899998",
+    )
+    assert custom_pal["accent"] == "#499892"
+    assert custom_pal["text"] == "#E8ECEB"
+    assert custom_pal["muted"] == "#899998"
+
+    cfg = tmp_path / "settings.json"
+    w = FilterBenchWindow(
+        user_presets_path=tmp_path / "presets.json",
+        settings_path=cfg,
+        prompt_on_close=False,
+    )
+    try:
+        # 2. HairlineSplitter & borderless RoundedViewportDecorator attached
+        assert isinstance(w.main_splitter, HairlineSplitter)
+        assert isinstance(w.work_splitter, HairlineSplitter)
+        assert len(w._rounded_viewports) == 6  # schematic + 5 plot canvases
+        assert all(
+            isinstance(d, RoundedViewportDecorator) and d.show_border is False
+            for d in w._rounded_viewports
+        )
+
+        # 3. SettingsDialog Appearance controls, persistence & polarity auto-clear
+        dlg = SettingsDialog(w._settings, w._pal, w)
+        dlg.settings_changed.connect(w.apply_settings)
+        try:
+            assert dlg.cb_color_scheme.count() == len(COLOR_SCHEME_ORDER)
+            idx_nordic = dlg.cb_color_scheme.findData("nordic_slate")
+            assert idx_nordic >= 0
+            dlg.cb_color_scheme.setCurrentIndex(idx_nordic)
+            assert w._settings.color_scheme == "nordic_slate"
+            assert w._pal["accent"] == "#5B82AC"
+            assert load_settings(cfg).color_scheme == "nordic_slate"
+
+            # Custom color override persists and updates live palette
+            dlg.set_custom_color("accent", "#6488C4")
+            dlg.set_custom_color("text", "#F0F2F5")
+            assert w._settings.accent_color == "#6488C4"
+            assert w._pal["accent"] == "#6488C4"
+            assert w._pal["text"] == "#F0F2F5"
+
+            # Switching from Dark -> Light auto-clears illegible light custom text
+            dlg.cb_theme.setCurrentIndex(dlg.cb_theme.findData("light"))
+            assert w._settings.theme == "light"
+            assert w._settings.text_color == ""
+            assert w._settings.accent_color == "#6488C4"
+
+            # 5. Non-closing QColorDialog stray-reject guard keeps SettingsDialog open
+            dlg.show()
+            dlg._suppress_stray_reject = True
+            dlg.reject()
+            dlg.done(int(QDialog.Rejected))
+            assert dlg.isVisible()
+            dlg._suppress_stray_reject = False
+            dlg.accept()
+            assert not dlg.isVisible()
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_chart_zoom_pan_pin_export_and_detach_parity(qapp, tmp_path):
+    """Verify EMFieldBench-parity chart interactions across all 5 FilterBench tabs:
+    - Zoom In / Out / Reset View (log-X Bode, equal-aspect Smith & P-Z, radial Polar, shared-X Time)
+    - 4-way pan & keyboard reset/escape
+    - Click-to-pin / toggle-unpin / FIFO cap / Clear Pins button & Export Pinned CSV
+    - Contextual Export ▾ menu (PNG, SVG, Clipboard, P-Z / FIR Taps CSV, Time CSV)
+    - Multi-monitor Detach / Dock lifecycle (re-docking cleanly on window close).
+    """
+    import math
+
+    w = FilterBenchWindow(
+        user_presets_path=tmp_path / "presets.json",
+        settings_path=tmp_path / "settings.json",
+        prompt_on_close=False,
+    )
+    try:
+        w.resize(1460, 900)
+        w.show()
+
+        # 1. Bode (log-X): Zoom In shrinks log-span symmetrically & syncs Mag/Phase/Delay X
+        bode = w.canvases["bode"]
+        ax_mag = bode.axes["mag"]
+        ax_ph = bode.axes["phase"]
+        orig_x = ax_mag.get_xlim()
+        orig_y = ax_mag.get_ylim()
+        assert not bode.is_zoomed()
+
+        w.btn_chart_zoom_in.click()
+        assert bode.is_zoomed()
+        zx = ax_mag.get_xlim()
+        zy = ax_mag.get_ylim()
+        assert zx[0] > 0.0 and (math.log10(zx[1]) - math.log10(zx[0])) < (math.log10(orig_x[1]) - math.log10(orig_x[0]))
+        assert (zy[1] - zy[0]) < (orig_y[1] - orig_y[0])
+        assert ax_ph.get_xlim() == pytest.approx(zx, rel=1e-6)
+
+        # Pan shifts limits; Fit button restores exact original limits
+        bode.pan_by_fraction(0.10, -0.05)
+        px = ax_mag.get_xlim()
+        assert px[0] > zx[0]
+        w.btn_chart_fit.click()
+        assert not bode.is_zoomed()
+        assert ax_mag.get_xlim() == pytest.approx(orig_x, rel=1e-6)
+        assert ax_mag.get_ylim() == pytest.approx(orig_y, rel=1e-6)
+
+        # Zoom Out widens view cleanly, then reset
+        w.btn_chart_zoom_out.click()
+        ox = ax_mag.get_xlim()
+        assert (math.log10(ox[1]) - math.log10(ox[0])) > (math.log10(orig_x[1]) - math.log10(orig_x[0]))
+        bode.reset_view()
+
+        # Smooth trackpad pixelDelta wheel produces a very gentle proportional zoom (< 4% span change)
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+
+        orig_lspan = math.log10(orig_x[1]) - math.log10(orig_x[0])
+        ev_tp = QWheelEvent(
+            QPointF(bode.width() * 0.5, bode.height() * 0.35),
+            QPointF(bode.width() * 0.5, bode.height() * 0.35),
+            QPoint(0, 8), QPoint(0, 15),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
+        )
+        bode.wheelEvent(ev_tp)
+        tx = bode.target_xlim(ax_mag)
+        assert tx is not None
+        tp_lspan = math.log10(tx[1]) - math.log10(tx[0])
+        assert 0.94 * orig_lspan < tp_lspan < orig_lspan
+        bode.reset_view()
+
+        # Chart zoom/pin controls sit directly on the active chart tab page
+        assert w._chart_ctrl_widget.parentWidget() is not None
+        assert w.tabs.currentWidget().isAncestorOf(w._chart_ctrl_widget)
+
+        # 2. Click-to-Pin, Toggle-Unpin, Clear Pins button & Export Pinned Points CSV
+        assert not w.btn_chart_clear_pins.isEnabled()
+        assert bode.pin_count() == 0
+        assert bode.toggle_pin_at(ax_mag, 1.0, -3.0) is True
+        assert bode.pin_count() == 1
+        assert w.btn_chart_clear_pins.isEnabled()
+        assert "(1)" in w.btn_chart_clear_pins.text()
+        assert bode.toggle_pin_at(ax_mag, 2.5, -30.0) is True
+        assert bode.pin_count() == 2
+        assert "(2)" in w.btn_chart_clear_pins.text()
+
+        # Re-clicking the same point toggles it off cleanly
+        assert bode.toggle_pin_at(ax_mag, 1.0, -3.0) is False
+        assert bode.pin_count() == 1
+
+        # Export PNG, SVG, Clipboard, and Pinned Points CSV from Bode
+        png_out = w.export_active_chart_png(tmp_path / "bode.png")
+        assert png_out.exists() and png_out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        svg_out = w.export_active_chart_svg(tmp_path / "bode.svg")
+        assert svg_out.exists() and "<svg" in svg_out.read_text(encoding="utf-8")
+        assert bode.copy_image_to_clipboard() is True
+        pins_csv = w.export_active_pins_csv(tmp_path / "bode_pins.csv")
+        pins_txt = pins_csv.read_text(encoding="utf-8")
+        assert "pin,chart,x,y,y2,readout" in pins_txt and "bode_mag" in pins_txt
+
+        # Clear Pins button clears cleanly
+        w.btn_chart_clear_pins.click()
+        assert bode.pin_count() == 0
+        assert not w.btn_chart_clear_pins.isEnabled()
+
+        # 3. Smith Chart: equal-aspect isotropic zoom + pin (with zero Matplotlib aspect warnings)
+        import logging
+
+        class _AspectWarnCatcher(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.msgs: list[str] = []
+
+            def emit(self, record):
+                if "Ignoring fixed" in record.getMessage():
+                    self.msgs.append(record.getMessage())
+
+        _catcher = _AspectWarnCatcher()
+        logging.getLogger("matplotlib").addHandler(_catcher)
+        try:
+            w.tabs.setCurrentIndex(1)
+            sm = w.canvases["smith"]
+            ax_sm = sm.axes["smith"]
+            sm.draw()
+            sm_orig_x = ax_sm.get_xlim()
+            sm_orig_y = ax_sm.get_ylim()
+            sm.zoom_in()
+            sm.draw()
+            assert (ax_sm.get_xlim()[1] - ax_sm.get_xlim()[0]) < (sm_orig_x[1] - sm_orig_x[0])
+            assert (ax_sm.get_ylim()[1] - ax_sm.get_ylim()[0]) < (sm_orig_y[1] - sm_orig_y[0])
+            sm.reset_view()
+            sm.draw()
+            assert ax_sm.get_xlim() == pytest.approx(sm_orig_x, rel=1e-6)
+            assert sm.toggle_pin_at(ax_sm, 0.0, 0.0) is True
+            assert sm.pin_count() == 1 and "VSWR" in sm.pinned_points[0]["text"]
+            sm.clear_pins()
+            assert _catcher.msgs == [], f"Unexpected Matplotlib aspect warnings: {_catcher.msgs}"
+        finally:
+            logging.getLogger("matplotlib").removeHandler(_catcher)
+
+        # 4. Polar Chart: radial rmax zoom + pin
+        w.tabs.setCurrentIndex(2)
+        pol = w.canvases["polar"]
+        ax_pol = pol.axes["polar"]
+        pol_r0 = ax_pol.get_ylim()[1]
+        pol.zoom_in()
+        assert ax_pol.get_ylim()[1] < pol_r0
+        pol.reset_view()
+        assert ax_pol.get_ylim()[1] == pytest.approx(pol_r0, rel=1e-6)
+        assert pol.toggle_pin_at(ax_pol, -1.5, 0.7) is True
+        assert pol.pin_count() == 1
+        pol.clear_pins()
+
+        # 5. P-Z tab: contextual Export menu + Analog P-Z CSV & Digital FIR Taps CSV
+        w.tabs.setCurrentIndex(3)
+        pz_actions = [a.text() for a in w._chart_export_menu.actions() if not a.isSeparator()]
+        assert any("Poles & Zeros" in t for t in pz_actions)
+        pz_csv = w.export_pz_or_taps_csv(tmp_path / "pz.csv")
+        assert "kind,domain,real,imag,magnitude" in pz_csv.read_text(encoding="utf-8")
+
+        # 6. Time & Ringing tab: contextual Export menu + Time CSV + shared-X zoom
+        w.tabs.setCurrentIndex(4)
+        tm = w.canvases["time"]
+        tm_actions = [a.text() for a in w._chart_export_menu.actions() if not a.isSeparator()]
+        assert any("Time Response" in t for t in tm_actions)
+        tm_csv = w.export_time_csv(tmp_path / "time.csv")
+        assert "t_s,step_response,impulse_response" in tm_csv.read_text(encoding="utf-8")
+        ax_st = tm.axes["step"]
+        ax_im = tm.axes["impulse"]
+        t_orig = ax_st.get_xlim()
+        tm.zoom_in()
+        assert ax_st.get_xlim()[1] - ax_st.get_xlim()[0] < t_orig[1] - t_orig[0]
+        assert ax_im.get_xlim() == pytest.approx(ax_st.get_xlim(), rel=1e-6)
+        tm.reset_view()
+
+        # 7. Multi-monitor Detach / Dock lifecycle (including re-dock on window close)
+        assert not w._chart_detached
+        assert w.btn_detach_charts.text() == "Detach"
+        w.btn_detach_charts.click()
+        assert w._chart_detached
+        assert w._chart_window is not None and w._chart_window.isVisible()
+        assert w.chart_panel.parentWidget() is w._chart_window
+        assert w.btn_detach_charts.text() == "Dock"
+
+        # Closing the detached window cleanly re-docks chart_panel back into work_splitter
+        w._chart_window.close()
+        assert not w._chart_detached
+        assert w.btn_detach_charts.text() == "Detach"
+        assert w.work_splitter.indexOf(w.chart_panel) >= 0
+
+        # Digital FIR switches P-Z export menu item to FIR Taps CSV
+        w.cb_domain.setCurrentIndex(w.cb_domain.findData("fir"))
+        w.on_design()
+        w.tabs.setCurrentIndex(3)
+        fir_actions = [a.text() for a in w._chart_export_menu.actions() if not a.isSeparator()]
+        assert any("FIR Taps" in t for t in fir_actions)
+        fir_csv = w.export_pz_or_taps_csv(tmp_path / "fir_taps.csv")
+        assert "tap_n,h_n" in fir_csv.read_text(encoding="utf-8")
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_unified_tooltips_and_macos_file_open_event(win, tmp_path):
+    """Unified rounded tooltips (no giant HTML help dumps) and macOS Finder QFileOpenEvent loading."""
+    from PySide6.QtGui import QFileOpenEvent
+    from PySide6.QtWidgets import QApplication, QLabel
+    from filterbench.ui.controls import polish_tooltip_widget
+    from filterbench.ui.main_window import _FileOpenEventFilter
+
+    # 1. Unified EMFieldBench-style QToolTip QSS is stored globally and applied to unparented tips
+    app = QApplication.instance()
+    tip_qss = str(getattr(app, "_fb_tooltip_qss", ""))
+    assert "border-radius: 7px" in tip_qss
+    fake_tip = QLabel("Component info")
+    try:
+        polish_tooltip_widget(fake_tip)
+        assert "border-radius: 7px" in fake_tip.styleSheet()
+    finally:
+        fake_tip.deleteLater()
+
+    # 2. Schematic view does NOT have giant HELP HTML dumped into setToolTip()
+    assert win.schematic_view.toolTip() == ""
+    assert win.schematic_view.whatsThis() != ""
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+    assert "Odd N = 3..11" in win.sp_order.toolTip()
+
+    # 3. macOS Finder QFileOpenEvent opens saved .fbench.json (both buffered pre-attach and live)
+    win.on_design()
+    proj1 = tmp_path / "finder_open_1.fbench.json"
+    proj2 = tmp_path / "finder_open_2.fbench.json"
+    win.save_project_file(proj1)
+    win.sp_order.setValue(7)
+    win.on_design()
+    win.save_project_file(proj2)
+    assert proj1.exists() and proj2.exists()
+
+    filt = _FileOpenEventFilter()
+    # Cold-start buffered event before attach(win)
+    ev1 = QFileOpenEvent(str(proj1))
+    assert filt.eventFilter(app, ev1) is True
+    assert filt._pending == [proj1]
+    filt.attach(win)
+    assert win._project_path == proj1
+
+    # Running-app event after attach(win)
+    ev2 = QFileOpenEvent(str(proj2))
+    assert filt.eventFilter(app, ev2) is True
+    assert win._project_path == proj2
+
+    # 4. Separate Analog Circuit & Real-World Parts sections toggle cleanly by domain/mode
+    assert win.gb_analog.title() == "ANALOG CIRCUIT"
+    assert win.gb_real_parts.title() == "REAL-WORLD PARTS"
+    assert not win.gb_real_parts.isHidden()
+    win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.BUTTERWORTH))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("st_load"))
+    assert win.gb_real_parts.isHidden()
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("active"))
+    assert not win.gb_real_parts.isHidden()
+    win.cb_domain.setCurrentIndex(win.cb_domain.findData("fir"))
+    assert win.gb_analog.isHidden() and win.gb_real_parts.isHidden()
+    win.cb_domain.setCurrentIndex(win.cb_domain.findData("analog"))
+    win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+    assert not win.gb_real_parts.isHidden()
+
+    # 5. Header bar matches EMFieldBench right cluster order: Docs -> Left -> Right -> Settings
+    win.resize(1380, 900)
+    win.show()
+    app.processEvents()
+    assert win.btn_help.x() < win.btn_toggle_left.x() < win.btn_context_help.x() < win.btn_settings.x()
+
+    # 6. Topology combo fits every EN and RU option without clipping at default sidebar width
+    for lang_code in ("en", "ru"):
+        win.set_language(lang_code, persist=False)
+        win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+        win.cb_type.setCurrentIndex(win.cb_type.findData(FilterType.BANDPASS))
+        app.processEvents()
+        cb = win.cb_analog_mode
+        fm = cb.fontMetrics()
+        avail_txt_w = cb.width() - 32
+        for idx in range(cb.count()):
+            txt = cb.itemText(idx)
+            assert fm.horizontalAdvance(txt) <= avail_txt_w, f"{lang_code} topology clipped: {txt!r}"
+    win.set_language("en", persist=False)
+
+
+
+
+
 
 
 

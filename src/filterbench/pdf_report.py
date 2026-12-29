@@ -31,7 +31,7 @@ from matplotlib.patches import Arc, Circle, FancyBboxPatch, Polygon
 from . import __version__
 from .core.timedomain import TimeResponse, analyze_ringing
 from .exports import timestamped_filename
-from .schematic import BOMRow, SchematicDocument
+from .schematic import BOMRow, SchematicDocument, split_q_lines
 from .smith import constant_r_circle, constant_x_circle
 
 __all__ = [
@@ -102,6 +102,8 @@ _PDF_RU: dict[str, str] = {
     "zeros": "Нули",
     "time_title": "Переходная и импульсная характеристики (звон)",
     "time_title_short": "Временные характеристики",
+    "step_title": "Переходная характеристика (ПХ)",
+    "imp_title": "Импульсная характеристика (ИХ / звон)",
     "time_na": "Временные характеристики недоступны",
     "step_lbl": "ПХ",
     "step_ylabel": "Переходная х-ка",
@@ -215,6 +217,8 @@ _PDF_EN: dict[str, str] = {
     "zeros": "Zeros",
     "time_title": "Time-Domain Step & Impulse Ringing",
     "time_title_short": "Time-Domain Response",
+    "step_title": "Step Response",
+    "imp_title": "Impulse Response & Ringing",
     "time_na": "Time-domain response unavailable",
     "step_lbl": "Step",
     "step_ylabel": "Step Response",
@@ -1051,7 +1055,9 @@ def _stamp_chrome(
     if not is_cover:
         fig.text(0.065, 0.962, f"FilterBench v{__version__}  ·  {project_name}",
                  fontsize=8, fontweight="bold", color=_PRINT["accent"], va="center")
-        fig.text(0.935, 0.962, title[:64], fontsize=8, color=_PRINT["muted"],
+        hdr_title = _clip_line(title, 88)
+        hdr_fs = 7.4 if len(hdr_title) > 60 else 8.0
+        fig.text(0.935, 0.962, hdr_title, fontsize=hdr_fs, color=_PRINT["muted"],
                  ha="right", va="center")
         ax_top = fig.add_axes([0.065, 0.948, 0.87, 0.002])
         ax_top.axis("off")
@@ -1082,6 +1088,23 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
     )
     ax.add_patch(frame)
 
+    # Scale typography dynamically to physical points-per-doc-unit inside the PDF
+    # bounding box so stacked multi-line parasitic annotations always keep crisp whitespace.
+    pos = ax.get_position()
+    box_w_pt = float(pos.width) * PAGE_W * 72.0
+    box_h_pt = float(pos.height) * PAGE_H * 72.0
+    pt_per_u = min(
+        box_w_pt / max(1.0, doc.width + 16.0),
+        box_h_pt / max(1.0, doc.height + 10.0),
+    )
+    fs_q = min(5.4, max(3.9, 6.8 * pt_per_u))
+    fs_val = min(6.2, max(4.5, 8.0 * pt_per_u))
+    fs_ref = min(5.8, max(4.3, 7.6 * pt_per_u))
+    fs_freq = min(6.0, max(4.5, 7.8 * pt_per_u))
+    fs_title = min(8.2, max(6.4, 10.5 * pt_per_u))
+    fs_sub = min(6.3, max(4.8, 8.0 * pt_per_u))
+    fs_badge = min(6.0, max(4.6, 7.8 * pt_per_u))
+
     for w in doc.wires:
         ax.plot([w.x1, w.x2], [w.y1, w.y2], color=_PRINT["wire"], lw=1.25,
                 solid_capstyle="round", zorder=2)
@@ -1101,28 +1124,35 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
                     arc = Arc((cx, y), step, step * 1.05, angle=0, theta1=180, theta2=360,
                               color=_PRINT["sym"], lw=1.55, zorder=3)
                     ax.add_patch(arc)
+                q_lines = split_q_lines(s.q_str)
+                q_lh = 11.2
+                if q_lines:
+                    for qi, ql_txt in enumerate(q_lines):
+                        qy = (y - 13.5) - (len(q_lines) - 1 - qi) * q_lh
+                        ax.text(x, qy, ql_txt, ha="center", va="center",
+                                fontsize=fs_q, family="monospace", color=_PRINT["q_col"])
+                    val_y = (y - 13.5) - len(q_lines) * q_lh - 2.0
+                else:
+                    val_y = y - 22.0
                 if s.value_str:
-                    ax.text(x, y - 24, s.value_str, ha="center", va="center",
-                            fontsize=6.5, family="monospace", color=_PRINT["ink"])
-                if s.q_str:
-                    ax.text(x, y - 13, s.q_str, ha="center", va="center",
-                            fontsize=5.8, family="monospace", color=_PRINT["q_col"])
-                ax.text(x, y + 11, s.refdes, ha="center", va="center",
-                        fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["muted"])
+                    ax.text(x, val_y, s.value_str, ha="center", va="center",
+                            fontsize=fs_val, family="monospace", color=_PRINT["ink"])
+                ax.text(x, y + 11.5, s.refdes, ha="center", va="center",
+                        fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["muted"])
             else:
                 for k in range(4):
                     cy = y - h + (k + 0.5) * step
                     arc = Arc((x, cy), step * 1.05, step, angle=0, theta1=-90, theta2=90,
                               color=_PRINT["sym"], lw=1.55, zorder=3)
                     ax.add_patch(arc)
-                ax.text(x + 11, y - 9, s.refdes, ha="left", va="center",
-                        fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["muted"])
+                ax.text(x + 11, y - 11.5, s.refdes, ha="left", va="center",
+                        fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["muted"])
                 if s.value_str:
-                    ax.text(x + 11, y + 1, s.value_str, ha="left", va="center",
-                            fontsize=6.5, family="monospace", color=_PRINT["ink"])
-                if s.q_str:
-                    ax.text(x + 11, y + 11, s.q_str, ha="left", va="center",
-                            fontsize=5.8, family="monospace", color=_PRINT["q_col"])
+                    ax.text(x + 11, y, s.value_str, ha="left", va="center",
+                            fontsize=fs_val, family="monospace", color=_PRINT["ink"])
+                for qi, ql_txt in enumerate(split_q_lines(s.q_str)):
+                    ax.text(x + 11, y + 11.5 + qi * 10.8, ql_txt, ha="left", va="center",
+                            fontsize=fs_q, family="monospace", color=_PRINT["q_col"])
 
         elif s.kind == "capacitor":
             if s.orientation == "H":
@@ -1131,28 +1161,35 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
                 ax.plot([x + gap, x + h], [y, y], color=_PRINT["wire"], lw=1.25, zorder=2)
                 ax.plot([x - gap, x - gap], [y - 10.5, y + 10.5], color=_PRINT["sym"], lw=1.9, zorder=3)
                 ax.plot([x + gap, x + gap], [y - 10.5, y + 10.5], color=_PRINT["sym"], lw=1.9, zorder=3)
+                q_lines = split_q_lines(s.q_str)
+                q_lh = 11.2
+                if q_lines:
+                    for qi, ql_txt in enumerate(q_lines):
+                        qy = (y - 16.5) - (len(q_lines) - 1 - qi) * q_lh
+                        ax.text(x, qy, ql_txt, ha="center", va="center",
+                                fontsize=fs_q, family="monospace", color=_PRINT["q_col"])
+                    val_y = (y - 16.5) - len(q_lines) * q_lh - 2.0
+                else:
+                    val_y = y - 24.0
                 if s.value_str:
-                    ax.text(x, y - 26, s.value_str, ha="center", va="center",
-                            fontsize=6.3, family="monospace", color=_PRINT["ink"])
-                if s.q_str:
-                    ax.text(x, y - 16.5, s.q_str, ha="center", va="center",
-                            fontsize=5.6, family="monospace", color=_PRINT["q_col"])
-                ax.text(x, y + 19, s.refdes, ha="center", va="center",
-                        fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["muted"])
+                    ax.text(x, val_y, s.value_str, ha="center", va="center",
+                            fontsize=fs_val, family="monospace", color=_PRINT["ink"])
+                ax.text(x, y + 19.5, s.refdes, ha="center", va="center",
+                        fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["muted"])
             else:
                 gap = 3.5
                 ax.plot([x, x], [y - h, y - gap], color=_PRINT["wire"], lw=1.25, zorder=2)
                 ax.plot([x, x], [y + gap, y + h], color=_PRINT["wire"], lw=1.25, zorder=2)
                 ax.plot([x - 10.5, x + 10.5], [y - gap, y - gap], color=_PRINT["sym"], lw=1.9, zorder=3)
                 ax.plot([x - 10.5, x + 10.5], [y + gap, y + gap], color=_PRINT["sym"], lw=1.9, zorder=3)
-                ax.text(x + 13, y - 9, s.refdes, ha="left", va="center",
-                        fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["muted"])
+                ax.text(x + 13, y - 11.5, s.refdes, ha="left", va="center",
+                        fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["muted"])
                 if s.value_str:
-                    ax.text(x + 13, y + 1, s.value_str, ha="left", va="center",
-                            fontsize=6.5, family="monospace", color=_PRINT["ink"])
-                if s.q_str:
-                    ax.text(x + 13, y + 11, s.q_str, ha="left", va="center",
-                            fontsize=5.8, family="monospace", color=_PRINT["q_col"])
+                    ax.text(x + 13, y, s.value_str, ha="left", va="center",
+                            fontsize=fs_val, family="monospace", color=_PRINT["ink"])
+                for qi, ql_txt in enumerate(split_q_lines(s.q_str)):
+                    ax.text(x + 13, y + 11.5 + qi * 10.8, ql_txt, ha="left", va="center",
+                            fontsize=fs_q, family="monospace", color=_PRINT["q_col"])
 
         elif s.kind == "resistor":
             n_zig = 6
@@ -1162,20 +1199,20 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
                 ys = [y] + [y + (-5.5 if k % 2 else 5.5) for k in range(1, n_zig + 1)] + [y]
                 ax.plot(xs, ys, color=_PRINT["wire"], lw=1.35, zorder=3)
                 if s.value_str:
-                    ax.text(x, y - 14, s.value_str, ha="center", va="center",
-                            fontsize=6.5, family="monospace", color=_PRINT["ink"])
-                ax.text(x, y + 14, s.refdes, ha="center", va="center",
-                        fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["muted"])
+                    ax.text(x, y - 14.5, s.value_str, ha="center", va="center",
+                            fontsize=fs_val, family="monospace", color=_PRINT["ink"])
+                ax.text(x, y + 14.5, s.refdes, ha="center", va="center",
+                        fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["muted"])
             else:
                 dy = sp / (n_zig + 1)
                 xs = [x] + [x + (-5.5 if k % 2 else 5.5) for k in range(1, n_zig + 1)] + [x]
                 ys = [y - h] + [y - h + k * dy for k in range(1, n_zig + 1)] + [y + h]
                 ax.plot(xs, ys, color=_PRINT["wire"], lw=1.35, zorder=3)
-                ax.text(x + 11, y - 5, s.refdes, ha="left", va="center",
-                        fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["muted"])
+                ax.text(x + 11, y - 5.5, s.refdes, ha="left", va="center",
+                        fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["muted"])
                 if s.value_str:
-                    ax.text(x + 11, y + 7, s.value_str, ha="left", va="center",
-                            fontsize=6.5, family="monospace", color=_PRINT["ink"])
+                    ax.text(x + 11, y + 7.5, s.value_str, ha="left", va="center",
+                            fontsize=fs_val, family="monospace", color=_PRINT["ink"])
 
         elif s.kind in ("ac_source", "i_source"):
             ax.add_patch(Circle((x, y), h, facecolor="#FFFFFF", edgecolor=_PRINT["wire"], lw=1.35, zorder=3))
@@ -1195,7 +1232,7 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
         elif s.kind == "port":
             ax.add_patch(Circle((x, y), 3.6, facecolor="#FFFFFF", edgecolor=_PRINT["sym"], lw=1.4, zorder=4))
             ax.text(x, y - 14, s.refdes, ha="center", va="center",
-                    fontsize=6.0, fontweight="bold", family="monospace", color=_PRINT["ink"])
+                    fontsize=fs_ref, fontweight="bold", family="monospace", color=_PRINT["ink"])
 
         elif s.kind == "opamp_block":
             bw, bh = sp, 88.0
@@ -1206,33 +1243,35 @@ def _draw_schematic_vector(ax, doc: SchematicDocument, *, lang: str = "en") -> N
             )
             ax.add_patch(box)
             ax.text(x, y - 22, _localize_phrase(s.refdes, lang), ha="center", va="center",
-                    fontsize=6.2, fontweight="bold", family="monospace", color=_PRINT["ink"], zorder=4)
+                    fontsize=fs_val, fontweight="bold", family="monospace", color=_PRINT["ink"], zorder=4)
             if s.value_str:
                 ax.text(x, y - 1, s.value_str, ha="center", va="center",
-                        fontsize=6.0, family="monospace", color=_PRINT["ink"], zorder=4)
+                        fontsize=fs_ref, family="monospace", color=_PRINT["ink"], zorder=4)
             if s.extra_str:
                 ax.text(x, y + 20, s.extra_str, ha="center", va="center",
-                        fontsize=5.6, family="monospace", color=_PRINT["q_col"], zorder=4)
+                        fontsize=fs_q, family="monospace", color=_PRINT["q_col"], zorder=4)
 
     for a in doc.annotations:
         ann_txt = _localize_phrase(a.text, lang) if a.role != "freq" else a.text
         if a.role == "title":
             ax.text(a.x, a.y - 3, ann_txt, ha="left", va="center",
-                    fontsize=8.2, fontweight="bold", color=_PRINT["ink"])
+                    fontsize=fs_title, fontweight="bold", color=_PRINT["ink"])
         elif a.role == "freq":
             ax.text(a.x, a.y - 2, ann_txt, ha="center", va="center",
-                    fontsize=6.2, fontweight="bold", family="monospace", color=_PRINT["freq_col"])
+                    fontsize=fs_freq, fontweight="bold", family="monospace", color=_PRINT["freq_col"])
         else:
             ax.text(a.x, a.y - 2, ann_txt, ha="left", va="center",
-                    fontsize=6.4, color=_PRINT["muted"])
+                    fontsize=fs_sub, color=_PRINT["muted"])
 
     if doc.badge:
-        ax.text(doc.width - 14.0, 20.0, _localize_phrase(doc.badge, lang), ha="right", va="center",
-                fontsize=6.5, fontweight="bold", family="monospace", color=_PRINT["q_col"])
+        hdr_ys = [a.y for a in doc.annotations if a.role in ("title", "subtitle")]
+        by = (max(hdr_ys) + 14.0) if hdr_ys else 42.0
+        ax.text(20.0, by, _localize_phrase(doc.badge, lang), ha="left", va="center",
+                fontsize=fs_badge, fontweight="bold", family="monospace", color=_PRINT["q_col"])
 
 
-_BOM_COL_WIDTHS = [0.09, 0.16, 0.18, 0.13, 0.11, 0.05, 0.12, 0.16]
-_BOM_COL_CHARS = [9, 16, 18, 13, 11, 4, 12, 16]
+_BOM_COL_WIDTHS = [0.08, 0.16, 0.17, 0.14, 0.11, 0.07, 0.11, 0.16]
+_BOM_COL_CHARS = [9, 16, 17, 15, 11, 6, 12, 16]
 
 
 def _wrap_bom_row(r: BOMRow, *, lang: str = "en") -> list[str]:
@@ -1309,8 +1348,8 @@ def _build_cover_and_bom_pages(data: PDFReportData, lang: str) -> list[Figure]:
     fig = _new_page()
 
     # Top title banner (true geometric circular corners via physical-inch axes)
-    banner_w, banner_h = 0.87, 0.066
-    banner_y = 0.892
+    banner_w, banner_h = 0.87, 0.076
+    banner_y = 0.884
     banner = fig.add_axes([0.065, banner_y, banner_w, banner_h])
     _draw_rounded_box(
         banner,
@@ -1321,18 +1360,25 @@ def _build_cover_and_bom_pages(data: PDFReportData, lang: str) -> list[Figure]:
         edgecolor=_PRINT["accent"],
         lw=1.0,
     )
-    banner.text(0.025, 0.67, _pt("report_banner", lang),
-                fontsize=13, fontweight="bold", color=_PRINT["accent"], transform=banner.transAxes, va="center")
-    sub_limit = 56 if data.verify_badge else 84
+    banner.text(0.025, 0.72, _pt("report_banner", lang),
+                fontsize=12.6, fontweight="bold", color=_PRINT["accent"], transform=banner.transAxes, va="center")
     title_loc = _localize_phrase(data.title, lang)
-    sub_text = _clip_line(f"{data.project_name}  ·  {title_loc}", sub_limit)
-    banner.text(0.025, 0.26, sub_text,
-                fontsize=9.1, fontweight="bold", color=_PRINT["ink"], transform=banner.transAxes, va="center")
+    raw_sub = f"{data.project_name}  ·  {title_loc}"
+    if data.verify_badge:
+        sub_fs = 8.4 if len(raw_sub) <= 58 else (7.6 if len(raw_sub) <= 74 else 7.0)
+        sub_text = _wrap_cell(raw_sub, 62) if len(raw_sub) > 68 else raw_sub
+    else:
+        sub_fs = 8.8 if len(raw_sub) <= 78 else 7.8
+        sub_text = raw_sub
+    banner.text(0.025, 0.27, sub_text,
+                fontsize=sub_fs, fontweight="bold", color=_PRINT["ink"], transform=banner.transAxes, va="center")
     if data.verify_badge:
         badge_loc = _localize_phrase(data.verify_badge, lang)
-        banner.text(0.975, 0.50, _clip_line(badge_loc, 38), fontsize=7.9, fontweight="bold",
+        badge_wrapped = textwrap.fill(badge_loc, width=36) if len(badge_loc) > 36 else badge_loc
+        badge_fs = 7.0 if "\n" in badge_wrapped else 7.7
+        banner.text(0.975, 0.50, badge_wrapped, fontsize=badge_fs, fontweight="bold",
                     color=_PRINT["badge_fg"], ha="right", va="center",
-                    bbox=dict(boxstyle="round,pad=0.35", facecolor=_PRINT["badge_bg"],
+                    bbox=dict(boxstyle="round,pad=0.32", facecolor=_PRINT["badge_bg"],
                               edgecolor="#86EFAC", lw=0.8),
                     transform=banner.transAxes)
 
@@ -1415,8 +1461,8 @@ def _build_cover_and_bom_pages(data: PDFReportData, lang: str) -> list[Figure]:
     bom_rows = data.schematic.bom if data.schematic is not None else []
     wrapped_bom = [_wrap_bom_row(r, lang=lang) for r in bom_rows]
     if data.schematic is not None:
-        sch_h = 0.238
-        sch_y = cli_y - sch_h - 0.028
+        sch_h = 0.246
+        sch_y = cli_y - sch_h - 0.026
         ax_sch = fig.add_axes([0.065, sch_y, 0.87, sch_h])
         fig.text(0.065, sch_y + sch_h + 0.005, _pt("schematic_title", lang),
                  fontsize=9.5, fontweight="bold", color=_PRINT["accent"])
@@ -1501,7 +1547,7 @@ def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
         return None
     fig = _new_page()
     gs = fig.add_gridspec(3, 1, height_ratios=[2.2, 1.0, 1.0],
-                          left=0.11, right=0.935, top=0.905, bottom=0.095, hspace=0.28)
+                          left=0.132, right=0.935, top=0.905, bottom=0.095, hspace=0.28)
     ax_mag = fig.add_subplot(gs[0])
     ax_ph = fig.add_subplot(gs[1], sharex=ax_mag)
     ax_gd = fig.add_subplot(gs[2], sharex=ax_mag)
@@ -1530,8 +1576,17 @@ def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
         ax_mag.set_ylim(y_lo, y_top)
     ax_mag.set_ylabel(_pt("mag_ylabel", lang), fontsize=9)
     title_loc = _localize_phrase(data.title, lang)
-    ax_mag.set_title(_clip_line(_pt("bode_title", lang, title=title_loc), 72),
-                     fontsize=10.2, fontweight="bold", pad=8)
+    bode_full = _pt("bode_title", lang, title=title_loc)
+    if len(bode_full) <= 68:
+        bode_title_txt, bode_fs = bode_full, 10.0
+    elif len(bode_full) <= 86:
+        bode_title_txt, bode_fs = bode_full, 8.9
+    elif " — " in bode_full:
+        p1, p2 = bode_full.split(" — ", 1)
+        bode_title_txt, bode_fs = f"{p1}\n{p2}", 8.8
+    else:
+        bode_title_txt, bode_fs = textwrap.fill(bode_full, width=78), 8.6
+    ax_mag.set_title(bode_title_txt, fontsize=bode_fs, fontweight="bold", pad=8)
     mag_leg_loc = "lower left"
     if data.s11_db is not None and len(data.s11_db) >= 4:
         s11_left = data.s11_db[: max(1, len(data.s11_db) // 8)]
@@ -1682,10 +1737,10 @@ def _build_bode_page(data: PDFReportData, lang: str) -> Figure | None:
 
 
 def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
-    """Page 3: 2×2 grid — Smith Chart, Polar, Pole-Zero/FIR Taps, and Time Domain."""
+    """Page 3: 2×2 grid — aligned Smith/Polar top row, Pole-Zero/Taps + split Step/Impulse bottom row."""
     fig = _new_page()
-    gs = fig.add_gridspec(2, 2, left=0.095, right=0.905, top=0.902, bottom=0.140,
-                          wspace=0.35, hspace=0.38)
+    gs = fig.add_gridspec(2, 2, left=0.132, right=0.935, top=0.890, bottom=0.140,
+                          wspace=0.34, hspace=0.34)
 
     # 1. Smith Chart (Top-Left)
     ax_sm = fig.add_subplot(gs[0, 0])
@@ -1723,12 +1778,22 @@ def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
     ax_sm.set_aspect("equal")
     ax_sm.set_xlabel("Re(Γ)", fontsize=8)
     ax_sm.set_ylabel("Im(Γ)", fontsize=8)
-    ax_sm.set_title(_pt("smith_title", lang, r0=data.r0), fontsize=9.2, fontweight="bold")
     _style_print_ax(ax_sm)
     ax_sm.grid(False)
 
-    # 2. Polar Response (Top-Right)
-    ax_pol = fig.add_subplot(gs[0, 1], projection="polar")
+    # 2. Polar Response (Top-Right) — inset slightly so 0°/180° labels & fc legend stay strictly within [0.065, 0.935]
+    p_pol_cell = gs[0, 1].get_position(fig)
+    pol_inset_x = 0.028
+    pol_inset_y = 0.018
+    ax_pol = fig.add_axes(
+        [
+            p_pol_cell.x0 + pol_inset_x,
+            p_pol_cell.y0 + pol_inset_y,
+            max(0.10, p_pol_cell.width - 2.0 * pol_inset_x),
+            max(0.10, p_pol_cell.height - 2.0 * pol_inset_y),
+        ],
+        projection="polar",
+    )
     if data.s21_db is not None and data.phase_deg is not None:
         mag = 10.0 ** (np.asarray(data.s21_db, float) / 20.0)
         theta = np.radians(data.phase_deg)
@@ -1736,9 +1801,29 @@ def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
         if data.cutoff_hz and data.f_hz is not None and len(data.f_hz):
             i = int(np.argmin(np.abs(data.f_hz - data.cutoff_hz)))
             ax_pol.plot(theta[i], mag[i], marker="o", ms=5.5, color=_PRINT["phase"], label="fc")
-            ax_pol.legend(loc="upper right", fontsize=7)
-    ax_pol.set_title(_pt("polar_title", lang), fontsize=9.2, fontweight="bold", pad=12)
+            ax_pol.legend(
+                loc="upper right",
+                bbox_to_anchor=(0.935, p_pol_cell.y1 + 0.004),
+                bbox_transform=fig.transFigure,
+                borderaxespad=0.0,
+                fontsize=7,
+            )
     _style_print_ax(ax_pol, polar=True)
+
+    # Align top-row chart header titles on one shared horizontal baseline
+    p_sm = gs[0, 0].get_position(fig)
+    p_pol = p_pol_cell
+    row1_title_y = max(p_sm.y1, p_pol.y1) + 0.020
+    fig.text(
+        0.5 * (p_sm.x0 + p_sm.x1), row1_title_y,
+        _pt("smith_title", lang, r0=data.r0),
+        ha="center", va="bottom", fontsize=9.3, fontweight="bold", color=_PRINT["ink"],
+    )
+    fig.text(
+        0.5 * (p_pol.x0 + p_pol.x1), row1_title_y,
+        _pt("polar_title", lang),
+        ha="center", va="bottom", fontsize=9.3, fontweight="bold", color=_PRINT["ink"],
+    )
 
     # 3. Pole-Zero Map or FIR Taps (Bottom-Left)
     ax_pz = fig.add_subplot(gs[1, 0])
@@ -1747,8 +1832,7 @@ def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
         ml, sl, _ = ax_pz.stem(n, data.fir_taps, basefmt=" ")
         sl.set_color(_PRINT["s21"])
         ml.set_color(_PRINT["phase"])
-        ax_pz.set_title(_pt("fir_title", lang, n=len(data.fir_taps), win=data.fir_window),
-                        fontsize=9.2, fontweight="bold")
+        pz_title_txt = _pt("fir_title", lang, n=len(data.fir_taps), win=data.fir_window)
         ax_pz.set_xlabel(_pt("sample_xlabel", lang), fontsize=8)
         ax_pz.set_ylabel("h[n]", fontsize=8)
         _style_print_ax(ax_pz)
@@ -1784,94 +1868,118 @@ def _build_rf_and_time_page(data: PDFReportData, lang: str) -> Figure:
         ax_pz.set_aspect("equal", adjustable="datalim")
         ax_pz.set_xlabel("Re(z)" if data.pz_domain == "z" else _pt("pz_real", lang, unit=pz_unit), fontsize=8)
         ax_pz.set_ylabel("Im(z)" if data.pz_domain == "z" else _pt("pz_imag", lang, unit=pz_unit), fontsize=8)
-        ax_pz.set_title(_pt("pz_title", lang, dom=data.pz_domain), fontsize=9.2, fontweight="bold")
+        pz_title_txt = _pt("pz_title", lang, dom=data.pz_domain)
         if len(poles) or len(zeros):
             ax_pz.legend(loc="upper right", fontsize=7)
         _style_print_ax(ax_pz)
 
-    # 4. Time-Domain Step & Impulse Response (Bottom-Right)
-    ax_tm = fig.add_subplot(gs[1, 1])
-    if data.step_t is not None and data.step_y is not None and len(data.step_t):
-        t_max = float(max(
-            data.step_t[-1],
-            data.imp_t[-1] if (data.imp_t is not None and len(data.imp_t)) else 0.0,
-        ))
+    p_pz = gs[1, 0].get_position(fig)
+    p_tm = gs[1, 1].get_position(fig)
+    row2_title_y = max(p_pz.y1, p_tm.y1) + 0.012
+    fig.text(
+        0.5 * (p_pz.x0 + p_pz.x1), row2_title_y,
+        pz_title_txt,
+        ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=_PRINT["ink"],
+    )
+
+    # 4. Time-Domain — Split into two stacked charts (Step Response top, Impulse & Ringing bottom)
+    has_step = data.step_t is not None and data.step_y is not None and len(data.step_t) > 0
+    has_imp = data.imp_t is not None and data.imp_y is not None and len(data.imp_t) > 0
+    if has_step and has_imp:
+        t_max = float(max(data.step_t[-1], data.imp_t[-1]))
         scale, unit = _time_scale_unit(t_max)
-        ln_step, = ax_tm.plot(data.step_t * scale, data.step_y, color=_PRINT["s21"], lw=1.5, label=_pt("step_lbl", lang))
+        sub_tm = gs[1, 1].subgridspec(2, 1, hspace=0.40)
+        ax_st = fig.add_subplot(sub_tm[0])
+        ax_im = fig.add_subplot(sub_tm[1], sharex=ax_st)
+
+        # Top sub-chart: Step Response
+        ax_st.plot(data.step_t * scale, data.step_y, color=_PRINT["s21"], lw=1.35, label=_pt("step_lbl", lang))
+        ax_st.axhline(0.0, color=_PRINT["spine"], lw=0.5, ls=":", alpha=0.5)
+        ax_st.set_ylabel(_pt("step_lbl", lang), fontsize=8, color=_PRINT["s21"])
+        _style_print_ax(ax_st)
+        ax_st.tick_params(labelbottom=False)
+        fig.text(
+            0.5 * (p_tm.x0 + p_tm.x1), row2_title_y,
+            _pt("step_title", lang),
+            ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=_PRINT["ink"],
+        )
+
+        # Bottom sub-chart: Impulse Response & Ringing
+        imp_arr = np.asarray(data.imp_y, dtype=float)
+        peak_imp = float(np.max(np.abs(imp_arr))) if imp_arr.size else 0.0
+        if peak_imp > 0.0 and (peak_imp >= 1e4 or peak_imp < 1e-2):
+            imp_exp = int(math.floor(math.log10(peak_imp)))
+            imp_div = 10.0 ** imp_exp
+            imp_ylabel = f"{_pt('imp_lbl', lang)} ({_pow10_label(imp_exp)})"
+        else:
+            imp_div = 1.0
+            imp_ylabel = _pt("imp_lbl", lang)
+
+        ax_im.plot(data.imp_t * scale, imp_arr / imp_div, color=_PRINT["phase"], lw=1.15)
+        ax_im.axhline(0.0, color=_PRINT["phase"], lw=0.5, ls=":", alpha=0.45)
+        ax_im.set_ylabel(imp_ylabel, fontsize=7.8, color=_PRINT["phase"])
+        ax_im.set_xlabel(_pt("time_xlabel", lang, unit=unit), fontsize=8)
+        ax_im.ticklabel_format(style="plain", axis="y")
+        ax_im.set_title(_pt("imp_title", lang), fontsize=8.5, fontweight="bold", pad=4)
+        _style_print_ax(ax_im)
+        try:
+            ring = analyze_ringing(TimeResponse(t=np.asarray(data.imp_t, float), y=imp_arr))
+            band_y = (ring.settle_band * abs(ring.peak_value)) / imp_div
+            if band_y > 0.0:
+                ax_im.axhspan(-band_y, band_y, color=_PRINT["phase"], alpha=0.08)
+            if ring.first_undershoot is not None and ring.first_undershoot_time_s is not None and ring.ringing_ratio_pct >= 0.5:
+                ax_im.plot(
+                    [ring.first_undershoot_time_s * scale], [ring.first_undershoot / imp_div],
+                    marker="v", ms=4.5, mfc=_PRINT["freq_col"], mec="#FFFFFF", mew=0.6, zorder=6,
+                )
+            sev_lbl = _PDF_RU.get(f"sev_{ring.severity}", ring.severity) if lang == "ru" else ring.severity
+            ring_line1 = _pt(
+                "ring_line1", lang,
+                sev=sev_lbl, lobe=ring.ringing_ratio_pct, energy=ring.ringing_energy_pct,
+            )
+            ring_parts2: list[str] = []
+            if ring.pre_ringing_pct >= 0.5:
+                ring_parts2.append(_pt("ring_pre", lang, pre=ring.pre_ringing_pct).lstrip(" ·"))
+            if ring.ringing_freq_hz is not None and ring.ringing_freq_hz > 0.0:
+                rf_div, rf_u = _freq_scale_unit(np.array([ring.ringing_freq_hz]), ring.ringing_freq_hz)
+                ring_parts2.append(f"f_ring {ring.ringing_freq_hz / rf_div:.3g} {rf_u}")
+            if ring.settling_time_s is not None and ring.settling_time_s > 0.0:
+                st_mul, st_u = _time_scale_unit(ring.settling_time_s)
+                band_pct = int(round(ring.settle_band * 100.0))
+                ring_parts2.append(_pt("ring_settle", lang, pct=band_pct, val=ring.settling_time_s * st_mul, unit=st_u))
+            ring_caption = ring_line1 + ("\n" + " · ".join(ring_parts2) if ring_parts2 else "")
+            fig.text(
+                0.5 * (p_tm.x0 + p_tm.x1), 0.072, ring_caption,
+                ha="center", va="center",
+                fontsize=5.6, fontweight="bold", color=_PRINT["ink"],
+                bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF5F5",
+                          edgecolor=_PRINT["phase"], lw=0.65, alpha=0.96),
+                zorder=7,
+            )
+        except ValueError:
+            pass
+    elif has_step:
+        ax_tm = fig.add_subplot(gs[1, 1])
+        scale, unit = _time_scale_unit(float(data.step_t[-1]))
+        ax_tm.plot(data.step_t * scale, data.step_y, color=_PRINT["s21"], lw=1.5)
         ax_tm.set_ylabel(_pt("step_ylabel", lang), fontsize=8, color=_PRINT["s21"])
         ax_tm.set_xlabel(_pt("time_xlabel", lang, unit=unit), fontsize=8)
         _style_print_ax(ax_tm)
-        legend_handles = [ln_step]
-        if data.imp_t is not None and data.imp_y is not None and len(data.imp_t):
-            imp_arr = np.asarray(data.imp_y, dtype=float)
-            peak_imp = float(np.max(np.abs(imp_arr))) if imp_arr.size else 0.0
-            if peak_imp > 0.0 and (peak_imp >= 1e4 or peak_imp < 1e-2):
-                imp_exp = int(math.floor(math.log10(peak_imp)))
-                imp_div = 10.0 ** imp_exp
-                imp_ylabel = _pt("imp_ylabel_scaled", lang, scale=_pow10_label(imp_exp))
-            else:
-                imp_div = 1.0
-                imp_ylabel = _pt("imp_ylabel", lang)
-
-            ax_imp = ax_tm.twinx()
-            ln_imp, = ax_imp.plot(
-                data.imp_t * scale, imp_arr / imp_div,
-                color=_PRINT["phase"], lw=1.2, alpha=0.88, label=_pt("imp_lbl", lang),
-            )
-            legend_handles.append(ln_imp)
-            ax_imp.axhline(0.0, color=_PRINT["phase"], lw=0.5, ls=":", alpha=0.45)
-            ax_imp.set_ylabel(imp_ylabel, fontsize=7.8, color=_PRINT["phase"])
-            ax_imp.tick_params(colors=_PRINT["phase"], labelsize=7.5)
-            ax_imp.ticklabel_format(style="plain", axis="y")
-            ax_imp.spines["right"].set_color(_PRINT["phase"])
-            try:
-                ring = analyze_ringing(TimeResponse(t=np.asarray(data.imp_t, float), y=imp_arr))
-                band_y = (ring.settle_band * abs(ring.peak_value)) / imp_div
-                if band_y > 0.0:
-                    ax_imp.axhspan(-band_y, band_y, color=_PRINT["phase"], alpha=0.07)
-                if ring.first_undershoot is not None and ring.first_undershoot_time_s is not None and ring.ringing_ratio_pct >= 0.5:
-                    ax_imp.plot(
-                        [ring.first_undershoot_time_s * scale], [ring.first_undershoot / imp_div],
-                        marker="v", ms=4.5, mfc=_PRINT["freq_col"], mec="#FFFFFF", mew=0.6, zorder=6,
-                    )
-                # Place compact 2-line ringing summary cleanly BELOW the subplot x-axis
-                # so it never overlaps any curve, negative lobe marker, or axis ticks.
-                sev_lbl = _PDF_RU.get(f"sev_{ring.severity}", ring.severity) if lang == "ru" else ring.severity
-                ring_line1 = _pt(
-                    "ring_line1", lang,
-                    sev=sev_lbl, lobe=ring.ringing_ratio_pct, energy=ring.ringing_energy_pct,
-                )
-                if ring.pre_ringing_pct >= 0.5:
-                    ring_line1 += _pt("ring_pre", lang, pre=ring.pre_ringing_pct)
-                ring_parts2: list[str] = []
-                if ring.ringing_freq_hz is not None and ring.ringing_freq_hz > 0.0:
-                    rf_div, rf_u = _freq_scale_unit(np.array([ring.ringing_freq_hz]), ring.ringing_freq_hz)
-                    ring_parts2.append(f"f_ring {ring.ringing_freq_hz / rf_div:.3g} {rf_u}")
-                if ring.settling_time_s is not None and ring.settling_time_s > 0.0:
-                    st_mul, st_u = _time_scale_unit(ring.settling_time_s)
-                    band_pct = int(round(ring.settle_band * 100.0))
-                    ring_parts2.append(_pt("ring_settle", lang, pct=band_pct, val=ring.settling_time_s * st_mul, unit=st_u))
-                ring_caption = ring_line1 + ("\n" + " · ".join(ring_parts2) if ring_parts2 else "")
-                ax_tm.text(
-                    0.50, -0.22, ring_caption,
-                    transform=ax_tm.transAxes, ha="center", va="top",
-                    fontsize=6.4, fontweight="bold", color=_PRINT["ink"],
-                    bbox=dict(boxstyle="round,pad=0.28", facecolor="#FFF5F5",
-                              edgecolor=_PRINT["phase"], lw=0.65, alpha=0.96),
-                    zorder=7,
-                )
-            except ValueError:
-                pass
-        ax_tm.legend(
-            legend_handles, [h.get_label() for h in legend_handles],
-            loc="upper right", fontsize=6.8, framealpha=0.92, edgecolor=_PRINT["hairline"],
+        fig.text(
+            0.5 * (p_tm.x0 + p_tm.x1), row2_title_y,
+            _pt("step_title", lang),
+            ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=_PRINT["ink"],
         )
-        ax_tm.set_title(_pt("time_title", lang), fontsize=9.0, fontweight="bold", pad=8)
     else:
+        ax_tm = fig.add_subplot(gs[1, 1])
         ax_tm.text(0.5, 0.5, _pt("time_na", lang), ha="center", va="center",
                    fontsize=8, color=_PRINT["muted"], transform=ax_tm.transAxes)
-        ax_tm.set_title(_pt("time_title_short", lang), fontsize=9.2, fontweight="bold")
         _style_print_ax(ax_tm)
+        fig.text(
+            0.5 * (p_tm.x0 + p_tm.x1), row2_title_y,
+            _pt("time_title_short", lang),
+            ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=_PRINT["ink"],
+        )
 
     return fig
 

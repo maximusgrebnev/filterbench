@@ -1,6 +1,6 @@
 [project]
 name = "filterbench"
-version = "0.1.4"
+version = "0.2.0"
 description = "Open-source multi-domain filter synthesis, analysis & verification suite (Passive LC, Active, Digital IIR/FIR, RF)"
 readme = "README.md"
 license = "Apache-2.0"
@@ -26,9 +26,13 @@ dependencies = [
 gui = [
     "pyside6>=6.6",
 ]
+ai = [
+    "mcp>=1.2.0",
+]
 
 [project.scripts]
 filterbench = "filterbench.cli:main"
+filterbench-mcp = "filterbench.mcp_server:main"
 
 [dependency-groups]
 gui = [

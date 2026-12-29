@@ -278,6 +278,11 @@ def _build_parser() -> argparse.ArgumentParser:
                          "(sets Q = delay·w0/4; alternative to --q)")
 
     sub.add_parser("gui", help="launch the desktop GUI")
+    sub.add_parser(
+        "mcp",
+        add_help=False,
+        help="run the headless MCP server or manage external AI harness registration",
+    )
     return p
 
 
@@ -1693,7 +1698,12 @@ def main(argv: list[str] | None = None) -> int:
     from .runtime import ensure_utf8_stdio
 
     ensure_utf8_stdio()
-    args = _build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "mcp":
+        from .mcp_server import main as mcp_main
+
+        return mcp_main(raw_argv[1:])
+    args = _build_parser().parse_args(raw_argv)
     if args.cmd == "design":
         return cmd_design(args)
     if args.cmd == "fir":

@@ -33,3 +33,6 @@ outputs/
 # Extracted third-party documentation / proprietary PDFs (never commit)
 .analysis/
 *.pdf
+
+# Local engineering dashboard (kept local only; never committed to GitHub)
+docs/PROGRESS_DASHBOARD.html

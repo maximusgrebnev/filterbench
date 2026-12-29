@@ -153,8 +153,10 @@ def _overview_html() -> str:
       <li><b>Live EN / RU Interface &amp; Help Localization</b>: Switch instantaneously between English
           and Russian via <b>Settings → Language</b> without restarting. Preset names, SI units,
           E-series (<code>E6</code>–<code>E96</code>), CLI commands, and export filenames remain in English.</li>
-      <li><b>Four Calibrated Themes</b>: Switch anytime between <b>Dark</b>,
-          <b>Dark Gray</b>, <b>Light</b>, and <b>Light Gray</b>.</li>
+      <li><b>Themes, 8 Calibrated Color Schemes &amp; Custom Colors</b>: Switch anytime between
+          <b>Dark</b>, <b>Dark Gray</b>, <b>Light</b>, and <b>Light Gray</b> base themes, choose
+          among 8 calibrated Color Schemes (including muted Steel Blue, Soft Cobalt, and Graphite),
+          or customize Accent, Primary Text, and Muted Text colors in <b>Settings → Appearance</b>.</li>
       <li><b>Sync, Validation &amp; One-Click Fixes</b>: The top status strip shows green when synced,
           amber when parameters have changed (press <code>▶</code> or <code>Ctrl/Cmd+Return</code>),
           and highlights invalid fields in red with a recommended value and one-click fix button.</li>
@@ -165,9 +167,15 @@ def _overview_html() -> str:
       <li><b>Interactive Schematic, BOM &amp; Transfer Function (TF)</b>: Click any component on the
           <b>Schematic</b> — or double-click any row in <b>BOM</b> — to tune values or Q live. Switch to
           the <b>TF</b> tab for symbolic <code>H(s)</code> / <code>H(z)</code> polynomials and pole-zero tables.</li>
-      <li><b>Full-Pane Bode, Special Points &amp; In-Chart Cursor Tracking</b>: On the <b>Bode</b> tab,
-          click <code>All</code>, <code>Mag</code>, <code>Phase</code>, or <code>Delay</code> to expand any
-          curve to 100% pane height. Hover inside any chart for live snapped on-chart readouts.</li>
+      <li><b>Interactive Charts, Zoom/Pan, Click-to-Pin, Export &amp; Detach</b>: Across all 5 chart tabs,
+          scroll or use <code>−</code> / <code>+</code> / <code>Fit</code> to zoom (log-aware on Bode,
+          isotropic on Smith/P-Z, radial on Polar), drag or press arrow keys to pan, double-click or press
+          <code>R</code> to reset, <b>click any curve</b> to pin/unpin up to 6 measurement callouts
+          (<code>Clear Pins</code> / right-click / <code>Esc</code>), use the contextual <b>Export ▾</b> menu
+          (HiDPI PNG, vector SVG, Copy to Clipboard, active-tab CSV, and Pinned Points CSV), or click
+          <b>Detach</b> to pop Charts out to a second monitor. On <b>Bode</b>, click <code>All</code>,
+          <code>Mag</code>, <code>Phase</code>, or <code>Delay</code> — and on <b>Time &amp; Ringing</b>,
+          click <code>All</code>, <code>Step</code>, or <code>Impulse</code> — to expand any curve to 100% height.</li>
       <li><b>Printable PDF Reports &amp; Batch CLI</b>: Press <code>Ctrl/Cmd+P</code> to export
           a complete multi-page vector PDF dossier strictly in the active interface language
           (English or Russian, keeping SI units, E-series, RefDes, and CLI commands standard), or
@@ -176,12 +184,18 @@ def _overview_html() -> str:
           <b>File → Import Filter File (.ftr / .tfr)…</b> (<code>Ctrl/Cmd+Shift+I</code>) or pick a
           <code>.ftr</code> / <code>.tfr</code> file directly in <b>Open Project…</b> to import
           approximation, frequencies, ripple, stopband attenuation, R0, Q_L/Q_C, and topology.</li>
+      <li><b>AI Copilot &amp; MCP Server</b>: Switch the right sidebar to <b>AI Copilot</b>
+          (<code>Ctrl/Cmd+Shift+A</code>) for interactive filter synthesis, Discrete Fit, Monte Carlo,
+          and impedance matching powered by your own OpenAI-compatible endpoint (with thinking effort
+          control, scoped permissions, and automatic context compaction), or install
+          <code>filterbench mcp</code> into external AI harnesses in one click from <b>Settings</b>.</li>
     </ul>
 
     <h2>Keyboard Shortcuts</h2>
     <table>
       <tr><th>Shortcut</th><th>Action</th></tr>
       <tr><td><code>Ctrl / Cmd + ,</code></td><td>Open FilterBench Settings</td></tr>
+      <tr><td><code>Ctrl / Cmd + Shift + A</code></td><td>Toggle AI Copilot sidebar</td></tr>
       <tr><td><code>Ctrl / Cmd + Z / Shift + Z</code></td><td>Undo / Revert and Redo design changes</td></tr>
       <tr><td><code>Ctrl / Cmd + Return</code></td><td>Synthesize &amp; Analyze current parameters</td></tr>
       <tr><td><code>Ctrl / Cmd + B</code></td><td>Toggle Left Inspector sidebar</td></tr>
@@ -443,6 +457,7 @@ def _cli_exports_html() -> str:
       <tr><td><code>filterbench s2p</code></td><td>Touchstone v1 inspection &amp; interpolation</td><td><code>FILE</code>, <code>--at F1,F2,...</code></td></tr>
       <tr><td><code>filterbench allpass</code></td><td>All-pass delay equalizer sections</td><td><code>--f0</code>, <code>--order {1,2}</code>, <code>--q</code> / <code>--delay</code></td></tr>
       <tr><td><code>filterbench gui</code></td><td>Launch PySide6 desktop workbench</td><td>—</td></tr>
+      <tr><td><code>filterbench mcp</code></td><td>Headless MCP server (13 tools) &amp; harness installer</td><td><code>--transport</code>, <code>--port</code>, <code>--status</code>, <code>--install</code>, <code>--remove</code></td></tr>
     </table>
     <p>
       <b>Unified LC Pipeline Order:</b> synthesis / <code>--lc-coupled</code> → zero ordering →
@@ -512,6 +527,24 @@ filterbench allpass --f0 1000 --order 2 --delay 0.001</pre>
       <li><b>Touchstone <code>.s2p</code></b>: IEEE/EIA Touchstone v1 (Hz, S, RI) for VNA / ADS / Qucs / scikit-rf workflows.</li>
       <li><b>CSV / SVG / PNG / <code>.fbench.json</code></b>: Sweeps, vector schematics, and versioned project workspaces.</li>
     </ul>
+
+    <h2>AI Copilot &amp; MCP Server (<code>filterbench mcp</code>)</h2>
+    <p>
+      FilterBench ships an integrated <b>AI Copilot</b> right-sidebar panel (<code>Ctrl/Cmd+Shift+A</code>)
+      plus a headless <b>Model Context Protocol (MCP)</b> server for OpenCode, Claude Code, Claude Desktop,
+      Codex CLI, Antigravity, and Cursor. It exposes 13 verified tools (<code>fb_design_analog</code>,
+      <code>fb_design_digital</code>, <code>fb_analyze_sweep</code>, <code>fb_time_and_ringing</code>,
+      <code>fb_discrete_fit</code>, <code>fb_monte_carlo</code>, <code>fb_sequence_zeros</code>,
+      <code>fb_impedance_match</code>, <code>fb_delay_equalizer</code>, <code>fb_export_artifact</code>,
+      and more), engineering methodology resources, and 6 workflow prompts.
+    </p>
+<pre># Install optional MCP extra and inspect / register external harnesses
+pip install "filterbench[ai]"
+filterbench mcp --status
+filterbench mcp --install claude_code
+
+# Run streamable-HTTP MCP server (default port 8766)
+filterbench mcp --transport streamable-http --host 127.0.0.1 --port 8766</pre>
     """
 
 

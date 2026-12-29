@@ -266,9 +266,8 @@ def sequence_zeros_analyze(
         raise ValueError("Bandpass / bandstop Sequence Zeros requires cutoff2_hz > fc_hz")
 
     perms = list(itertools.permutations(range(k)))
-    candidates: list[ZeroSequenceCandidate] = []
 
-    for perm in perms:
+    def _eval_perm(perm: tuple[int, ...]) -> ZeroSequenceCandidate | None:
         try:
             if is_band:
                 proto_lad = stopband_lc_ladder(
@@ -284,7 +283,7 @@ def sequence_zeros_analyze(
                     r_load=r_load,
                 )
         except (StopbandLCError, ValueError):
-            continue
+            return None
 
         lad = to_balanced_ladder(lad, balanced)
         eval_lad = lad
@@ -304,7 +303,7 @@ def sequence_zeros_analyze(
             for el in lad.elements
             if el.resonates_at_hz is not None
         )
-        candidates.append(ZeroSequenceCandidate(
+        return ZeroSequenceCandidate(
             zero_order=perm,
             notch_freqs_hz=notches,
             ladder=lad,
@@ -313,7 +312,9 @@ def sequence_zeros_analyze(
             combined_spread=l_sp * c_sp,
             edge_loss_db=edge_loss,
             worst_pb_s11_db=worst_s11,
-        ))
+        )
+
+    candidates = [c for p in perms if (c := _eval_perm(p)) is not None]
 
     if not candidates:
         raise StopbandLCError(

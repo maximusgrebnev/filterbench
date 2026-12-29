@@ -97,6 +97,9 @@ UI_RU: dict[str, str] = {
     "Bode View: Magnitude Full-Pane": "Боде: АЧХ на всю панель",
     "Bode View: Phase Full-Pane": "Боде: ФЧХ на всю панель",
     "Bode View: Group Delay Full-Pane": "Боде: ГВЗ на всю панель",
+    "Time View: All (Split)": "Время: Все графики",
+    "Time View: Step Response Full-Pane": "Время: ПХ на всю панель",
+    "Time View: Impulse / Ringing Full-Pane": "Время: Импульс / Звон на всю панель",
     "Theme": "Тема оформления",
     "Dark": "Тёмная",
     "Dark Gray": "Тёмно-серая",
@@ -184,6 +187,8 @@ UI_RU: dict[str, str] = {
 
     # ---- Left Panel Cards & Form Labels ----
     "FILTER SPECIFICATION": "СПЕЦИФИКАЦИЯ ФИЛЬТРА",
+    "ANALOG CIRCUIT": "АНАЛОГОВАЯ СХЕМА",
+    "REAL-WORLD PARTS": "РЕАЛЬНЫЕ ДЕТАЛИ",
     "ANALOG CIRCUIT && REAL-WORLD PARTS": "АНАЛОГОВАЯ СХЕМА И РЕАЛЬНЫЕ ДЕТАЛИ",
     "DIGITAL PARAMETERS": "ЦИФРОВЫЕ ПАРАМЕТРЫ",
     "ACTIONS && EXPORT": "РАСЧЁТ И ЭКСПОРТ",
@@ -219,15 +224,15 @@ UI_RU: dict[str, str] = {
     "Topology": "Топология",
     "LC — Min Inductor (π)": "LC — Мин. катушек (π)",
     "LC — Min Capacitor (T)": "LC — Мин. конд. (T)",
-    "Classical LC (Shunt-1st π)": "Классич. LC (Шунт-1 π)",
-    "Classical LC (Series-1st T)": "Классич. LC (Послед.-1 T)",
-    "Coupled — Shunt C": "Связанные — Шунт C",
-    "Coupled — Series C": "Связанные — Послед. C",
+    "Classical LC (Shunt-1st π)": "LC — Шунт-1 (π)",
+    "Classical LC (Series-1st T)": "LC — Послед.-1 (T)",
+    "Coupled — Shunt C": "Связан. — Шунт C",
+    "Coupled — Series C": "Связан. — Послед. C",
     "Equal Inductors (BP)": "Равные катушки (BP)",
-    "Singly-Term LC (Load)": "Однонагр. LC (Нагрузка)",
-    "Singly-Term LC (Source)": "Однонагр. LC (Источник)",
+    "Singly-Term LC (Load)": "Однонагр. LC (Нагр.)",
+    "Singly-Term LC (Source)": "Однонагр. LC (Источ.)",
     "Singly-Term LC (Current)": "Однонагр. LC (Ток)",
-    "Active Op-Amp Cascade": "Активный на ОУ (Каскад)",
+    "Active Op-Amp Cascade": "Активный ОУ (Каскад)",
 
     "Impedance": "Импеданс",
     "Inductor Q": "Катуш. Q_L",
@@ -383,11 +388,49 @@ UI_RU: dict[str, str] = {
     "Show Magnitude (S21 / S11 / Base) at full pane height": "Развернуть АЧХ (S21 / S11 / Идеал) на всю высоту",
     "Show unwrapped Phase at full pane height": "Развернуть развёрнутую ФЧХ на всю высоту",
     "Show Group Delay at full pane height": "Развернуть ГВЗ на всю высоту",
+    "Step": "ПХ",
+    "Impulse": "Импульс",
+    "Show Step Response and Impulse / Ringing stacked together": "Показать переходную (ПХ) и импульсную характеристики вместе",
+    "Show Step Response at full pane height": "Развернуть переходную характеристику (ПХ) на всю высоту",
+    "Show Impulse / Filter Ringing at full pane height": "Развернуть импульсную характеристику и звон на всю высоту",
     "Bode": "Боде",
     "Smith": "Смит",
     "Polar": "Поляр.",
     "P-Z / Taps": "P-Z / Коэф.",
     "Time && Ringing": "Время и звон",
+    "Zoom out active chart (-)": "Уменьшить масштаб графика (-)",
+    "Zoom in active chart (+)": "Увеличить масштаб графика (+)",
+    "Reset chart zoom and pan (R / Double-click)": "Сбросить масштаб и сдвиг графика (R / двойной клик)",
+    "Export": "Экспорт",
+    "Export active chart image (PNG/SVG), copy to clipboard, or export chart data": "Экспорт активного графика (PNG/SVG), копирование в буфер или экспорт данных",
+    "Detach": "Открепить",
+    "Dock": "Вернуть",
+    "Detach Charts panel into a separate window for multi-monitor workflows": "Открепить панель графиков в отдельное окно (для нескольких мониторов)",
+    "Dock Charts panel back into the main workbench window": "Вернуть панель графиков в главное окно",
+    "Clear Pins": "Сброс точек",
+    "Clear Pins ({n})": "Сброс точек ({n})",
+    "Clear all pinned points on the active chart (Esc / Right-click)": "Очистить все закреплённые точки на активном графике (Esc / ПКМ)",
+    "Save Chart Image (.png)…": "Сохранить график как PNG…",
+    "Save Chart Vector (.svg)…": "Сохранить график как векторный SVG…",
+    "Copy Chart Image": "Копировать график в буфер",
+    "Export Poles & Zeros (.csv)…": "Экспорт полюсов и нулей (.csv)…",
+    "Export FIR Taps (.csv)…": "Экспорт отводов FIR (.csv)…",
+    "Export Time Response (.csv)…": "Экспорт временной характеристики (.csv)…",
+    "Export Pinned Points (.csv)…": "Экспорт закреплённых точек (.csv)…",
+    "Save Chart PNG": "Сохранить график PNG",
+    "Save Chart SVG": "Сохранить график SVG",
+    "Export Pinned Points CSV": "Экспорт закреплённых точек CSV",
+    "Export Poles & Zeros CSV": "Экспорт полюсов и нулей CSV",
+    "Export FIR Taps CSV": "Экспорт отводов FIR CSV",
+    "Export Time Response CSV": "Экспорт временной характеристики CSV",
+    "Chart PNG exported · {name}": "График PNG сохранён · {name}",
+    "Chart SVG exported · {name}": "График SVG сохранён · {name}",
+    "Copied chart image to clipboard": "Изображение графика скопировано в буфер обмена",
+    "Pinned points exported · {name}": "Закреплённые точки сохранены · {name}",
+    "Poles & zeros exported · {name}": "Полюсы и нули сохранены · {name}",
+    "FIR taps exported · {name}": "Отводы FIR сохранены · {name}",
+    "Time response exported · {name}": "Временная характеристика сохранена · {name}",
+    "FilterBench — Charts & Analysis": "FilterBench — Графики и анализ",
 
     # ---- Right Context Help Sidebar ----
     "CONTEXT HELP": "КОНТЕКСТНАЯ СПРАВКА",
@@ -412,11 +455,38 @@ UI_RU: dict[str, str] = {
 
     # ---- Settings Dialog ----
     "FilterBench Settings": "Настройки FilterBench",
+    "Appearance": "Оформление",
+    "Workspace & Panels": "Рабочее пространство и панели",
     "Appearance & Workspace": "Оформление и рабочее пространство",
     "Interface Language": "Язык интерфейса",
     "Switch UI, Context Help, and Documentation between English and Russian. Preset names, units, E-series, and filenames remain in English.": "Переключает интерфейс, контекстную справку и документацию между английским и русским. Имена пресетов, единицы измерения, ряды E и имена файлов остаются на английском.",
     "Color Theme": "Цветовая тема",
     "Switch between Dark, Dark Gray, Light, and Light Gray.": "Переключение между Тёмной, Тёмно-серой, Светлой и Светло-серой темами.",
+    "Color Scheme": "Цветовая схема",
+    "Calibrated UI control and text palettes — including muted, non-vivid blues (Steel, Soft Cobalt) and studio neutrals.": "Откалиброванные палитры элементов управления и текста — включая спокойные синие оттенки (стальной, мягкий кобальт) и студийные нейтральные тона.",
+    "UI Controls & Text Colors": "Цвета элементов управления и текста",
+    "Fine-tune accent color (buttons, toggles, active indicators) plus primary and secondary text colors.": "Тонкая настройка цвета акцента (кнопки, переключатели, активные индикаторы), а также основного и второстепенного текста.",
+    "System Blue (Default)": "Системный синий (по умолч.)",
+    "Muted Steel Blue": "Спокойный стальной синий",
+    "Soft Cobalt": "Мягкий кобальт",
+    "Monochrome Graphite": "Монохромный графит",
+    "Muted Sage Teal": "Приглушённый бирюзовый",
+    "Soft Emerald": "Мягкий изумрудный",
+    "Warm Amber": "Тёплый янтарный",
+    "Muted Lavender": "Приглушённый лавандовый",
+    "Accent": "Акцент",
+    "Text": "Текст",
+    "Muted": "Приглуш.",
+    "Synthesize": "Синтез",
+    "Primary text": "Основной текст",
+    "Secondary label": "Второстепенный текст",
+    "Select UI Accent Color": "Выбор цвета акцента интерфейса",
+    "Select Primary Text Color": "Выбор основного цвета текста",
+    "Select Secondary Text Color": "Выбор второстепенного цвета текста",
+    "UI control accent color: {hex} (click to pick)": "Цвет акцента элементов управления: {hex} (нажмите для выбора)",
+    "Primary interface text color: {hex} (click to pick)": "Основной цвет текста интерфейса: {hex} (нажмите для выбора)",
+    "Secondary & muted text color: {hex} (click to pick)": "Цвет второстепенного и приглушённого текста: {hex} (нажмите для выбора)",
+    "Reset custom color overrides back to the active scheme": "Сбросить пользовательские цвета к активной цветовой схеме",
     "Default Panel Layout": "Раскладка панелей по умолчанию",
     "Preferred arrangement for Circuit Schematic/BOM/Logs and Analysis Charts.": "Предпочтительное расположение панелей Схемы/BOM/Журнала и Графиков.",
     "Split (Circuit | Charts)": "Рядом (Схема | Графики)",
@@ -690,6 +760,77 @@ UI_RU: dict[str, str] = {
     "FIR taps adjusted {old} → {new} · {hint}": "Отводы FIR скорректированы {old} → {new} · {hint}",
     "FIR taps adjusted {old} → {new}": "Отводы FIR скорректированы {old} → {new}",
     "Use N={n}": "Исп. N={n}",
+    # ---- AI Copilot & MCP Connector (Settings + MainWindow) ----
+    "Help": "Справка",
+    "Context Help": "Контекстная справка",
+    "AI Copilot": "AI-копилот",
+    "AI COPILOT": "AI-КОПИЛОТ",
+    "Toggle AI Copilot": "Показать / скрыть AI-копилот",
+    "Toggle AI Copilot Sidebar (Ctrl+Shift+A)": "Показать / скрыть панель AI-копилота (Ctrl+Shift+A)",
+    "Default Right Sidebar Tab": "Вкладка правой панели по умолчанию",
+    "Choose whether the right sidebar opens to Context Help or AI Copilot.": "Выберите, какая вкладка открывается в правой панели при запуске: Контекстная справка или AI-копилот.",
+    "AI updated filter · {name}": "AI обновил фильтр · {name}",
+    "AI Copilot & MCP Connector": "AI-копилот и MCP-коннектор",
+    "AI Projects & Artifacts Folder": "Папка проектов и артефактов AI",
+    "Root folder where each AI conversation stores its own sub-folder of synthesized .fbench.json filters, Touchstone .s2p files, SPICE netlists, and reports.": "Корневая папка, в которой каждый диалог AI создаёт подпапку для проектов .fbench.json, файлов Touchstone .s2p, схем SPICE и отчётов.",
+    "Browse…": "Обзор…",
+    "New…": "Создать…",
+    "Auto": "Авто",
+    "Ask": "Спрашивать",
+    "Deny": "Запретить",
+    "Workspace Project Files": "Файлы рабочей папки AI",
+    "Creating and saving filter designs, sweeps, Touchstone .s2p, and SPICE files inside your AI workspace folder.": "Создание и сохранение проектов фильтров, расчётов, файлов Touchstone .s2p и SPICE внутри рабочей папки AI.",
+    "External Files & Folders": "Внешние файлы и папки",
+    "Reading or writing files outside the configured AI workspace folder.": "Чтение или запись файлов за пределами указанной рабочей папки AI.",
+    "Local Network & Self-Hosted AI": "Локальная сеть и локальный AI",
+    "Calling local or LAN OpenAI-compatible servers (Ollama, LM Studio, vLLM, llama.cpp).": "Подключение к локальным и LAN OpenAI-совместимым серверам (Ollama, LM Studio, vLLM, llama.cpp).",
+    "Internet Access (Web Search / Cloud AI)": "Доступ в Интернет (поиск / облачный AI)",
+    "Sending prompts to cloud LLM APIs and performing datasheet web search or page fetch.": "Отправка запросов в облачные LLM API и веб-поиск даташитов / загрузка страниц.",
+    "Max Agent Tool Steps": "Макс. шагов инструментов AI",
+    "Maximum tool calls (synthesize, sweep, optimize, Monte-Carlo, export) per Copilot turn.": "Максимальное число вызовов инструментов (синтез, расчёт, подбор, Монте-Карло, экспорт) за один ход.",
+    "Default Reasoning Effort": "Глубина размышлений по умолчанию",
+    "Controls thinking depth for reasoning models (also selectable in the Copilot model menu).": "Управляет глубиной рассуждений для thinking-моделей (также выбирается в меню модели в AI-копилоте).",
+    "Auto (model default)": "Авто (по умолчанию модели)",
+    "None / Off": "Выкл. (без размышлений)",
+    "Low": "Низкая",
+    "Medium": "Средняя",
+    "High": "Высокая",
+    "Extra High": "Очень высокая",
+    "Max": "Максимум",
+    "AI Providers & Models (JSON)": "Провайдеры и модели AI (JSON)",
+    "Add any OpenAI-compatible endpoint (Ollama, LM Studio, OpenRouter, OpenAI, DeepSeek, Z.AI) or import JSON. FilterBench does not bundle hosted AI models — add your own provider below.": "Подключите любой OpenAI-совместимый сервер (Ollama, LM Studio, OpenRouter, OpenAI, DeepSeek, Z.AI) или импортируйте JSON. FilterBench не включает встроенные облачные модели — добавьте своего провайдера ниже.",
+    "No models added": "Модели не добавлены",
+    "Config error: {err}": "Ошибка конфигурации: {err}",
+    "+ Add URL / API Key…": "+ Добавить URL / API-ключ…",
+    "Import JSON…": "Импорт JSON…",
+    "Clear Models": "Очистить модели",
+    "Select AI Projects & Artifacts Folder": "Выберите папку проектов и артефактов AI",
+    "New AI Workspace Folder": "Новая рабочая папка AI",
+    "Folder name to create inside {path}:": "Имя новой подпапки внутри {path}:",
+    "Import AI Provider / Models JSON": "Импорт JSON провайдеров / моделей AI",
+    "External MCP Harnesses": "Внешние MCP-клиенты (AI-агенты)",
+    "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, or Cursor (13 tools + methodology prompts).": "Установка MCP-сервера FilterBench в один клик для OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity и Cursor (13 инструментов и промпты).",
+    "Local (stdio)": "Локальный (stdio)",
+    "Network (HTTP)": "Сетевой (HTTP)",
+    "Copy Server Cmd": "Копировать команду",
+    "Requires optional 'mcp' package (pip install \"filterbench[ai]\"). Restart the target AI client after adding.": "Требуется опциональный пакет 'mcp' (pip install \"filterbench[ai]\"). После добавления перезапустите AI-клиент.",
+    "Copied HTTP MCP server command to clipboard.": "Команда запуска HTTP MCP-сервера скопирована в буфер.",
+    "Remove": "Удалить",
+    "Copy": "Копир.",
+    "Config error": "Ошибка конфига",
+    "Add": "Добавить",
+    "Local stdio only": "Только локальный stdio",
+    "Connected": "Подключено",
+    "Added": "Добавлено",
+    "Update available": "Есть обновление",
+    "Update": "Обновить",
+    "Detected": "Найден",
+    "Not configured": "Не настроен",
+    "Failed for {name}: {err}": "Ошибка для {name}: {err}",
+    "Updated FilterBench MCP in {name} ({path}).": "Обновлён FilterBench MCP в {name} ({path}).",
+    "Added FilterBench MCP to {name} ({path}).": "Добавлен FilterBench MCP в {name} ({path}).",
+    "Removed FilterBench MCP from {name} ({path}).": "Удалён FilterBench MCP из {name} ({path}).",
+    "Copied {name} MCP snippet to clipboard.": "Фрагмент MCP для {name} скопирован в буфер.",
 }
 
 
@@ -748,6 +889,7 @@ HELP_TITLES_RU: dict[str, str] = {
     "batch": "Пакетный CLI и продакшн",
     "export": "Верифицированный SPICE и экспорт",
     "ringing": "Звон фильтра (ИХ)",
+    "ai_copilot": "AI-копилот и MCP",
 }
 
 HELP_RU: dict[str, str] = {
@@ -969,12 +1111,19 @@ HELP_RU: dict[str, str] = {
         "и правой контекстной справки (<b>Shift+F1</b>) скрывают и раскрывают боковые панели."
     ),
     "theme": (
-        "<b>Цветовые темы</b>: переключение между Тёмной, Тёмно-серой, Светлой и "
-        "Светло-серой палитрами для всех панелей, схем, графиков и документации."
+        "<b>Цветовые темы и схемы</b>: переключение между Тёмной, Тёмно-серой, Светлой и "
+        "Светло-серой темами, выбор из 8 откалиброванных цветовых схем (включая спокойные "
+        "синие и студийные нейтральные тона), а также тонкая настройка цветов акцента и текста "
+        "в разделе <b>Настройки → Оформление</b>."
     ),
     "bode_view": (
-        "<b>Полноэкранный режим Боде</b>: отображение всех графиков вместе либо раскрытие "
-        "АЧХ, ФЧХ или ГВЗ на 100% высоты панели."
+        "<b>Интерактивные графики, масштаб, закрепление точек и экспорт</b>: переключение "
+        "Боде между совмещённым и полноэкранным видами (АЧХ / ФЧХ / ГВЗ), а также переключение "
+        "вкладки Время и звон между совмещённым и полноэкранным видами (ПХ / Импульс). Колесо мыши или "
+        "<b>− / + / Впис.</b> меняют масштаб, перетаскивание сдвигает график, двойной клик "
+        "(или <b>R</b>) сбрасывает вид, <b>клик по кривой</b> закрепляет/снимает измерительную "
+        "точку (ПКМ или <b>Esc</b> очищают), <b>Экспорт ▾</b> сохраняет PNG/SVG/CSV или копирует "
+        "в буфер, а <b>Открепить</b> выносит графики в отдельное окно."
     ),
     "edit_parts": (
         "<b>Интерактивное редактирование схемы и BOM</b>: кликните по любой катушке, конденсатору, "
@@ -1017,27 +1166,39 @@ HELP_RU: dict[str, str] = {
         "• <b>Баттерворт</b>: умеренный звон (~15–20%).<br>"
         "• <b>Чебышёв / Эллиптический</b>: выраженный звон как плата за крутой скат."
     ),
+    "ai_copilot": (
+        "<b>AI-копилот и MCP-коннектор</b><br>"
+        "Откройте вкладку <b>AI-копилот</b> в правой панели (или <code>Ctrl/Cmd+Shift+A</code>), "
+        "чтобы проектировать фильтры, запускать свипы, подбор E-рядов (Discrete Fit), анализ "
+        "Монте-Карло, согласование импедансов, коррекцию ГВЗ и экспорт Touchstone/SPICE через "
+        "любую OpenAI-совместимую модель (Ollama, LM Studio, OpenRouter, OpenAI, DeepSeek, Z.AI).<br><br>"
+        "• <b>Свои модели</b>: FilterBench не предоставляет облачный AI — добавьте URL и API-ключ "
+        "в <b>Настройки → AI-копилот и MCP-коннектор</b>.<br>"
+        "• <b>Внешние MCP-клиенты</b>: подключите OpenCode, Claude Code, Claude Desktop, "
+        "Codex CLI, Antigravity или Cursor в один клик через <code>filterbench mcp</code>."
+    ),
 }
 
 CHART_DESC_RU: dict[str, str] = {
     "bode": (
-        "Коэффициент передачи S21 / |H(f)|, обратные потери S11, идеальная кривая и расчётные маркеры "
-        "(fc, нули, минимум S11, пик ГВЗ). Наведите курсор на график для отслеживания точек."
+        "Коэффициент передачи S21 / |H(f)|, обратные потери S11, идеальная кривая и особые точки. "
+        "Колесо — масштаб · Перетаскивание — сдвиг · Клик — закрепить точку · Двойной клик — сброс."
     ),
     "smith": (
-        "Диаграмма Смита входного коэффициента отражения S11 (нормирована к R0) с точными "
-        "окружностями постоянного r и дугами постоянного x."
+        "Диаграмма Смита входного коэффициента отражения S11 (нормирована к R0). "
+        "Колесо — масштаб · Перетаскивание — сдвиг · Клик — закрепить точку · Двойной клик — сброс."
     ),
     "polar": (
-        "Полярная годограмма H(jω): радиус = |H(jω)|, угол = фаза. Отмечена частота среза."
+        "Полярная годограмма H(jω): радиус = |H(jω)|, угол = фаза. "
+        "Колесо — масштаб · Клик — закрепить точку · Двойной клик — сброс."
     ),
     "pz": (
-        "Карта полюсов и нулей в s-плоскости (аналоговые, окружность ωc) или z-плоскости "
-        "(цифровые IIR, единичная окружность), либо отводы ИХ фильтра FIR."
+        "Карта полюсов и нулей в s- или z-плоскости, либо отводы ИХ фильтра FIR. "
+        "Колесо — масштаб · Перетаскивание — сдвиг · Клик — закрепить точку · Двойной клик — сброс."
     ),
     "time": (
-        "Переходная характеристика (перерегулирование, время нарастания 10–90%) и Импульсная "
-        "характеристика / Звон (1-й выброс, предзвон FIR, частота звона и коридор ±2%)."
+        "Переходная характеристика и Импульсная характеристика / Звон фильтра. "
+        "Колесо — масштаб · Перетаскивание — сдвиг · Клик — закрепить точку · Двойной клик — сброс."
     ),
 }
 
@@ -1083,8 +1244,10 @@ def docs_overview_ru() -> str:
       <li><b>Мгновенное переключение EN / RU</b>: переключайте язык интерфейса и справки через
           <b>Настройки → Язык интерфейса</b> без перезапуска. Имена пресетов, единицы SI, ряды E
           (<code>E6</code>–<code>E96</code>), команды CLI и имена файлов остаются на английском.</li>
-      <li><b>Четыре откалиброванные темы</b>: <b>Тёмная</b>, <b>Тёмно-серая</b>,
-          <b>Светлая</b> и <b>Светло-серая</b>.</li>
+      <li><b>Темы, 8 цветовых схем и настройка цветов</b>: выбирайте базовую тему (<b>Тёмная</b>,
+          <b>Тёмно-серая</b>, <b>Светлая</b>, <b>Светло-серая</b>), одну из 8 откалиброванных цветовых
+          схем (включая спокойный стальной синий, мягкий кобальт и монохромный графит) или
+          индивидуальные цвета акцента, основного и второстепенного текста в <b>Настройки → Оформление</b>.</li>
       <li><b>Полоса синхронизации и валидация</b>: зелёная — схема синхронизирована, оранжевая —
           параметры изменены (нажмите <code>▶</code> или <code>Ctrl/Cmd+Return</code>), красная —
           подсвечивает некорректное поле и предлагает исправление в один клик.</li>
@@ -1095,9 +1258,15 @@ def docs_overview_ru() -> str:
       <li><b>Интерактивная схема, BOM и вкладка H(s)/H(z)</b>: кликните по любому элементу на
           <b>Схеме</b> — либо дважды кликните строку в <b>BOM</b> — для живой правки номинала и Q.
           Во вкладке <b>H(s)/H(z)</b> доступны полиномы передаточной функции и таблица полюсов/нулей.</li>
-      <li><b>Полноэкранные графики Боде и курсор на графике</b>: на вкладке <b>Боде</b> нажимайте
-          <code>Все</code>, <code>АЧХ</code>, <code>ФЧХ</code> или <code>ГВЗ</code> для просмотра на
-          100% высоты. Наведите курсор внутрь графика для живого считывания точек.</li>
+      <li><b>Интерактивные графики, масштаб, закрепление точек, экспорт и отдельное окно</b>: на всех 5
+          вкладках графиков доступны плавное масштабирование (колесо мыши или <code>−</code> / <code>+</code> /
+          <code>Впис.</code>), сдвиг перетаскиванием и стрелками, сброс двойным кликом или клавишей <code>R</code>,
+          закрепление до 6 измерительных точек кликом по кривой (<code>Сброс точек</code> / ПКМ / <code>Esc</code>),
+          контекстное меню <b>Экспорт ▾</b> (PNG, векторный SVG, копирование в буфер, CSV данных и закреплённых точек)
+          и кнопка <b>Открепить</b> для выноса графиков на второй монитор. На вкладке <b>Боде</b> нажимайте
+          <code>Все</code>, <code>АЧХ</code>, <code>ФЧХ</code> или <code>ГВЗ</code> — а на вкладке
+          <b>Время и звон</b> нажимайте <code>Все</code>, <code>ПХ</code> или <code>Импульс</code> —
+          для просмотра нужного графика на 100% высоты.</li>
       <li><b>Печатные отчёты PDF и пакетный CLI</b>: нажмите <code>Ctrl/Cmd+P</code> для создания
           многостраничного векторного отчёта PDF строго на выбранном языке интерфейса (RU или EN;
           единицы СИ, ряды E, позиционные обозначения и CLI остаются стандартными), либо откройте
@@ -1106,12 +1275,18 @@ def docs_overview_ru() -> str:
           <b>Файл → Импорт файла фильтра (.ftr / .tfr)…</b> (<code>Ctrl/Cmd+Shift+I</code>) либо
           откройте файл напрямую через <b>Открыть проект…</b> для переноса аппроксимации, частот,
           пульсаций, заграждения, R0, Q_L/Q_C и топологии.</li>
+      <li><b>AI-копилот и сервер MCP</b>: переключите правую панель в режим <b>AI-копилот</b>
+          (<code>Ctrl/Cmd+Shift+A</code>) для интерактивного синтеза, подбора E-рядов, анализа
+          Монте-Карло и согласования с вашей OpenAI-совместимой моделью (с выбором глубины
+          размышлений, разрешениями доступа и автосжатием контекста), либо подключите
+          <code>filterbench mcp</code> к внешним агентам в один клик через <b>Настройки</b>.</li>
     </ul>
 
     <h2>Горячие клавиши</h2>
     <table>
       <tr><th>Комбинация</th><th>Действие</th></tr>
       <tr><td><code>Ctrl / Cmd + ,</code></td><td>Открыть настройки FilterBench</td></tr>
+      <tr><td><code>Ctrl / Cmd + Shift + A</code></td><td>Показать / скрыть панель AI-копилота</td></tr>
       <tr><td><code>Ctrl / Cmd + Z / Shift + Z</code></td><td>Отменить / повторить изменения проекта</td></tr>
       <tr><td><code>Ctrl / Cmd + Return</code></td><td>Синтез и анализ текущих параметров</td></tr>
       <tr><td><code>Ctrl / Cmd + B</code></td><td>Показать / скрыть левую панель параметров</td></tr>
@@ -1373,6 +1548,7 @@ def docs_cli_exports_ru() -> str:
       <tr><td><code>filterbench s2p</code></td><td>Инспекция и интерполяция Touchstone v1</td><td><code>FILE</code>, <code>--at F1,F2,...</code></td></tr>
       <tr><td><code>filterbench allpass</code></td><td>Всепропускающие звенья корректора ГВЗ</td><td><code>--f0</code>, <code>--order {1,2}</code>, <code>--q</code> / <code>--delay</code></td></tr>
       <tr><td><code>filterbench gui</code></td><td>Запуск настольного интерфейса PySide6</td><td>—</td></tr>
+      <tr><td><code>filterbench mcp</code></td><td>Консольный MCP-сервер (13 инструментов) и установщик клиентов</td><td><code>--transport</code>, <code>--port</code>, <code>--status</code>, <code>--install</code>, <code>--remove</code></td></tr>
     </table>
     <p>
       <b>Единый порядок обработки LC:</b> синтез / <code>--lc-coupled</code> → порядок нулей →
@@ -1442,6 +1618,24 @@ filterbench allpass --f0 1000 --order 2 --delay 0.001</pre>
       <li><b>Touchstone <code>.s2p</code></b>: стандарт IEEE/EIA Touchstone v1 (Hz, S, RI) для VNA / ADS / Qucs / scikit-rf.</li>
       <li><b>CSV / SVG / PNG / <code>.fbench.json</code></b>: таблицы АЧХ, векторные схемы и файлы проектов.</li>
     </ul>
+
+    <h2>AI-копилот и сервер MCP (<code>filterbench mcp</code>)</h2>
+    <p>
+      FilterBench включает встроенную панель <b>AI-копилота</b> (правая панель / <code>Ctrl/Cmd+Shift+A</code>)
+      и консольный сервер <b>Model Context Protocol (MCP)</b> для OpenCode, Claude Code, Claude Desktop,
+      Codex CLI, Antigravity и Cursor. Доступны 13 инструментов (<code>fb_design_analog</code>,
+      <code>fb_design_digital</code>, <code>fb_analyze_sweep</code>, <code>fb_time_and_ringing</code>,
+      <code>fb_discrete_fit</code>, <code>fb_monte_carlo</code>, <code>fb_sequence_zeros</code>,
+      <code>fb_impedance_match</code>, <code>fb_delay_equalizer</code>, <code>fb_export_artifact</code> и др.),
+      ресурсы методологии и 6 рабочих промптов.
+    </p>
+<pre># Установка опционального пакета MCP и проверка подключённых клиентов
+pip install "filterbench[ai]"
+filterbench mcp --status
+filterbench mcp --install claude_code
+
+# Запуск сетевого HTTP MCP-сервера (порт по умолчанию 8766)
+filterbench mcp --transport streamable-http --host 127.0.0.1 --port 8766</pre>
     """
 
 

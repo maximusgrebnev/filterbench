@@ -334,11 +334,13 @@ def lc_highpass(n: int, r0: float, fc: float, *, topology: str = "t") -> LCLadde
 # Network analysis (ABCD cascade) — the verification engine
 # ---------------------------------------------------------------------------
 
-def _inductor_z(L: float, el: LCElement, s: np.ndarray) -> np.ndarray:
+def _inductor_z(L: float | np.ndarray, el: LCElement, s: np.ndarray,
+                abs_s: np.ndarray | None = None) -> np.ndarray:
     """Impedance of an inductor branch including optional R_s, DCR, constant-Q, and SRF C_par."""
     r = el.r_series + el.dcr_ohm
     if el.q_freq_dependent and el.q_coil is not None:
-        z = r + (np.abs(s) * L / el.q_coil) + s * L
+        mag_s = np.abs(s) if abs_s is None else abs_s
+        z = r + (mag_s * L / el.q_coil) + s * L
     else:
         z = r + s * L
     if el.srf_hz is not None:
@@ -348,10 +350,12 @@ def _inductor_z(L: float, el: LCElement, s: np.ndarray) -> np.ndarray:
     return z
 
 
-def _capacitor_y(C: float, el: LCElement, s: np.ndarray) -> np.ndarray:
+def _capacitor_y(C: float | np.ndarray, el: LCElement, s: np.ndarray,
+                 abs_s: np.ndarray | None = None) -> np.ndarray:
     """Admittance of a capacitor branch including optional ESR, constant-Q, and series ESL."""
     if el.q_freq_dependent and el.q_cap is not None:
-        y = s * C + (np.abs(s) * C / el.q_cap)
+        mag_s = np.abs(s) if abs_s is None else abs_s
+        y = s * C + (mag_s * C / el.q_cap)
         y_core = y / (1.0 + y * el.r_esr) if el.r_esr != 0.0 else y
     elif el.r_esr != 0.0:
         y_core = (s * C) / (1.0 + s * C * el.r_esr)
@@ -360,6 +364,33 @@ def _capacitor_y(C: float, el: LCElement, s: np.ndarray) -> np.ndarray:
     if el.esl_h != 0.0:
         return y_core / (1.0 + s * el.esl_h * y_core)
     return y_core
+
+
+def _element_zy(el: LCElement, s: np.ndarray,
+                abs_s: np.ndarray | None = None,
+                v1: float | np.ndarray | None = None,
+                v2: float | np.ndarray | None = None) -> tuple[bool, np.ndarray]:
+    """Return ``(is_series, Z_or_Y)`` for one LC element at complex frequency ``s``."""
+    val1 = el.value if v1 is None else v1
+    val2 = el.value2 if v2 is None else v2
+    kind = el.kind
+    if kind == "L_series":
+        return True, _inductor_z(val1, el, s, abs_s)
+    if kind == "C_series":
+        return True, 1.0 / _capacitor_y(val1, el, s, abs_s)
+    if kind == "C_shunt":
+        return False, _capacitor_y(val1, el, s, abs_s)
+    if kind == "L_shunt":
+        return False, 1.0 / _inductor_z(val1, el, s, abs_s)
+    if kind == "LpCp_series":
+        zl = _inductor_z(val1, el, s, abs_s)
+        yc = _capacitor_y(val2, el, s, abs_s)
+        return True, zl / (1.0 + yc * zl)
+    if kind == "LsCs_shunt":
+        zl = _inductor_z(val1, el, s, abs_s)
+        yc = _capacitor_y(val2, el, s, abs_s)
+        return False, yc / (1.0 + yc * zl)
+    raise ValueError(f"unknown element kind {kind}")
 
 
 def _element_abcd(el: LCElement, s) -> np.ndarray:
@@ -374,33 +405,42 @@ def _element_abcd(el: LCElement, s) -> np.ndarray:
     m[..., 0, 0] = 1.0
     m[..., 1, 1] = 1.0
     with np.errstate(divide="ignore", invalid="ignore"):
-        if el.kind == "L_series":
-            m[..., 0, 1] = _inductor_z(el.value, el, s)
-        elif el.kind == "C_series":
-            m[..., 0, 1] = 1.0 / _capacitor_y(el.value, el, s)
-        elif el.kind == "C_shunt":
-            m[..., 1, 0] = _capacitor_y(el.value, el, s)
-        elif el.kind == "L_shunt":
-            m[..., 1, 0] = 1.0 / _inductor_z(el.value, el, s)
-        elif el.kind == "LpCp_series":
-            zl = _inductor_z(el.value, el, s)
-            yc = _capacitor_y(el.value2, el, s)
-            m[..., 0, 1] = zl / (1.0 + yc * zl)
-        elif el.kind == "LsCs_shunt":
-            zl = _inductor_z(el.value, el, s)
-            yc = _capacitor_y(el.value2, el, s)
-            m[..., 1, 0] = yc / (1.0 + yc * zl)
+        is_ser, zy = _element_zy(el, s)
+        if is_ser:
+            m[..., 0, 1] = zy
         else:
-            raise ValueError(f"unknown element kind {el.kind}")
+            m[..., 1, 0] = zy
     return m
+
+
+def _ladder_abcd_parts(ladder: LCLadder, s) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute cascade ABCD scalars/arrays ``(A, B, C, D)`` using in-place 2-FMA series/shunt updates."""
+    s = np.asarray(s, dtype=complex)
+    a = np.ones(s.shape, dtype=complex)
+    b = np.zeros(s.shape, dtype=complex)
+    c = np.zeros(s.shape, dtype=complex)
+    d = np.ones(s.shape, dtype=complex)
+    abs_s = np.abs(s) if any(el.q_freq_dependent for el in ladder.elements) else None
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        for el in ladder.elements:
+            is_ser, zy = _element_zy(el, s, abs_s)
+            if is_ser:
+                b += a * zy
+                d += c * zy
+            else:
+                a += b * zy
+                c += d * zy
+    return a, b, c, d
 
 
 def ladder_abcd(ladder: LCLadder, s) -> np.ndarray:
     """Total cascade ABCD matrix of the ladder (shape ``s.shape + (2, 2)``)."""
-    s = np.asarray(s, dtype=complex)
-    total = np.broadcast_to(np.eye(2, dtype=complex), s.shape + (2, 2)).copy()
-    for el in ladder.elements:
-        total = total @ _element_abcd(el, s)
+    a, b, c, d = _ladder_abcd_parts(ladder, s)
+    total = np.empty(a.shape + (2, 2), dtype=complex)
+    total[..., 0, 0] = a
+    total[..., 0, 1] = b
+    total[..., 1, 0] = c
+    total[..., 1, 1] = d
     return total
 
 
@@ -411,9 +451,7 @@ def ladder_transfer(ladder: LCLadder, s) -> np.ndarray:
     V_th = V_out·[(A + R_S·C) + (B + R_S·D)/R_L], hence
     H = 1 / [(A + R_S·C) + (B + R_S·D)/R_L].
     """
-    total = ladder_abcd(ladder, s)
-    a, b = total[..., 0, 0], total[..., 0, 1]
-    c, d = total[..., 1, 0], total[..., 1, 1]
+    a, b, c, d = _ladder_abcd_parts(ladder, s)
     rs, rl = ladder.r_source, ladder.r_load
     denom = (a + rs * c) + (b + rs * d) / rl
     # At an exact resonance (e.g. the geometric center of a bandstop
@@ -439,9 +477,7 @@ def ladder_s_params(ladder: LCLadder, f_hz) -> tuple[np.ndarray, np.ndarray]:
     """
     f_hz = np.asarray(f_hz, dtype=float)
     s = 2j * np.pi * f_hz
-    total = ladder_abcd(ladder, s)
-    a, b = total[..., 0, 0], total[..., 0, 1]
-    c, d = total[..., 1, 0], total[..., 1, 1]
+    a, b, c, d = _ladder_abcd_parts(ladder, s)
     rs, rl = ladder.r_source, ladder.r_load
     # Exact resonances make these divisions singular (see ladder_transfer);
     # non-finite results there are expected, callers handle them.

@@ -211,3 +211,110 @@ def test_export_pdf_strictly_single_language_en_and_ru(tmp_path: Path):
         assert bad not in ru_all, f"Leaked English phrase {bad!r} found in RU PDF"
 
 
+def test_pdf_parasitic_schematic_non_truncated_bode_and_split_time_charts(tmp_path: Path):
+    """Verify stacked parasitic schematic labels, full Bode title, clean project name & split Step/Impulse."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from filterbench.core import Approximation, FilterType
+    from filterbench.schematic import split_q_lines
+    from filterbench.ui.main_window import FilterBenchWindow
+
+    assert split_q_lines("Q=120 · DCR=150 mΩ · SRF=500 MHz") == ["Q=120", "DCR=150 mΩ", "SRF=500 MHz"]
+    assert split_q_lines("Q=300 · ESL=300 pH") == ["Q=300", "ESL=300 pH"]
+    assert split_q_lines("") == []
+
+    _app = QApplication.instance() or QApplication([])
+    win = FilterBenchWindow(prompt_on_close=False)
+    try:
+        win._project_path = tmp_path / "active_filter.fbench.json"
+        win.cb_approx.setCurrentIndex(win.cb_approx.findData(Approximation.ELLIPTIC))
+        win.cb_type.setCurrentIndex(win.cb_type.findData(FilterType.BANDPASS))
+        win.sp_order.setValue(3)
+        win.sp_cutoff.setValue(55.1e6)
+        win.sp_cutoff2.setValue(60.9e6)
+        win.sp_rp.setValue(0.5)
+        win.sp_rs.setValue(60.0)
+        win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_t"))
+        win.ck_ql.setChecked(True)
+        win.sp_ql.setValue(120.0)
+        win.ck_qc.setChecked(True)
+        win.sp_qc.setValue(300.0)
+        win.ck_parasitics.setChecked(True)
+        win.sp_dcr.setValue(0.15)
+        win.ck_srf.setChecked(True)
+        win.sp_srf.setValue(500e6)
+        win.ck_esl.setChecked(True)
+        win.sp_esl.setValue(300e-12)
+        win.cb_eseries_l.setCurrentIndex(win.cb_eseries_l.findData("E96"))
+        win.cb_eseries_c.setCurrentIndex(win.cb_eseries_c.findData("E96"))
+        win.on_design()
+
+        # Verify horizontal and vertical spacing expands cleanly when parasitics are present
+        doc = win.schematic_view.document
+        assert doc is not None
+        shunt_ind = [s for s in doc.symbols if s.kind == "inductor" and s.orientation == "V"]
+        assert len(shunt_ind) >= 2
+        assert abs(shunt_ind[1].x - shunt_ind[0].x) >= 115.0
+
+        # Verify series parallel-LC tanks (lc_pi) expand vertical branch gap for multi-line parasitics
+        win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_pi"))
+        win.on_design()
+        doc_pi = win.schematic_view.document
+        assert doc_pi is not None
+        l_tanks = [s for s in doc_pi.symbols if s.sub_part == "tank_l" and s.orientation == "H"]
+        c_tanks = [s for s in doc_pi.symbols if s.sub_part == "tank_c" and s.orientation == "H"]
+        assert len(l_tanks) >= 2 and len(c_tanks) >= 2
+        assert abs(c_tanks[0].y - l_tanks[0].y) >= 80.0
+        # Restore lc_t for the remaining PDF assertions
+        win.cb_analog_mode.setCurrentIndex(win.cb_analog_mode.findData("lc_t"))
+        win.on_design()
+
+        # Project name strips compound .fbench.json cleanly
+        rep_ru_data = win.build_pdf_report_data()
+        assert rep_ru_data.project_name == "active_filter"
+
+        # RU PDF: full non-truncated Bode title, split Step + Impulse charts & printable-width margin check
+        win.set_language("ru", persist=False)
+        ru_pdf = win.export_pdf(tmp_path / "bp58_ru.pdf")
+        ru_pages = _extract_pdf_pages_text(ru_pdf)
+        ru_all = "\n".join(ru_pages)
+        assert "active_filter.fbench" not in ru_all
+        assert "55.1–60.9 MHz" in ru_all
+        assert "55.1–60.9 MH…" not in ru_all
+        assert "55.1–60.9 MH..." not in ru_all
+        assert "Переходная характеристика (ПХ)" in ru_all
+        assert "Импульсная характеристика (ИХ / звон)" in ru_all
+
+        # Every page's rendered ink must stay inside the printable content width (~[0.065, 0.935])
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QImage
+        from PySide6.QtPdf import QPdfDocument
+
+        qdoc = QPdfDocument()
+        qdoc.load(str(ru_pdf))
+        try:
+            w_px, h_px = 620, 877
+            for pi in range(qdoc.pageCount()):
+                img = qdoc.render(pi, QSize(w_px, h_px)).convertToFormat(QImage.Format.Format_RGB888)
+                arr = np.frombuffer(img.constBits(), dtype=np.uint8).reshape((h_px, img.bytesPerLine()))
+                rgb = arr[:, : w_px * 3].reshape((h_px, w_px, 3))
+                cols = np.where(np.any(np.any(rgb < 250, axis=2), axis=0))[0]
+                assert cols.size > 0
+                assert cols[0] / w_px >= 0.055, f"Page {pi + 1} left overflow: {cols[0] / w_px:.4f}"
+                assert cols[-1] / w_px <= 0.940, f"Page {pi + 1} right overflow: {cols[-1] / w_px:.4f}"
+        finally:
+            qdoc.close()
+
+        # EN PDF: split Step + Impulse charts
+        win.set_language("en", persist=False)
+        en_pdf = win.export_pdf(tmp_path / "bp58_en.pdf")
+        en_all = "\n".join(_extract_pdf_pages_text(en_pdf))
+        assert "Step Response" in en_all
+        assert "Impulse Response & Ringing" in en_all
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+
