@@ -16,7 +16,7 @@ import os
 import sys
 
 _CLI_SUBCOMMANDS = frozenset({
-    "design", "fir", "iir", "match", "s2p", "allpass", "gui",
+    "design", "fir", "iir", "match", "s2p", "allpass", "gui", "mcp",
     "-h", "--help", "--version",
 })
 

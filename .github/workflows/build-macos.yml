@@ -71,6 +71,8 @@ jobs:
           QT_QPA_PLATFORM=offscreen "$BIN" design \
             --approx butterworth --type lowpass --order 5 \
             --cutoff 1e6 --lc --r0 50 --no-plot-file
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}\n' \
+            | QT_QPA_PLATFORM=offscreen MPLBACKEND=Agg "$BIN" mcp | grep -q '"FilterBench"'
 
       - name: Upload macOS .dmg artifact (${{ matrix.arch }})
         uses: actions/upload-artifact@v4

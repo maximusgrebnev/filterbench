@@ -41,6 +41,7 @@ gui = [
 dev = [
     "pytest>=8.0",
     "pyinstaller>=6.0",
+    "mcp>=1.2.0",
 ]
 
 [build-system]

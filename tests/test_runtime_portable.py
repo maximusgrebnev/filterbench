@@ -328,3 +328,69 @@ def test_cli_handles_windows_cp1252_stdout_with_unicode_omega(monkeypatch):
     assert "50 Ω" in out
 
 
+def test_portable_entrypoint_covers_all_cli_subcommands_including_mcp(capsys):
+    """filterbench_entry.py dispatches every CLI subcommand (including mcp) without Qt."""
+    import importlib.util
+    from filterbench.cli import _build_parser
+
+    entry_path = Path(__file__).resolve().parents[1] / "packaging" / "filterbench_entry.py"
+    spec = importlib.util.spec_from_file_location("filterbench_entry_mcp", entry_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    parser = _build_parser()
+    subcommands: set[str] = set()
+    for action in parser._actions:
+        if hasattr(action, "choices") and isinstance(action.choices, dict):
+            subcommands.update(action.choices.keys())
+    assert "mcp" in subcommands
+    assert subcommands.issubset(mod._CLI_SUBCOMMANDS)
+
+    rc = mod.main(["mcp", "--status"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "opencode" in out
+
+
+def test_resolve_mcp_command_when_frozen_prefers_app_or_appimage(monkeypatch, tmp_path):
+    """Frozen desktop builds resolve MCP command to the binary itself (or APPIMAGE)."""
+    from filterbench.ai.config import resolve_mcp_command
+
+    fake_bin = tmp_path / "FilterBench.app" / "Contents" / "MacOS" / "FilterBench"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_bin))
+    monkeypatch.delenv("APPIMAGE", raising=False)
+
+    assert resolve_mcp_command() == [str(fake_bin), "mcp"]
+
+    fake_appimage = tmp_path / "FilterBench-v0.2.0-linux-x86_64.AppImage"
+    fake_appimage.write_bytes(b"")
+    monkeypatch.setenv("APPIMAGE", str(fake_appimage))
+    assert resolve_mcp_command() == [str(fake_appimage), "mcp"]
+
+
+def test_packaging_specs_and_scripts_bundle_mcp_ai_extra():
+    """All three platform specs and build scripts include the ai/mcp extra."""
+    root = Path(__file__).resolve().parents[1]
+    for spec_name in (
+        "filterbench_macos.spec",
+        "filterbench_linux.spec",
+        "filterbench_win_portable.spec",
+    ):
+        txt = (root / "packaging" / spec_name).read_text(encoding="utf-8")
+        assert 'collect_submodules(\n        "mcp"' in txt
+        assert "jsonschema_specifications" in txt
+        assert "anyio._backends._asyncio" in txt
+    for script_name in (
+        "build_macos_dmg.sh",
+        "build_linux.sh",
+        "build_windows_portable.ps1",
+    ):
+        txt = (root / "packaging" / script_name).read_text(encoding="utf-8")
+        assert "--extra ai" in txt
+
+
+

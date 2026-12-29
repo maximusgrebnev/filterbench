@@ -993,6 +993,11 @@ def resolve_mcp_command(command: str = "filterbench") -> list[str]:
     cmd = str(command or "filterbench").strip() or "filterbench"
     if Path(cmd).is_file():
         return [cmd, "mcp"]
+    if getattr(sys, "frozen", False) and cmd.lower() in ("filterbench", "filterbench.exe"):
+        appimage = str(os.environ.get("APPIMAGE") or "").strip()
+        if appimage and Path(appimage).is_file():
+            return [appimage, "mcp"]
+        return [sys.executable, "mcp"]
     found = shutil.which(cmd)
     if found:
         return [found, "mcp"]

@@ -10,6 +10,7 @@ Environment variables:
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -61,6 +62,23 @@ hiddenimports = [
     "scipy.linalg.cython_lapack",
 ]
 hiddenimports += collect_submodules("filterbench")
+
+if importlib.util.find_spec("mcp") is not None:
+    hiddenimports += [
+        "anyio._backends._asyncio",
+        "uvicorn.logging",
+        "uvicorn.loops.auto",
+        "uvicorn.protocols.http.auto",
+        "uvicorn.lifespan.on",
+    ]
+    hiddenimports += collect_submodules(
+        "mcp", filter=lambda name: not name.startswith("mcp.cli")
+    )
+    for _mcp_pkg in ("mcp_types", "anyio._backends", "starlette", "sse_starlette"):
+        if importlib.util.find_spec(_mcp_pkg) is not None:
+            hiddenimports += collect_submodules(_mcp_pkg)
+    if importlib.util.find_spec("jsonschema_specifications") is not None:
+        datas += collect_data_files("jsonschema_specifications")
 
 # Exclude heavy unused Qt/scientific modules to keep the portable .exe lean
 excludes = [

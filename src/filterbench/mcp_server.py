@@ -119,14 +119,22 @@ def _register_resource(
 
 def create_mcp_server(*, include_extended: bool = True) -> Any:
     """Create an MCP server exposing FilterBench tools, guide resources, and workflow prompts."""
+    from filterbench import __version__
     from filterbench.ai.client import FILTER_COPILOT_SYSTEM_PROMPT
     from filterbench.ai.tools import EXTENDED_TOOL_NAMES, REQUIRED_TOOL_NAMES
 
     server_cls = _import_mcp_server_cls()
     try:
-        srv = server_cls("FilterBench", instructions=FILTER_COPILOT_SYSTEM_PROMPT)
+        srv = server_cls(
+            "FilterBench",
+            instructions=FILTER_COPILOT_SYSTEM_PROMPT,
+            version=__version__,
+        )
     except TypeError:
-        srv = server_cls("FilterBench")
+        try:
+            srv = server_cls("FilterBench", instructions=FILTER_COPILOT_SYSTEM_PROMPT)
+        except TypeError:
+            srv = server_cls("FilterBench")
 
     import filterbench.ai.tools as tools_module
 

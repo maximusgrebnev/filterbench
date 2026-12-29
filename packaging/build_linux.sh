@@ -50,7 +50,7 @@ echo "Mode      : $MODE"
 # 1. Sync Python environment (prefer uv)
 if command -v uv >/dev/null 2>&1; then
     echo "[1/4] Syncing dependencies with uv..."
-    uv sync --group gui --group dev
+    uv sync --group gui --group dev --extra ai
     PY_EXE="$REPO_ROOT/.venv/bin/python"
 else
     PY_EXE="$REPO_ROOT/.venv/bin/python"

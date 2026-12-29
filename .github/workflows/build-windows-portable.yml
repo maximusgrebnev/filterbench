@@ -59,6 +59,12 @@ jobs:
             Write-Host "Testing onedir $onedirExe..."
             $p3 = Start-Process -FilePath $onedirExe -ArgumentList "--version" -NoNewWindow -PassThru -Wait
             if ($p3.ExitCode -ne 0) { throw "Onedir EXE --version failed with code $($p3.ExitCode)" }
+            Write-Host "Testing onedir $onedirExe mcp initialize..."
+            $mcpInit = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}'
+            $mcpOut = $mcpInit | & $onedirExe mcp
+            if ($LASTEXITCODE -ne 0 -or ($mcpOut -join "") -notmatch '"FilterBench"') {
+              throw "Onedir EXE mcp initialize failed (exit $LASTEXITCODE): $mcpOut"
+            }
           }
 
       - name: Upload portable Windows artifacts

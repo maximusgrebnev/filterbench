@@ -74,7 +74,7 @@ build_for_arch() {
         VENV_DIR="$REPO_ROOT/.venv"
         if command -v uv >/dev/null 2>&1; then
             echo "[1/4] Syncing native ($TARGET_ARCH) dependencies with uv..."
-            UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync --group gui --group dev
+            UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync --group gui --group dev --extra ai
         elif [[ ! -x "$VENV_DIR/bin/python" ]]; then
             echo "error: $VENV_DIR not found and uv is not installed." >&2
             exit 1
@@ -92,7 +92,7 @@ build_for_arch() {
         USE_ROSETTA=1
         echo "[1/4] Syncing isolated Intel (x86_64) dependencies via uv + Rosetta 2..."
         UV_PROJECT_ENVIRONMENT="$VENV_DIR" uv sync \
-            --group gui --group dev \
+            --group gui --group dev --extra ai \
             --python cpython-3.12-macos-x86_64-none
     else
         echo "error: cannot build $TARGET_ARCH on host $HOST_ARCH." >&2

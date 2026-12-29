@@ -82,6 +82,9 @@ jobs:
             dist/FilterBench/FilterBench design \
               --approx butterworth --type lowpass --order 5 \
               --cutoff 1e6 --lc --r0 50 --no-plot-file
+            echo "Testing onedir FilterBench MCP initialize..."
+            printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}\n' \
+              | MPLBACKEND=Agg dist/FilterBench/FilterBench mcp | grep -q '"FilterBench"'
           fi
           appimg="$(ls dist/release/FilterBench-*-linux-*.AppImage 2>/dev/null | head -n 1 || true)"
           if [ -n "$appimg" ]; then

@@ -29,7 +29,7 @@ Write-Host "Mode      : $Mode"
 $UseUv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
 if ($UseUv) {
     Write-Host "[1/4] Syncing dependencies with uv..." -ForegroundColor Yellow
-    uv sync --group gui --group dev
+    uv sync --group gui --group dev --extra ai
     $PyExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 } else {
     $VenvDir = Join-Path $RepoRoot ".venv-win"
@@ -40,7 +40,7 @@ if ($UseUv) {
     }
     Write-Host "[1/4] Installing FilterBench + GUI + PyInstaller..." -ForegroundColor Yellow
     & $PyExe -m pip install --upgrade pip
-    & $PyExe -m pip install -e ".[gui]" pyinstaller pytest
+    & $PyExe -m pip install -e ".[gui,ai]" pyinstaller pytest
 }
 
 # Read version dynamically from package
