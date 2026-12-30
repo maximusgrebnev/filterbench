@@ -1744,6 +1744,7 @@ class CopilotPanelWidget(QWidget):
         self._busy = False
         self._cancel_flag = False
         self._turn_mutated = False
+        self._pending_mutated_doc: tuple[str, str] | None = None
         self._live_usage: ContextUsage | None = None
         self._slash_pinned_open = False
         self._pending_tool_args: dict[str, Any] = {}
@@ -4001,6 +4002,7 @@ class CopilotPanelWidget(QWidget):
         self._busy = True
         self._cancel_flag = False
         self._turn_mutated = False
+        self._pending_mutated_doc = None
         self._pending_tool_args.clear()
         self._live_trace_group = None
         self._live_tool_count = 0
@@ -4162,7 +4164,14 @@ class CopilotPanelWidget(QWidget):
                                 should_reload = False
                     if should_reload:
                         self._turn_mutated = True
-                        self.document_mutated.emit(path, f"AI Copilot: {name}")
+                        desc = f"AI Copilot: {name}"
+                        if name == "fb_open_project" or not self._busy:
+                            self._pending_mutated_doc = None
+                            self.document_mutated.emit(path, desc)
+                        else:
+                            # Defer intermediate mutations until turn end so
+                            # charts never blink/reflash during multi-step sweeps.
+                            self._pending_mutated_doc = (path, desc)
 
     def _on_turn_finished(self, result: object):
         self._busy = False
@@ -4238,6 +4247,10 @@ class CopilotPanelWidget(QWidget):
         self._active_perm_card = None
         had_mut = bool(self._turn_mutated)
         self._turn_mutated = False
+        pending_mut = self._pending_mutated_doc
+        self._pending_mutated_doc = None
+        if pending_mut is not None:
+            self.document_mutated.emit(pending_mut[0], pending_mut[1])
         self.turn_completed.emit(had_mut)
 
     def stop_generation(self) -> None:
