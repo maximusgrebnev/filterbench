@@ -52,6 +52,8 @@ from ..ai.mcp_install import (
     remove_mcp_harness,
 )
 from ..settings import (
+    DEFAULT_AI_MAX_STEPS,
+    MAX_AI_MAX_STEPS,
     VALID_LANGUAGES,
     AppSettings,
     default_ai_permissions,
@@ -839,8 +841,12 @@ class SettingsDialog(QDialog):
 
         # Row 1: Max Agent Tool Steps
         self.sp_ai_max_steps = QSpinBox(card)
-        self.sp_ai_max_steps.setRange(1, 32)
-        self.sp_ai_max_steps.setValue(12)
+        self.sp_ai_max_steps.setRange(1, MAX_AI_MAX_STEPS)
+        self.sp_ai_max_steps.setValue(DEFAULT_AI_MAX_STEPS)
+        self.sp_ai_max_steps.setKeyboardTracking(False)
+        self.sp_ai_max_steps.setCorrectionMode(
+            QSpinBox.CorrectionMode.CorrectToNearestValue
+        )
         self.sp_ai_max_steps.setFixedSize(84, 28)
 
         row1 = QWidget(card)
@@ -1679,7 +1685,9 @@ class SettingsDialog(QDialog):
                 pidx = cb_p.findData(perms.get(scope, "auto"))
                 if pidx >= 0:
                     cb_p.setCurrentIndex(pidx)
-            self.sp_ai_max_steps.setValue(int(getattr(s, "ai_max_steps", 12) or 12))
+            self.sp_ai_max_steps.setValue(
+                int(getattr(s, "ai_max_steps", DEFAULT_AI_MAX_STEPS) or DEFAULT_AI_MAX_STEPS)
+            )
             cfg_txt = str(getattr(s, "ai_opencode_config", "") or "")
             if self.ed_opencode_json.toPlainText() != cfg_txt:
                 self.ed_opencode_json.setPlainText(cfg_txt)

@@ -763,6 +763,12 @@ class ModelPickerPopup(_FloatingPopover):
         self._ru = str(lang).lower().startswith("ru")
         self._hovered_key: str = ""
         self._row_widgets: dict[str, tuple[_HoverModelRow, QLabel]] = {}
+        self._avail_bounds: QRect | None = None
+        self._host_bounds: QRect | None = None
+        self._card_screen_x: int = 0
+        self._card_screen_y: int = 0
+        self._main_w: int = 320
+        self._max_height: int = 380
 
         fg = pal.get("text", "#ECEEF2")
         muted = pal.get("muted", "#8E929E")
@@ -787,9 +793,8 @@ class ModelPickerPopup(_FloatingPopover):
         for ep in models:
             is_active = ep.key == self._active_key
             row = _HoverModelRow(ep.key, inner)
-            row_bg = pill_bg if is_active else "transparent"
             row.setStyleSheet(
-                f"QFrame {{ background: {row_bg}; border: none; border-radius: 8px; }} "
+                "QFrame { background: transparent; border: none; border-radius: 8px; } "
                 f"QFrame:hover {{ background: {pill_bg}; }}"
             )
             rlay = QHBoxLayout(row)
@@ -850,7 +855,6 @@ class ModelPickerPopup(_FloatingPopover):
                 ind.setStyleSheet("background: transparent; border: none;")
             rlay.addWidget(ind, 0)
 
-            row.hovered.connect(self.preview_model_effort)
             row.clicked.connect(self._on_model_row_clicked)
             ilay.addWidget(row)
             self._row_widgets[ep.key] = (row, ind)
@@ -924,17 +928,9 @@ class ModelPickerPopup(_FloatingPopover):
         self._effort_col_lay.addWidget(self._effort_card, 0, Qt.AlignmentFlag.AlignTop)
         self._effort_col_lay.addStretch(1)
 
-        self._outer_lay.addWidget(self._effort_col, 0, Qt.AlignmentFlag.AlignTop)
-        self._effort_side = "right"
-        self.effort_placement = "right" if models else "none"
-
-        if models:
-            initial_key = (
-                self._active_key if self._active_key in self._models_by_key else models[0].key
-            )
-            self.preview_model_effort(initial_key)
-        else:
-            self._effort_col.setVisible(False)
+        self._effort_side = "none"
+        self.effort_placement = "none"
+        self._effort_col.setVisible(False)
 
     def _clear_effort_card(self) -> None:
         while self._effort_lay.count():
@@ -955,8 +951,8 @@ class ModelPickerPopup(_FloatingPopover):
 
         for k, (rw, ind) in self._row_widgets.items():
             is_act = k == self._active_key
-            is_hov = k == ep.key
-            bg = pill_bg if (is_act or is_hov) else "transparent"
+            is_sel = k == ep.key
+            bg = pill_bg if is_sel else "transparent"
             rw.setStyleSheet(
                 f"QFrame {{ background: {bg}; border: none; border-radius: 8px; }} "
                 f"QFrame:hover {{ background: {pill_bg}; }}"
@@ -970,7 +966,7 @@ class ModelPickerPopup(_FloatingPopover):
                 )
             else:
                 ind.setText("")
-                ind.setPixmap(make_chevron_pixmap("right", fg if is_hov else muted, size=16))
+                ind.setPixmap(make_chevron_pixmap("right", fg if is_sel else muted, size=16))
                 ind.setStyleSheet("background: transparent; border: none;")
 
         self._clear_effort_card()
@@ -985,18 +981,18 @@ class ModelPickerPopup(_FloatingPopover):
         self._effort_lay.addWidget(hdr)
 
         levels = ep.available_effort_levels()
+        is_active_model = ep.key == self._active_key
         cur_eff = (
             self._active_effort
-            if (ep.key == self._active_key and self._active_effort in levels)
-            else "auto"
+            if (is_active_model and self._active_effort in levels)
+            else ""
         )
         for lvl in levels:
-            is_sel = lvl == cur_eff
+            is_cur = is_active_model and (lvl == cur_eff)
             erow = QFrame(self._effort_card)
             erow.setCursor(Qt.CursorShape.PointingHandCursor)
             erow.setStyleSheet(
-                f"QFrame {{ background: {pill_bg if is_sel else 'transparent'}; "
-                "border: none; border-radius: 8px; } "
+                "QFrame { background: transparent; border: none; border-radius: 8px; } "
                 f"QFrame:hover {{ background: {pill_bg}; }}"
             )
             elay = QHBoxLayout(erow)
@@ -1008,7 +1004,7 @@ class ModelPickerPopup(_FloatingPopover):
                 "font-size: 12px; font-weight: 500;"
             )
             elay.addWidget(elbl, 1)
-            echk = QLabel("✓" if is_sel else "", erow)
+            echk = QLabel("✓" if is_cur else "", erow)
             echk.setStyleSheet(
                 f"background: transparent; border: none; color: {accent}; "
                 "font-size: 12px; font-weight: 700;"
@@ -1023,112 +1019,65 @@ class ModelPickerPopup(_FloatingPopover):
             self._effort_lay.addWidget(erow)
 
         self._effort_card.adjustSize()
-        self._effort_col.setVisible(True)
-        self._align_effort_vertical()
+        self._position_effort_card()
 
-    def _align_effort_vertical(self) -> None:
-        if not self._models_by_key or self.effort_placement == "none":
+    def _position_effort_card(self) -> None:
+        if not self._models_by_key or not self._hovered_key:
+            self._outer_lay.removeWidget(self._effort_col)
+            self._effort_col.setVisible(False)
+            self._effort_side = "none"
+            self.effort_placement = "none"
             return
-        rw_pair = self._row_widgets.get(self._hovered_key)
-        card_h = max(self.card.height(), self.card.sizeHint().height())
-        eff_h = max(60, self._effort_card.sizeHint().height())
-        if rw_pair is not None and card_h > 0:
-            row_y = rw_pair[0].mapTo(self.card, QPoint(0, 0)).y()
-        else:
-            row_y = 28
-        if self.effort_placement == "overlap":
-            self._effort_top_pad.setFixedHeight(0)
-            sub_w = self._effort_card.width()
-            top_y = max(6, min(row_y, max(6, self.height() - eff_h - 6)))
-            ov_x = max(6, self.width() - sub_w - 6)
-            self._effort_col.setGeometry(ov_x, top_y, sub_w, eff_h)
-            self._effort_col.raise_()
-            self._effort_col.show()
-        else:
-            max_pad = max(0, card_h - eff_h)
-            self._effort_top_pad.setFixedHeight(max(0, min(row_y, max_pad)))
 
-    def _emit_selection(self, model_key: str, effort: str) -> None:
-        self.model_effort_selected.emit(model_key, effort)
-        self.model_selected.emit(model_key)
-        self.close()
-
-    def _on_model_row_clicked(self, model_key: str) -> None:
-        ep = self._models_by_key.get(model_key)
-        levels = ep.available_effort_levels() if ep is not None else ["auto"]
-        eff = self._active_effort if self._active_effort in levels else "auto"
-        self._emit_selection(model_key, eff)
-
-    def show_anchored(
-        self,
-        anchor: QWidget,
-        *,
-        above: bool = True,
-        min_width: int = 320,
-        max_height: int = 380,
-        bounds: QRect | None = None,
-        window_bounds: QRect | None = None,
-    ) -> None:
-        self._anchor_widget = anchor
-        top_left = anchor.mapToGlobal(QPoint(0, 0))
-        if bounds is not None:
-            avail = QRect(bounds)
-        else:
-            screen = QApplication.screenAt(top_left) or QApplication.primaryScreen()
-            avail = (
-                screen.availableGeometry()
-                if screen is not None
-                else QRect(0, 0, 1440, 900)
-            )
-
-        max_card_w = max(220, min(420, avail.width() - 16))
-        main_w = min(max_card_w, max(min_width, self.card.sizeHint().width()))
-        self.card.setFixedWidth(main_w)
-
-        has_effort = bool(self._models_by_key)
-        sub_w = self._effort_card.width() if has_effort else 0
-        gap = 6 if has_effort else 0
-
-        cand_main_x = max(avail.left() + 8, min(top_left.x(), avail.right() - main_w - 8))
-
-        host_rect = window_bounds
-        if host_rect is None:
-            win = anchor.window()
-            if win is not None and win is not self and win.width() > 0:
-                win_tl = win.mapToGlobal(QPoint(0, 0))
-                host_rect = QRect(win_tl, win.size())
-
-        if not has_effort:
-            placement = "none"
-        else:
-            fits_right_screen = (cand_main_x + main_w + gap + sub_w) <= (avail.right() - 8)
-            fits_left_screen = (cand_main_x - gap - sub_w) >= (avail.left() + 8)
-            fits_right_win = (
-                fits_right_screen
-                and host_rect is not None
-                and (cand_main_x + main_w + gap + sub_w) <= (host_rect.right() - 8)
-            )
-            fits_left_win = (
-                fits_left_screen
-                and host_rect is not None
-                and (cand_main_x - gap - sub_w) >= (host_rect.left() + 8)
-            )
-            if fits_right_win:
-                placement = "right"
-            elif fits_left_win:
-                placement = "left"
-            elif fits_right_screen:
-                placement = "right"
-            elif fits_left_screen:
-                placement = "left"
-            elif (main_w + gap + sub_w) <= (avail.width() - 16):
-                placement = "left" if top_left.x() > avail.center().x() else "right"
-            else:
-                placement = "overlap"
-
-        self.effort_placement = placement
         border = self._pal.get("border", "#30333F")
         accent = self._pal.get("accent", "#2E8BFF")
+
+        if self._avail_bounds is None:
+            self.effort_placement = "right"
+            self._effort_side = "right"
+            self._effort_card.setStyleSheet(
+                f"QFrame#AgPopoverCard {{ background-color: {self._bg}; "
+                f"border: 1px solid {border}; border-radius: 12px; }}"
+            )
+            self._outer_lay.removeWidget(self._effort_col)
+            self._outer_lay.addWidget(self._effort_col, 0, Qt.AlignmentFlag.AlignTop)
+            self._effort_col.setVisible(True)
+            self._align_effort_vertical()
+            return
+
+        avail = self._avail_bounds
+        host_rect = self._host_bounds
+        main_w = self._main_w
+        sub_w = self._effort_card.width()
+        gap = 6
+        cand_main_x = self._card_screen_x
+
+        fits_right_screen = (cand_main_x + main_w + gap + sub_w) <= (avail.right() - 8)
+        fits_left_screen = (cand_main_x - gap - sub_w) >= (avail.left() + 8)
+        fits_right_win = (
+            fits_right_screen
+            and host_rect is not None
+            and (cand_main_x + main_w + gap + sub_w) <= (host_rect.right() - 8)
+        )
+        fits_left_win = (
+            fits_left_screen
+            and host_rect is not None
+            and (cand_main_x - gap - sub_w) >= (host_rect.left() + 8)
+        )
+        if fits_right_win:
+            placement = "right"
+        elif fits_left_win:
+            placement = "left"
+        elif fits_right_screen:
+            placement = "right"
+        elif fits_left_screen:
+            placement = "left"
+        elif (main_w + gap + sub_w) <= (avail.width() - 16):
+            placement = "left" if cand_main_x > avail.center().x() else "right"
+        else:
+            placement = "overlap"
+
+        self.effort_placement = placement
         if placement == "overlap":
             self._effort_card.setStyleSheet(
                 f"QFrame#AgPopoverCard {{ background-color: {self._bg}; "
@@ -1153,36 +1102,113 @@ class ModelPickerPopup(_FloatingPopover):
             self._effort_side = "left"
             total_w = main_w + gap + sub_w
             x = cand_main_x - gap - sub_w
-        elif placement == "overlap":
+        else:
             self._effort_col.setParent(self)
             self._effort_col.setVisible(True)
             self._effort_side = "overlap"
             total_w = main_w
             x = cand_main_x
-        else:
-            self._effort_col.setVisible(False)
-            self._effort_side = "none"
-            total_w = main_w
-            x = cand_main_x
 
-        self.adjustSize()
-        eff_h = self._effort_card.sizeHint().height() if has_effort else 0
         card_h = self.card.sizeHint().height()
-        total_h = min(max_height, max(card_h, eff_h + 12))
+        eff_h = self._effort_card.sizeHint().height()
+        total_h = min(max(self._max_height, eff_h + 16), max(card_h, eff_h + 12))
         self.resize(total_w, total_h)
 
         x = max(avail.left() + 8, min(x, avail.right() - total_w - 8))
-        y = top_left.y() - total_h - 6 if above else top_left.y() + anchor.height() + 6
+        y = max(avail.top() + 8, min(self._card_screen_y, avail.bottom() - total_h - 8))
+        self.move(x, y)
+        self._align_effort_vertical()
+        self.raise_()
+
+    def _align_effort_vertical(self) -> None:
+        if not self._models_by_key or self.effort_placement == "none":
+            return
+        rw_pair = self._row_widgets.get(self._hovered_key)
+        card_h = max(self.card.height(), self.card.sizeHint().height(), self.height())
+        eff_h = max(60, self._effort_card.sizeHint().height())
+        if rw_pair is not None and card_h > 0:
+            row_y = rw_pair[0].mapTo(self.card, QPoint(0, 0)).y()
+        else:
+            row_y = 28
+        if self.effort_placement == "overlap":
+            self._effort_top_pad.setFixedHeight(0)
+            sub_w = self._effort_card.width()
+            top_y = max(6, min(row_y, max(6, self.height() - eff_h - 6)))
+            ov_x = max(6, self.width() - sub_w - 6)
+            self._effort_col.setGeometry(ov_x, top_y, sub_w, eff_h)
+            self._effort_col.raise_()
+            self._effort_col.show()
+        else:
+            max_pad = max(0, card_h - eff_h)
+            self._effort_top_pad.setFixedHeight(max(0, min(row_y, max_pad)))
+
+    def _emit_selection(self, model_key: str, effort: str) -> None:
+        self.model_effort_selected.emit(model_key, effort)
+        self.model_selected.emit(model_key)
+        self.close()
+
+    def _on_model_row_clicked(self, model_key: str) -> None:
+        self.preview_model_effort(model_key)
+
+    def show_anchored(
+        self,
+        anchor: QWidget,
+        *,
+        above: bool = True,
+        min_width: int = 320,
+        max_height: int = 380,
+        bounds: QRect | None = None,
+        window_bounds: QRect | None = None,
+    ) -> None:
+        self._anchor_widget = anchor
+        self._max_height = int(max_height)
+        top_left = anchor.mapToGlobal(QPoint(0, 0))
+        if bounds is not None:
+            avail = QRect(bounds)
+        else:
+            screen = QApplication.screenAt(top_left) or QApplication.primaryScreen()
+            avail = (
+                screen.availableGeometry()
+                if screen is not None
+                else QRect(0, 0, 1440, 900)
+            )
+        self._avail_bounds = avail
+
+        host_rect = window_bounds
+        if host_rect is None:
+            win = anchor.window()
+            if win is not None and win is not self and win.width() > 0:
+                win_tl = win.mapToGlobal(QPoint(0, 0))
+                host_rect = QRect(win_tl, win.size())
+        self._host_bounds = host_rect
+
+        max_card_w = max(220, min(420, avail.width() - 16))
+        main_w = min(max_card_w, max(min_width, self.card.sizeHint().width()))
+        self._main_w = main_w
+        self.card.setFixedWidth(main_w)
+        self._outer_lay.removeWidget(self._effort_col)
+        self._effort_col.setVisible(False)
+        self._effort_side = "none"
+        self.effort_placement = "none"
+
+        self.adjustSize()
+        card_h = min(max_height, self.card.sizeHint().height())
+        self.resize(main_w, card_h)
+
+        x = max(avail.left() + 8, min(top_left.x(), avail.right() - main_w - 8))
+        y = top_left.y() - card_h - 6 if above else top_left.y() + anchor.height() + 6
         if y < avail.top() + 8:
             y = top_left.y() + anchor.height() + 6
-        elif y + total_h > avail.bottom() - 8:
-            y = max(avail.top() + 8, top_left.y() - total_h - 6)
+        elif y + card_h > avail.bottom() - 8:
+            y = max(avail.top() + 8, top_left.y() - card_h - 6)
 
+        self._card_screen_x = x
+        self._card_screen_y = y
         self.move(x, y)
         self.show()
         self.raise_()
-        if has_effort:
-            self._align_effort_vertical()
+        if self._hovered_key:
+            self._position_effort_card()
 
     def _on_cfg(self) -> None:
         self.close()

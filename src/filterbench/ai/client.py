@@ -544,7 +544,7 @@ def run_copilot_turn(
     session_grants: set[tuple[str, str]] | None = None,
     permission_checker: Callable[[dict[str, Any]], str] | None = None,
     lang: str = "en",
-    max_steps: int = 12,
+    max_steps: int = 32,
     reasoning_effort: str = "",
     auto_compact: bool = True,
     compact_threshold: float = AUTO_COMPACT_THRESHOLD,

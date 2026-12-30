@@ -32,6 +32,8 @@ VALID_RINGING_BANDS = (0.01, 0.02, 0.05)
 VALID_SPICE_GRIDS = (1001, 4001)
 VALID_DEFAULT_R0 = (50.0, 75.0, 600.0, 1000.0)
 VALID_DISPLAY_DIGITS = (3, 4, 5)
+DEFAULT_AI_MAX_STEPS: int = 32
+MAX_AI_MAX_STEPS: int = 99
 AI_PERMISSION_SCOPES = (
     "workspace_write",
     "external_files",
@@ -165,7 +167,7 @@ class AppSettings:
     ai_opencode_config: str = ""
     ai_active_model: str = ""
     ai_reasoning_effort: str = "auto"
-    ai_max_steps: int = 12
+    ai_max_steps: int = DEFAULT_AI_MAX_STEPS
     ai_workspace_dir: str = ""
     ai_permissions: dict[str, str] = field(default_factory=default_ai_permissions)
 
@@ -213,8 +215,8 @@ class AppSettings:
         try:
             ai_steps = int(self.ai_max_steps)
         except (TypeError, ValueError):
-            ai_steps = 12
-        ai_steps = max(1, min(32, ai_steps))
+            ai_steps = DEFAULT_AI_MAX_STEPS
+        ai_steps = max(1, min(MAX_AI_MAX_STEPS, ai_steps))
         ai_ws = str(self.ai_workspace_dir or "").strip()
         ai_perms = normalize_ai_permissions(self.ai_permissions)
         return AppSettings(

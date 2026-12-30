@@ -882,8 +882,9 @@ class _WorkTraceGroupWidget(QWidget):
         lay.addWidget(self._toggle_btn)
 
         self._body = QFrame(self)
+        self._body.setObjectName("WorkTraceBody")
         self._body.setStyleSheet(
-            f"QFrame {{ background: transparent; border: none; border-left: 1.5px solid {hairline}; }}"
+            f"QFrame#WorkTraceBody {{ background: transparent; border: none; border-left: 1.5px solid {hairline}; }}"
         )
         self._body_lay = QVBoxLayout(self._body)
         self._body_lay.setContentsMargins(10, 2, 0, 4)
@@ -904,10 +905,13 @@ class _WorkTraceGroupWidget(QWidget):
     def add_step(self, widget: QWidget) -> None:
         self._body_lay.addWidget(widget)
 
-    def _toggle(self) -> None:
-        self._expanded = not self._expanded
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = bool(expanded)
         self._body.setVisible(self._expanded)
         self._sync_label()
+
+    def _toggle(self) -> None:
+        self.set_expanded(not self._expanded)
 
 
 class _FlowLayout(QLayout):
@@ -1658,7 +1662,7 @@ class CopilotPanelWidget(QWidget):
         opencode_json="",
         active_model="",
         reasoning_effort="auto",
-        max_steps=12,
+        max_steps=32,
         workspace_dir="",
         permissions=None,
         project_provider=None,
@@ -2292,12 +2296,15 @@ class CopilotPanelWidget(QWidget):
         self.thread_store.delete_thread(tid)
         if self._current_thread and self._current_thread.id == tid:
             self._current_thread = None
+            self._live_usage = None
             threads = self.thread_store.list_threads()
             if threads:
-                self._current_thread = threads[0]
+                loaded = self.thread_store.load_thread(threads[0].id)
+                self._current_thread = loaded or threads[0]
             else:
                 self._current_thread = self.thread_store.create_thread(model_key=self._active_model)
             self._render_thread()
+            self._sync_context_usage_ui()
         self._sync_thread_picker_label()
         self._sync_workspace_label()
 
@@ -3251,20 +3258,23 @@ class CopilotPanelWidget(QWidget):
         )
         self._add_card(lbl)
 
-    def _add_info_card(self, text: str) -> None:
+    def _make_info_badge(self, text: str, parent: QWidget) -> QLabel:
         pal = self._palette
         is_dark = bool(pal.get("is_dark", True))
         bg = pal.get("pill_bg", "#23252E") if is_dark else "#F1F3F7"
         bd = pal.get("border", "#30333F") if is_dark else "#D8DCE5"
         fg = pal.get("text", "#ECEEF2")
-        lbl = QLabel(text, self._chat_inner)
+        lbl = QLabel(text, parent)
         lbl.setWordWrap(True)
         lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lbl.setStyleSheet(
             f"QLabel {{ background-color: {bg}; color: {fg}; "
             f"border: 1px solid {bd}; border-radius: 9px; padding: 6px 10px; font-size: 11.5px; }}"
         )
-        self._add_card(lbl)
+        return lbl
+
+    def _add_info_card(self, text: str) -> None:
+        self._add_card(self._make_info_badge(text, self._chat_inner))
 
     def _add_compacted_card(self, msg: dict[str, Any]) -> None:
         pal = self._palette
@@ -3828,7 +3838,7 @@ class CopilotPanelWidget(QWidget):
         self,
         opencode_json: str,
         active_model: str = "",
-        max_steps: int = 12,
+        max_steps: int = 32,
         reasoning_effort: str | None = None,
     ) -> None:
         self._max_steps = max_steps
@@ -3979,7 +3989,9 @@ class CopilotPanelWidget(QWidget):
         self._set_live_activity(
             "Ожидается разрешение пользователя…" if self._ru() else "Waiting for permission…"
         )
-        card = _PermissionCardWidget(req, pal=self._palette, ru=self._ru(), parent=self._chat_inner)
+        grp = self._ensure_live_trace()
+        grp.set_expanded(True)
+        card = _PermissionCardWidget(req, pal=self._palette, ru=self._ru(), parent=grp)
         scope = str(req.get("scope") or "")
 
         def _on_decided(verdict: str, sc: str = scope) -> None:
@@ -3994,7 +4006,8 @@ class CopilotPanelWidget(QWidget):
 
         card.decided.connect(_on_decided)
         self._active_perm_card = card
-        self._add_card(card)
+        grp.add_step(card)
+        self._scroll_to_bottom()
 
     def _ensure_live_trace(self) -> _WorkTraceGroupWidget:
         if self._live_trace_group is None:
@@ -4042,7 +4055,13 @@ class CopilotPanelWidget(QWidget):
                 if self._ru()
                 else f"⇄ Auto-compacted {n_sum} msgs ({span})"
             )
-            self._add_info_card(note)
+            if self._live_trace_group is not None:
+                self._live_trace_group.add_step(
+                    self._make_info_badge(note, self._live_trace_group)
+                )
+                self._scroll_to_bottom()
+            else:
+                self._add_info_card(note)
         elif etype == "assistant":
             txt = str(event.get("text") or "").strip()
             if txt and event.get("has_tool_calls"):

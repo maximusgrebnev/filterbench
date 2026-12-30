@@ -131,7 +131,8 @@ def test_settings_ai_fields_round_trip_and_clamping(tmp_path: Path):
     ).normalized()
     assert clamped.right_panel_mode == "copilot"
     assert clamped.ai_reasoning_effort == "auto"
-    assert clamped.ai_max_steps == 32
+    assert clamped.ai_max_steps == 99
+    assert AppSettings().normalized().ai_max_steps == 32
     assert clamped.ai_permissions["workspace_write"] == "auto"
     assert clamped.ai_permissions["internet"] == "deny"
 
@@ -915,6 +916,18 @@ def test_gui_copilot_panel_switcher_compact_composer_and_live_reload(qt_app, tmp
         )
         mpop.show_anchored(win.copilot_panel.btn_model_picker, above=True)
         qt_app.processEvents()
+        # Thinking effort stays hidden on open and hover; opens on model click
+        assert mpop._effort_col.isVisible() is False
+        assert mpop.effort_placement == "none"
+        act_row, act_ind = mpop._row_widgets[parsed_two.models[0].key]
+        assert "background: transparent;" in act_row.styleSheet()
+        assert act_ind.text() == "✓"
+        mpop._row_widgets[parsed_two.models[1].key][0].hovered.emit(parsed_two.models[1].key)
+        assert mpop._effort_col.isVisible() is False
+        mpop._on_model_row_clicked(parsed_two.models[1].key)
+        qt_app.processEvents()
+        assert mpop._effort_col.isVisible() is True
+        assert "background: transparent;" in act_row.styleSheet()
         mpop.close()
 
         # ThreadPickerPopup opens cleanly with thread list
@@ -934,6 +947,8 @@ def test_gui_copilot_panel_switcher_compact_composer_and_live_reload(qt_app, tmp
         assert sdlg.cb_layout._align_right is True
         assert sdlg.cb_right_panel_mode._align_right is True
         assert sdlg.cb_color_scheme._align_right is True
+        assert sdlg.sp_ai_max_steps.maximum() == 99
+        assert sdlg.sp_ai_max_steps.keyboardTracking() is False
         assert sdlg.cb_right_panel_mode.currentData() == "copilot"
         assert sdlg.lbl_ai_json_status.text() == "No models added"
         sdlg.ed_opencode_json.setPlainText(two_models_json)
@@ -1596,6 +1611,85 @@ def test_apply_project_with_fitted_elements_and_parasitics_no_nameerror(qt_app, 
         assert w._last_lc_real is not None
     finally:
         w.close()
+
+
+def test_copilot_permission_compaction_ordering_and_delete_usage_reset(qt_app, tmp_path: Path):
+    """Mid-turn permission & compaction cards stay inside live trace chronologically,
+    and deleting an active thread resets the context-usage meter."""
+    from filterbench.ai.config import ThreadStore
+    from filterbench.ui.copilot_panel import CopilotPanelWidget
+    from filterbench.ui.theme import get_palette
+
+    panel = CopilotPanelWidget(
+        opencode_json="",
+        active_model="",
+        palette=get_palette("dark"),
+        lang="en",
+        thread_store=ThreadStore(tmp_path / "threads"),
+        workspace_dir=str(tmp_path / "ws"),
+    )
+    try:
+        th = panel._current_thread
+        assert th is not None
+        th.messages = [{"role": "user", "content": "design a bandpass filter"}]
+        th.last_prompt_tokens = 120_000
+        panel.thread_store.save_thread(th)
+        panel._sync_context_usage_ui()
+        assert "120k" in panel.btn_context_usage.text()
+        panel._on_delete_thread_by_id(th.id)
+        assert "120k" not in panel.btn_context_usage.text()
+
+        # Mid-turn compaction + permission cards stay chronologically inside _live_trace_group
+        panel._on_event({"type": "tool_call", "name": "fb_inspect_project", "arguments": {}})
+        panel._on_event(
+            {
+                "type": "tool_result",
+                "name": "fb_inspect_project",
+                "ok": True,
+                "result": {"ok": True},
+            }
+        )
+        assert panel._live_trace_group is not None
+        steps_before = panel._live_trace_group._body_lay.count()
+        chat_cards_before = panel._chat_layout.count()
+        panel._on_event(
+            {
+                "type": "compacted",
+                "before_tokens": 180000,
+                "after_tokens": 22000,
+                "summarized_count": 90,
+            }
+        )
+        assert panel._live_trace_group._body_lay.count() == steps_before + 1
+        assert panel._chat_layout.count() == chat_cards_before
+
+        panel._live_trace_group.set_expanded(False)
+        panel._on_permission_requested(
+            {
+                "scope": "external_files",
+                "target": "/tmp/outside_folder",
+                "detail": "Read external file (fb_list_folder)",
+            }
+        )
+        assert panel._live_trace_group._expanded is True
+        perm_card = panel._active_perm_card
+        assert perm_card is not None
+        assert panel._live_trace_group._body_lay.count() == steps_before + 2
+        assert panel._live_trace_group._body_lay.itemAt(steps_before + 1).widget() is perm_card
+        panel._on_event(
+            {
+                "type": "tool_result",
+                "name": "fb_list_folder",
+                "ok": True,
+                "result": {"ok": True},
+            }
+        )
+        assert panel._live_trace_group._body_lay.count() == steps_before + 3
+        assert panel._live_trace_group._body_lay.itemAt(steps_before + 1).widget() is perm_card
+        assert panel._chat_layout.count() == chat_cards_before
+    finally:
+        panel.close()
+
 
 
 
