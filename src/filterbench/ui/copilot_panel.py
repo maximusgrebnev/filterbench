@@ -24,7 +24,15 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QTextDocument
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -971,6 +979,9 @@ class _FlowLayout(QLayout):
             if w is not None and w.isHidden():
                 continue
             sz = item.sizeHint()
+            max_w = max(80, eff.width())
+            if sz.width() > max_w:
+                sz = QSize(max_w, sz.height())
             next_x = x + sz.width() + self._h_space
             if next_x - self._h_space > eff.right() + 1 and line_h > 0:
                 x = eff.x()
@@ -1065,6 +1076,32 @@ class _ComposerResizeHandle(QWidget):
         p.end()
 
 
+class _OptionChipButton(QPushButton):
+    """Selection pill that reserves DemiBold (:checked) text width so macOS
+    stylesheet weight transitions never clip the leading or trailing letters."""
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._display_label = text.replace("&&", "&")
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        base = super().sizeHint()
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        f.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetrics(f)
+        txt_w = max(
+            fm.horizontalAdvance(self._display_label),
+            fm.boundingRect(self._display_label).width(),
+        )
+        min_w = txt_w + 34
+        min_h = max(base.height(), fm.height() + 12)
+        return QSize(max(base.width(), min_w), min_h)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
+
+
 class _AskUserCardWidget(QFrame):
     submitted = Signal(str)
 
@@ -1129,7 +1166,7 @@ class _AskUserCardWidget(QFrame):
         pill_qss = (
             f"QPushButton {{ background: {pill_bg}; color: {fg}; "
             f"border: 1px solid {hairline}; border-radius: 7px; "
-            "padding: 4px 10px; font-size: 11px; font-weight: 500; } "
+            "padding: 4px 12px; font-size: 11px; font-weight: 500; } "
             f"QPushButton:hover {{ border-color: {border}; }} "
             f"QPushButton:checked {{ background: {checked_bg}; color: {fg}; "
             f"border: 1px solid {accent}; font-weight: 600; }}"
@@ -1188,15 +1225,16 @@ class _AskUserCardWidget(QFrame):
                 flow_host.setSizePolicy(sp_flow)
                 flay = _FlowLayout(flow_host, h_spacing=5, v_spacing=5)
                 for opt in q_opts:
-                    btn = QPushButton(opt.replace("&", "&&"), flow_host)
+                    btn = _OptionChipButton(opt.replace("&", "&&"), flow_host)
                     btn.setCheckable(True)
                     btn.setCursor(Qt.CursorShape.PointingHandCursor)
                     btn.setStyleSheet(pill_qss)
+                    btn.setToolTip(opt)
                     btn.setProperty("option_value", opt)
                     buttons.append(btn)
                     flay.addWidget(btn)
                 if q_allow_custom:
-                    custom_btn = QPushButton("+ Свой вариант" if ru else "+ Custom", flow_host)
+                    custom_btn = _OptionChipButton("+ Свой вариант" if ru else "+ Custom", flow_host)
                     custom_btn.setCheckable(True)
                     custom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                     custom_btn.setStyleSheet(pill_qss)
@@ -1292,7 +1330,7 @@ class _AskUserCardWidget(QFrame):
         self.btn_submit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_submit.setFixedHeight(26)
         self.btn_submit.setStyleSheet(
-            f"QPushButton {{ background: {accent}; color: #FFFFFF; "
+            f"QPushButton {{ background: {accent}; color: {pal.get('accent_fg', '#FFFFFF')}; "
             "border: none; border-radius: 8px; padding: 2px 12px; "
             "font-size: 11.5px; font-weight: 600; } "
             f"QPushButton:hover {{ background: {accent_hov}; }}"
@@ -1482,7 +1520,7 @@ class _PermissionCardWidget(QFrame):
         self.btn_once.setFixedHeight(26)
         self.btn_once.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_once.setStyleSheet(
-            f"QPushButton {{ background: {accent}; color: #FFFFFF; "
+            f"QPushButton {{ background: {accent}; color: {pal.get('accent_fg', '#FFFFFF')}; "
             "border: none; border-radius: 7px; padding: 2px 11px; "
             "font-size: 11px; font-weight: 600; } "
             f"QPushButton:hover {{ background: {accent_hov}; }}"
@@ -3231,7 +3269,7 @@ class CopilotPanelWidget(QWidget):
         btn.setFixedHeight(26)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setStyleSheet(
-            f"QPushButton {{ background: {accent}; color: #FFFFFF; "
+            f"QPushButton {{ background: {accent}; color: {pal.get('accent_fg', '#FFFFFF')}; "
             "border: none; border-radius: 7px; padding: 2px 11px; font-size: 11px; font-weight: 600; } "
             f"QPushButton:hover {{ background: {accent_hov}; }}"
         )
