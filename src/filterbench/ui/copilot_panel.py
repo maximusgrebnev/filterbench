@@ -961,12 +961,17 @@ class _FlowLayout(QLayout):
         return self.minimumSize()
 
     def minimumSize(self) -> QSize:  # noqa: N802
-        size = QSize(0, 0)
+        max_h = 0
+        max_w = 0
         for item in self._items:
-            size = size.expandedTo(item.minimumSize())
+            ms = item.minimumSize()
+            max_h = max(max_h, ms.height())
+            max_w = max(max_w, ms.width())
         m = self.contentsMargins()
-        size += QSize(m.left() + m.right(), m.top() + m.bottom())
-        return size
+        return QSize(
+            min(max_w, 120) + m.left() + m.right(),
+            max_h + m.top() + m.bottom(),
+        )
 
     def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
         m = self.contentsMargins()
@@ -1099,7 +1104,15 @@ class _OptionChipButton(QPushButton):
         return QSize(max(base.width(), min_w), min_h)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return self.sizeHint()
+        sh = self.sizeHint()
+        return QSize(min(sh.width(), 120), sh.height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.width() > 0 and self.width() < self.sizeHint().width() - 2:
+            self.setToolTip(self._display_label)
+        elif self.toolTip():
+            self.setToolTip("")
 
 
 class _AskUserCardWidget(QFrame):
@@ -1229,7 +1242,6 @@ class _AskUserCardWidget(QFrame):
                     btn.setCheckable(True)
                     btn.setCursor(Qt.CursorShape.PointingHandCursor)
                     btn.setStyleSheet(pill_qss)
-                    btn.setToolTip(opt)
                     btn.setProperty("option_value", opt)
                     buttons.append(btn)
                     flay.addWidget(btn)
