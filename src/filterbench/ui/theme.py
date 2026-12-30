@@ -269,14 +269,75 @@ LIGHT_GRAY_PALETTE: dict[str, Any] = {
     "popup_bg": "#FFFFFF",
 }
 
+SODIUM_AMBER_PALETTE: dict[str, Any] = {
+    "name": "sodium_amber",
+    "label": "Sodium Vapor",
+    "is_dark": True,
+    "instrument_mode": True,
+    "window_bg": "#070401",
+    "panel_bg": "#070401",
+    "sidebar_bg": "#0B0702",
+    "toolbar_top": "#0B0702",
+    "toolbar_bot": "#0B0702",
+    "card_bg": "#110A02",
+    "track_bg": "#120B03",
+    "input_bg": "#0E0802",
+    "pill_bg": "#1B1104",
+    "border": "#5A360B",
+    "hairline": "#331E05",
+    "text": "#FFB81C",
+    "muted": "#9C6112",
+    "accent": "#FFCC33",
+    "accent_hover": "#FFE066",
+    "accent_fg": "#070401",
+    "scroll_handle": "#5A360B",
+    "scroll_hover": "#9E6212",
+    "plot_bg": "#070401",
+    "axes_bg": "#0A0602",
+    "grid": "#211303",
+    "grid_major": "#3D2407",
+    "spine": "#6E430E",
+    "base_trace": "#8C520D",
+    "s21_trace": "#FFD040",
+    "s11_trace": "#D96B0C",
+    "phase_trace": "#FF9A1A",
+    "gd_trace": "#FFE98A",
+    "pole_color": "#FF6A1A",
+    "zero_color": "#FFE57F",
+    "marker_color": "#9C6112",
+    "wire_color": "#FFB81C",
+    "sym_color": "#FFD44D",
+    "freq_color": "#FFE98A",
+    "q_color": "#B87314",
+    "badge_bg": "#241604",
+    "badge_fg": "#FFD040",
+    "warn_bg": "rgba(255, 152, 0, 0.15)",
+    "warn_fg": "#FFE066",
+    "warn_border": "rgba(255, 184, 28, 0.45)",
+    "sync_bg": "rgba(255, 184, 28, 0.10)",
+    "sync_fg": "#FFD040",
+    "sync_border": "rgba(255, 184, 28, 0.35)",
+    "err_color": "#FF5714",
+    "table_bg": "#0A0602",
+    "table_alt_bg": "#0F0902",
+    "table_header_bg": "#170E03",
+    "table_grid": "#2E1B05",
+    "table_hover_bg": "#1B1003",
+    "table_sel_bg": "#4A2C08",
+    "table_sel_inactive_bg": "#2B1904",
+    "table_sel_fg": "#FFE066",
+    "popup_bg": "#120B03",
+}
+
 THEMES: dict[str, dict[str, Any]] = {
     "dark": DARK_PALETTE,
     "dark_gray": DARK_GRAY_PALETTE,
+    "sodium_amber": SODIUM_AMBER_PALETTE,
     "light": LIGHT_PALETTE,
     "light_gray": LIGHT_GRAY_PALETTE,
 }
 
-THEME_ORDER: tuple[str, ...] = ("dark", "dark_gray", "light", "light_gray")
+THEME_ORDER: tuple[str, ...] = ("dark", "dark_gray", "sodium_amber", "light", "light_gray")
 
 COLOR_SCHEME_ORDER: tuple[str, ...] = (
     "default",
@@ -538,13 +599,17 @@ def resolve_palette(
 def build_tooltip_qss(pal: dict[str, Any]) -> str:
     """Return unified EMFieldBench-style rounded QToolTip stylesheet for ``pal``."""
     popup_bg = pal.get("popup_bg", pal["card_bg"])
+    inst = bool(pal.get("instrument_mode", False))
+    rad = "2px" if inst else "7px"
+    font_rule = f"    font-family: {MONO_FONT_FAMILY};\n" if inst else ""
     return (
         f"QToolTip {{\n"
         f"    background-color: {popup_bg};\n"
         f"    color: {pal['text']};\n"
         f"    border: 1px solid {pal['border']};\n"
-        f"    border-radius: 7px;\n"
+        f"    border-radius: {rad};\n"
         f"    padding: 4px 9px;\n"
+        f"{font_rule}"
         f"    font-size: 11.5px;\n"
         f"}}\n"
     )
@@ -553,25 +618,33 @@ def build_tooltip_qss(pal: dict[str, Any]) -> str:
 def build_menu_qss(pal: dict[str, Any]) -> str:
     """Return standalone rounded QMenu stylesheet immune to parent QLabel/QWidget CSS cascade."""
     is_dark = bool(pal.get("is_dark", True))
+    inst = bool(pal.get("instrument_mode", False))
     popup_bg = pal.get("popup_bg", pal["card_bg"])
     hairline = pal.get("hairline", pal["border"])
     accent_fg = pal.get("accent_fg", "#FFFFFF")
-    dis_fg = "rgba(242, 242, 247, 0.34)" if is_dark else "rgba(29, 29, 31, 0.35)"
+    dis_fg = (
+        "rgba(255, 184, 28, 0.30)"
+        if inst
+        else ("rgba(242, 242, 247, 0.34)" if is_dark else "rgba(29, 29, 31, 0.35)")
+    )
+    menu_rad = "3px" if inst else "10px"
+    item_rad = "2px" if inst else "6px"
+    font_fam = MONO_FONT_FAMILY if inst else UI_FONT_FAMILY
     return (
         f"QMenu {{\n"
         f"    background-color: {popup_bg};\n"
         f"    color: {pal['text']};\n"
         f"    border: 1px solid {pal['border']};\n"
-        f"    border-radius: 10px;\n"
+        f"    border-radius: {menu_rad};\n"
         f"    padding: 5px;\n"
-        f"    font-family: {UI_FONT_FAMILY};\n"
+        f"    font-family: {font_fam};\n"
         f"    font-size: 12px;\n"
         f"}}\n"
         f"QMenu::item {{\n"
         f"    background-color: transparent;\n"
         f"    color: {pal['text']};\n"
         f"    padding: 5px 22px 5px 12px;\n"
-        f"    border-radius: 6px;\n"
+        f"    border-radius: {item_rad};\n"
         f"}}\n"
         f"QMenu::icon {{\n"
         f"    padding-left: 4px;\n"
@@ -609,8 +682,12 @@ def build_qss(pal: dict[str, Any]) -> str:
     scroll_h = pal.get("scroll_handle", pal["border"])
     scroll_hov = pal.get("scroll_hover", pal["muted"])
     is_dark = bool(pal.get("is_dark", True))
+    inst = bool(pal.get("instrument_mode", False))
+    ui_font = MONO_FONT_FAMILY if inst else UI_FONT_FAMILY
     subtle_surface = (
-        "rgba(255, 255, 255, 0.03)" if is_dark else "rgba(15, 23, 42, 0.03)"
+        "rgba(255, 184, 28, 0.05)"
+        if inst
+        else ("rgba(255, 255, 255, 0.03)" if is_dark else "rgba(15, 23, 42, 0.03)")
     )
     table_bg = pal.get("table_bg", pal["input_bg"])
     table_alt_bg = pal.get("table_alt_bg", subtle_surface)
@@ -643,21 +720,35 @@ def build_qss(pal: dict[str, Any]) -> str:
     err_field_bg = "rgba(255, 69, 58, 0.11)" if is_dark else "rgba(215, 0, 21, 0.06)"
     err_btn_bg = "rgba(255, 69, 58, 0.22)" if is_dark else "rgba(215, 0, 21, 0.11)"
     err_btn_hov = "rgba(255, 69, 58, 0.35)" if is_dark else "rgba(215, 0, 21, 0.20)"
-    dis_bg = "rgba(255, 255, 255, 0.04)" if is_dark else "rgba(0, 0, 0, 0.04)"
-    dis_fg = "rgba(242, 242, 247, 0.34)" if is_dark else "rgba(29, 29, 31, 0.35)"
-    dis_bd = "rgba(255, 255, 255, 0.07)" if is_dark else "rgba(0, 0, 0, 0.09)"
-    dis_chk_bg = "#4A4E5A" if is_dark else "#B6BCC7"
-    suf = "dark" if is_dark else "light"
+    dis_bg = (
+        "rgba(255, 184, 28, 0.04)"
+        if inst
+        else ("rgba(255, 255, 255, 0.04)" if is_dark else "rgba(0, 0, 0, 0.04)")
+    )
+    dis_fg = (
+        "rgba(255, 184, 28, 0.32)"
+        if inst
+        else ("rgba(242, 242, 247, 0.34)" if is_dark else "rgba(29, 29, 31, 0.35)")
+    )
+    dis_bd = (
+        "rgba(255, 184, 28, 0.14)"
+        if inst
+        else ("rgba(255, 255, 255, 0.07)" if is_dark else "rgba(0, 0, 0, 0.09)")
+    )
+    dis_chk_bg = "#3D2407" if inst else ("#4A4E5A" if is_dark else "#B6BCC7")
+    suf = "sodium" if inst else ("dark" if is_dark else "light")
     up_svg = _asset_url(f"arrow_up_{suf}.svg")
     dn_svg = _asset_url(f"arrow_down_{suf}.svg")
     chv_svg = _asset_url(f"chevron_down_{suf}.svg")
     ud_svg = _asset_url(f"chevrons_updown_{suf}.svg")
-    chk_svg = _asset_url("check_white.svg")
-    return f"""
+    chk_svg = _asset_url(
+        "check_dark.svg" if _contrast_fg(pal["accent"]) == "#14161A" else "check_white.svg"
+    )
+    base_qss = f"""
     QMainWindow, QDialog, QWidget {{
         background-color: {pal['window_bg']};
         color: {pal['text']};
-        font-family: {UI_FONT_FAMILY};
+        font-family: {ui_font};
         font-size: 12px;
     }}
     QLabel, QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser,
@@ -1657,5 +1748,69 @@ def build_qss(pal: dict[str, Any]) -> str:
     }}
     QPlainTextEdit#OpenCodeJsonEdit:focus {{
         border-color: {pal['accent']};
+    }}
+    """
+    if not inst:
+        return base_qss
+    return base_qss + f"""
+    /* Sodium Vapor 589 nm Instrument HUD Overrides */
+    QMainWindow, QDialog, QWidget {{
+        font-size: 11px;
+    }}
+    QPushButton#SegButton {{
+        font-size: 10px;
+        padding: 1px 5px;
+        border-radius: 2px;
+    }}
+    QFrame#SegTrack {{
+        background-color: {track_bg};
+        border: 1px solid {pal['border']};
+        border-radius: 2px;
+    }}
+    QFrame#ActivityPill, QFrame#ChartSummaryZone, QFrame#ExampleCard,
+    QFrame#SettingsCard, QPlainTextEdit#LogConsole, QPlainTextEdit#OpenCodeJsonEdit {{
+        border: 1px solid {pal['border']};
+        border-radius: 2px;
+    }}
+    QFrame#ChartSummaryZone {{
+        border-left: 3px solid {pal['accent']};
+    }}
+    QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QComboBox#UnitCombo,
+    QComboBox#PresetCombo, QLineEdit#CliBar, QPushButton, QPushButton#PrimaryButton,
+    QPushButton#RunButton, QPushButton#ToolButton, QPushButton#PaneActionButton,
+    QPushButton#SegButton, QLabel#BrandBadge, QLabel#VerifyBadge, QToolTip {{
+        border-radius: 2px;
+    }}
+    QLabel#VerifyBadge {{
+        border: 1px solid {pal['border']};
+    }}
+    QPushButton#ToolButton {{
+        border: 1px solid {hairline};
+    }}
+    QPushButton#ToolButton:enabled:hover {{
+        border-color: {pal['accent']};
+        color: {pal['accent']};
+    }}
+    QCheckBox::indicator {{
+        border-radius: 1px;
+    }}
+    QMenu {{
+        border-radius: 3px;
+    }}
+    QMenu::item, QComboBox QAbstractItemView::item, QListView#ComboPopupList::item {{
+        border-radius: 1px;
+    }}
+    QComboBox QAbstractItemView, QListView#ComboPopupList {{
+        border-radius: 3px;
+    }}
+    QTabBar::tab:selected {{
+        background-color: {pal['accent']};
+        color: {accent_fg};
+        border-bottom: 2px solid {pal['accent']};
+        border-radius: 2px 2px 0px 0px;
+        font-weight: 700;
+    }}
+    QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
+        border-radius: 1px;
     }}
     """

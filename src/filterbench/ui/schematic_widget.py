@@ -362,6 +362,7 @@ class SchematicWidget(QWidget):
     def _paint_header_overlay(self, p: QPainter, doc: SchematicDocument, scale: float) -> None:
         """Render title, subtitle & verify badge on dedicated full-width lines in Fit mode."""
         pal = self._pal
+        inst = bool(pal.get("instrument_mode", False))
         lang = get_language()
         w = max(120.0, float(self.width()))
         full_w = max(80.0, w - 24.0)
@@ -370,10 +371,11 @@ class SchematicWidget(QWidget):
         sub_pt = max(8.5, min(9.5, 9.0 * scale))
         badge_pt = max(8.5, min(9.5, 8.8 * scale))
 
-        font_title = QFont("Helvetica")
+        hdr_fam = "Menlo" if inst else "Helvetica"
+        font_title = QFont(hdr_fam)
         font_title.setPointSizeF(title_pt)
         font_title.setWeight(QFont.DemiBold)
-        font_sub = QFont("Helvetica")
+        font_sub = QFont(hdr_fam)
         font_sub.setPointSizeF(sub_pt)
         font_badge = QFont("Menlo")
         font_badge.setPointSizeF(badge_pt)
@@ -412,6 +414,7 @@ class SchematicWidget(QWidget):
         draw_header: bool = True,
     ) -> None:
         pal = self._pal
+        inst = bool(pal.get("instrument_mode", False))
         wire_pen = QPen(QColor(pal["wire_color"]), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         sym_pen = QPen(QColor(pal["sym_color"]), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         text_col = QColor(pal["text"])
@@ -420,8 +423,9 @@ class SchematicWidget(QWidget):
         freq_col = QColor(pal["freq_color"])
         box_bg = QColor(pal["card_bg"])
 
-        font_title = QFont("Helvetica", 12, QFont.DemiBold)
-        font_sub = QFont("Helvetica", 9)
+        hdr_fam = "Menlo" if inst else "Helvetica"
+        font_title = QFont(hdr_fam, 12, QFont.DemiBold)
+        font_sub = QFont(hdr_fam, 9)
         font_ref = QFont("Menlo", 8, QFont.Bold)
         font_val = QFont("Menlo", 9, QFont.Medium)
         font_q = QFont("Menlo", 8)
@@ -432,12 +436,21 @@ class SchematicWidget(QWidget):
             hr = _symbol_hit_rect(self._hovered_symbol)
             acc = QColor(pal["accent"])
             fill = QColor(acc)
-            fill.setAlpha(34)
+            fill.setAlpha(42 if inst else 34)
             p.setBrush(QBrush(fill))
-            p.setPen(QPen(acc, 1.4, Qt.DashLine))
-            p.drawRoundedRect(hr, 6.0, 6.0)
+            p.setPen(QPen(acc, 1.4, Qt.SolidLine if inst else Qt.DashLine))
+            if inst:
+                p.drawRect(hr)
+            else:
+                p.drawRoundedRect(hr, 6.0, 6.0)
 
-        # Wires
+        # Wires (with subtle 589 nm sodium phosphor glow in instrument mode)
+        if inst:
+            glow_col = QColor(pal["wire_color"])
+            glow_col.setAlpha(42)
+            p.setPen(QPen(glow_col, 4.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            for w in doc.wires:
+                p.drawLine(QPointF(w.x1, w.y1), QPointF(w.x2, w.y2))
         p.setPen(wire_pen)
         for w in doc.wires:
             p.drawLine(QPointF(w.x1, w.y1), QPointF(w.x2, w.y2))

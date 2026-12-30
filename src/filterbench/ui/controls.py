@@ -43,7 +43,10 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QSplitterHandle,
+    QStyle,
     QStyledItemDelegate,
+    QStyleOptionComboBox,
+    QStylePainter,
     QWidget,
 )
 
@@ -124,6 +127,7 @@ class ToggleSwitch(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         c = _theme_colors(self._pal)
+        inst = bool(self._pal.get("instrument_mode", False))
 
         enabled = self.isEnabled()
         checked = self.isChecked()
@@ -133,33 +137,46 @@ class ToggleSwitch(QCheckBox):
         y0 = (self.height() - th) / 2.0
         x0 = 1.0
         track_rect = QRectF(x0, y0, tw, th)
-        radius = th / 2.0
+        radius = 2.0 if inst else (th / 2.0)
 
         if checked:
             bg_col = QColor(c["accent_hover"] if (self._hovered and enabled) else c["accent"])
+        elif inst:
+            bg_col = QColor("#2C1A05" if (self._hovered and enabled) else "#1E1103")
         else:
             bg_col = QColor(c["track_off_hover"] if (self._hovered and enabled) else c["track_off"])
         if not enabled:
             bg_col.setAlpha(110)
 
-        p.setPen(Qt.NoPen)
+        if inst:
+            p.setPen(QPen(QColor(c["accent"] if checked else self._pal.get("border", "#5A360B")), 1.0))
+        else:
+            p.setPen(Qt.NoPen)
         p.setBrush(bg_col)
         p.drawRoundedRect(track_rect, radius, radius)
 
-        # Crisp white circular thumb with subtle shadow
-        margin = 2.0
+        # Crisp thumb (hardware square rocker in Sodium Vapor; circular thumb in standard themes)
+        margin = 2.5 if inst else 2.0
         knob_d = th - 2.0 * margin
         knob_x = (x0 + tw - margin - knob_d) if checked else (x0 + margin)
         knob_y = y0 + margin
 
-        p.setBrush(QColor(0, 0, 0, 42 if enabled else 20))
-        p.drawEllipse(QRectF(knob_x, knob_y + 0.8, knob_d, knob_d))
+        if inst:
+            knob_col = QColor("#070401" if checked else self._pal.get("text", "#FFB81C"))
+            if not enabled:
+                knob_col.setAlpha(140)
+            p.setPen(Qt.NoPen)
+            p.setBrush(knob_col)
+            p.drawRect(QRectF(knob_x, knob_y, knob_d, knob_d))
+        else:
+            p.setBrush(QColor(0, 0, 0, 42 if enabled else 20))
+            p.drawEllipse(QRectF(knob_x, knob_y + 0.8, knob_d, knob_d))
 
-        knob_col = QColor(c["knob"])
-        if not enabled:
-            knob_col.setAlpha(190)
-        p.setBrush(knob_col)
-        p.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
+            knob_col = QColor(c["knob"])
+            if not enabled:
+                knob_col.setAlpha(190)
+            p.setBrush(knob_col)
+            p.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
 
         # Optional text label to the right of the switch
         txt = self.text().replace("&&", "&")
@@ -585,9 +602,16 @@ def disable_wheel_scroll(root: QWidget) -> None:
 class CleanComboBox(QComboBox):
     """QComboBox with clean macOS rounded popup (zero black frame or gray item box)."""
 
-    def __init__(self, parent: QWidget | None = None, *, min_popup_width: int | None = None):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        min_popup_width: int | None = None,
+        align_right: bool = False,
+    ):
         super().__init__(parent)
         self._min_popup_width = min_popup_width
+        self._align_right = bool(align_right)
         self.setFocusPolicy(Qt.StrongFocus)
         lv = QListView(self)
         lv.setObjectName("ComboPopupList")
@@ -596,11 +620,16 @@ class CleanComboBox(QComboBox):
         lv.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.setView(lv)
 
+    def set_align_right(self, align_right: bool) -> None:
+        self._align_right = bool(align_right)
+        self.updateGeometry()
+        self.update()
+
     def wheelEvent(self, event) -> None:
         event.ignore()
 
     def _content_min_width(self) -> int:
-        fm = QFontMetrics(self.font())
+        fm = self.fontMetrics()
         icon_pad = (max(self.iconSize().width(), 12) + 10) if not self.iconSize().isEmpty() else 0
         max_w = 0
         for i in range(self.count()):
@@ -610,11 +639,13 @@ class CleanComboBox(QComboBox):
             extra = icon_pad if not self.itemIcon(i).isNull() else 0
             max_w = max(max_w, fm.horizontalAdvance(txt) + extra)
         # Account for QSS left+right padding, drop-down arrow, borders, and macOS medium-weight glyph width.
-        return max_w + 62 if max_w > 0 else 0
+        return max_w + 64 if max_w > 0 else 0
 
     def sizeHint(self):  # noqa: N802
         sz = super().sizeHint()
-        if not self.isEditable() and self.sizeAdjustPolicy() == QComboBox.AdjustToContents:
+        if not self.isEditable() and (
+            self._align_right or self.sizeAdjustPolicy() == QComboBox.AdjustToContents
+        ):
             sz.setWidth(max(sz.width(), self._content_min_width()))
         return sz
 
@@ -623,6 +654,60 @@ class CleanComboBox(QComboBox):
         if not self.isEditable() and self.sizeAdjustPolicy() == QComboBox.AdjustToContents:
             sz.setWidth(max(sz.width(), self._content_min_width()))
         return sz
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._align_right or self.isEditable():
+            super().paintEvent(event)
+            return
+        painter = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        text = opt.currentText
+        icon = QIcon(opt.currentIcon)
+        opt.currentText = ""
+        opt.currentIcon = QIcon()
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        edit_rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox,
+            opt,
+            QStyle.SubControl.SC_ComboBoxEditField,
+            self,
+        )
+        text_rect = edit_rect.adjusted(0, 0, -2, 0)
+        fm = painter.fontMetrics()
+        icon_w = 0
+        icon_h = 0
+        icon_gap = 6
+        if not icon.isNull():
+            isz = self.iconSize()
+            icon_w = isz.width() if isz.width() > 0 else 16
+            icon_h = isz.height() if isz.height() > 0 else 16
+            avail_text_w = max(0, text_rect.width() - icon_w - icon_gap)
+        else:
+            avail_text_w = max(0, text_rect.width())
+        elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, avail_text_w)
+        painter.drawItemText(
+            text_rect,
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            opt.palette,
+            self.isEnabled(),
+            elided,
+            QPalette.ColorRole.ButtonText,
+        )
+        if not icon.isNull() and icon_w > 0:
+            tw = min(avail_text_w, fm.horizontalAdvance(elided))
+            ix = text_rect.right() - tw - icon_gap - icon_w + 1
+            iy = text_rect.top() + (text_rect.height() - icon_h) // 2
+            mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+            icon.paint(
+                painter,
+                int(ix),
+                int(iy),
+                int(icon_w),
+                int(icon_h),
+                Qt.AlignmentFlag.AlignCenter,
+                mode,
+            )
 
     def required_popup_width(self) -> int:
         fm = QFontMetrics(self.view().font())

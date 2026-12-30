@@ -129,7 +129,7 @@ def test_settings_ai_fields_round_trip_and_clamping(tmp_path: Path):
         ai_max_steps=999,
         ai_permissions={"workspace_write": "invalid", "internet": "deny"},
     ).normalized()
-    assert clamped.right_panel_mode == "help"
+    assert clamped.right_panel_mode == "copilot"
     assert clamped.ai_reasoning_effort == "auto"
     assert clamped.ai_max_steps == 32
     assert clamped.ai_permissions["workspace_write"] == "auto"
@@ -852,17 +852,22 @@ def test_gui_copilot_panel_switcher_compact_composer_and_live_reload(qt_app, tmp
         prompt_on_close=False,
     )
     try:
-        # Startup defaults to Help tab with clean title (no toolbar/header switcher pills; mode lives in Settings)
-        assert win._right_panel_mode == "help"
-        assert win.right_stack.currentIndex() == 0
-        assert win.lbl_rp_title.text() == "CONTEXT HELP"
+        # Startup defaults to AI Copilot tab with clean title (no toolbar/header switcher pills; mode lives in Settings)
+        assert win._right_panel_mode == "copilot"
+        assert win.right_stack.currentIndex() == 1
+        assert win.lbl_rp_title.text() == "AI COPILOT"
         assert not hasattr(win, "btn_rp_help")
         assert not hasattr(win, "btn_rp_copilot")
         assert not hasattr(win, "btn_copilot")
         assert not win.context_help_card.isHidden()
         assert win.copilot_panel._parsed.models == []
 
-        # Switch to AI Copilot via Settings / mode API
+        # Switch to Context Help and back to AI Copilot via mode API
+        win.set_right_panel_mode("help", show_pane=True, persist=False)
+        assert win._right_panel_mode == "help"
+        assert win.right_stack.currentIndex() == 0
+        assert win.lbl_rp_title.text() == "CONTEXT HELP"
+
         win.set_right_panel_mode("copilot", show_pane=True, persist=False)
         assert win._right_panel_mode == "copilot"
         assert win.right_stack.currentIndex() == 1
@@ -926,6 +931,10 @@ def test_gui_copilot_panel_switcher_compact_composer_and_live_reload(qt_app, tmp
 
         # SettingsDialog AI section reflects added models & MCP transport toggle
         sdlg = SettingsDialog(win._settings, win._pal, win)
+        assert sdlg.cb_layout._align_right is True
+        assert sdlg.cb_right_panel_mode._align_right is True
+        assert sdlg.cb_color_scheme._align_right is True
+        assert sdlg.cb_right_panel_mode.currentData() == "copilot"
         assert sdlg.lbl_ai_json_status.text() == "No models added"
         sdlg.ed_opencode_json.setPlainText(two_models_json)
         assert sdlg.lbl_ai_json_status.text() == "✓ 2 models added"

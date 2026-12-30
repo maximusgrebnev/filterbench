@@ -15,6 +15,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QSizePolicy
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 
 from ..core.timedomain import RingingMetrics, TimeResponse, analyze_ringing
 from ..plotting import FreeSpacePlacer, apply_group_delay_ylim, passband_freq_mask
@@ -271,29 +272,146 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.fig.set_facecolor(palette["plot_bg"])
         self.update()
 
+    def _is_instrument(self) -> bool:
+        return bool(self._pal.get("instrument_mode", False))
+
+    def _plot_glow_under(self, ax, x_arr, y_arr, *, color: str, lw: float, zorder: float = 4.0) -> None:
+        """Add subtle 589 nm sodium-vapor phosphor bloom strictly behind a plotted curve."""
+        if not self._is_instrument():
+            return
+        ax.plot(
+            x_arr, y_arr, color=color, lw=lw + 3.6, alpha=0.14,
+            solid_capstyle="round", label="_nolegend_", zorder=max(1.0, zorder - 0.35),
+        )
+        ax.plot(
+            x_arr, y_arr, color=color, lw=lw + 1.5, alpha=0.28,
+            solid_capstyle="round", label="_nolegend_", zorder=max(1.1, zorder - 0.18),
+        )
+
+    def _draw_instrument_passband_bar(
+        self,
+        ax,
+        x_arr: np.ndarray,
+        f_div: float,
+        cutoff_hz: float | None,
+        cutoff2_hz: float | None,
+        ftype: str | None,
+    ) -> None:
+        """Render diagonal-hatched (////) amber passband strip + inverted readout badge."""
+        if not self._is_instrument() or len(x_arr) < 2:
+            return
+        pal = self._pal
+        x_lo = float(x_arr[0])
+        x_hi = float(x_arr[-1])
+        if not (math.isfinite(x_lo) and math.isfinite(x_hi) and x_hi > x_lo):
+            return
+        ft = (ftype or "").strip().lower()
+        fc1 = (cutoff_hz / f_div) if (cutoff_hz and cutoff_hz > 0) else None
+        fc2 = (cutoff2_hz / f_div) if (cutoff2_hz and cutoff2_hz > 0) else None
+        spans: list[tuple[float, float]] = []
+        if fc1 is not None and fc2 is not None:
+            a, b = min(fc1, fc2), max(fc1, fc2)
+            if ft == "bandstop":
+                if a > x_lo:
+                    spans.append((x_lo, min(a, x_hi)))
+                if b < x_hi:
+                    spans.append((max(b, x_lo), x_hi))
+            else:
+                spans.append((max(a, x_lo), min(b, x_hi)))
+        elif fc1 is not None:
+            if ft == "highpass":
+                spans.append((max(fc1, x_lo), x_hi))
+            else:
+                spans.append((x_lo, min(fc1, x_hi)))
+        trans = ax.get_xaxis_transform()
+        for s0, s1 in spans:
+            if s1 <= s0:
+                continue
+            rect = Rectangle(
+                (s0, 0.935),
+                s1 - s0,
+                0.065,
+                transform=trans,
+                facecolor="#1F1203",
+                edgecolor=pal["accent"],
+                hatch="////",
+                linewidth=0.85,
+                alpha=0.88,
+                zorder=6,
+                clip_on=True,
+            )
+            ax.add_patch(rect)
+        # Inverted solid-amber cutoff frequency tag(s) along the top edge (sodium HUD style)
+        for idx_c, fc_v in enumerate((fc1, fc2)):
+            if fc_v is None or not (x_lo <= fc_v <= x_hi):
+                continue
+            tag = ("F1" if (fc2 is not None and idx_c == 0) else ("F2" if idx_c == 1 else "FC"))
+            lbl = f" {tag} {fc_v:.3g} "
+            t_art = ax.text(
+                fc_v,
+                0.986,
+                lbl,
+                transform=trans,
+                color=pal.get("accent_fg", "#070401"),
+                fontsize=6.4,
+                family="monospace",
+                fontweight="bold",
+                ha="center",
+                va="top",
+                zorder=9,
+                clip_on=True,
+                bbox=dict(
+                    boxstyle="square,pad=0.10",
+                    facecolor=pal["accent"],
+                    edgecolor=pal["accent"],
+                    linewidth=0.6,
+                ),
+            )
+            t_art.set_in_layout(False)
+
     def _style_ax(self, ax, *, polar: bool = False) -> None:
         pal = self._pal
+        inst = self._is_instrument()
         ax.set_facecolor(pal["axes_bg"])
-        ax.tick_params(colors=pal["muted"], labelsize=9)
+        ax.tick_params(colors=pal["muted"], labelsize=8.6 if inst else 9)
         ax.xaxis.label.set_color(pal["muted"])
         ax.yaxis.label.set_color(pal["muted"])
         ax.title.set_color(pal["text"])
+        if inst:
+            ax.title.set_family("monospace")
+            ax.xaxis.label.set_family("monospace")
+            ax.yaxis.label.set_family("monospace")
+            for lbl in ax.get_xticklabels() + ax.get_yticklabels():
+                lbl.set_family("monospace")
         if polar:
             ax.spines["polar"].set_color(pal["spine"])
+            if inst:
+                ax.spines["polar"].set_linewidth(1.05)
         else:
             for sp in ax.spines.values():
                 sp.set_color(pal["spine"])
-        ax.grid(True, which="both", color=pal["grid"], alpha=0.85, linewidth=0.7)
+                if inst:
+                    sp.set_linewidth(1.0)
+        if inst:
+            ax.grid(True, which="major", color=pal.get("grid_major", pal["grid"]), alpha=0.92, linewidth=0.75)
+            ax.grid(True, which="minor", color=pal["grid"], alpha=0.75, linewidth=0.45)
+        else:
+            ax.grid(True, which="both", color=pal["grid"], alpha=0.85, linewidth=0.7)
 
     def _style_legend(self, ax, *, loc: str = "lower left") -> None:
         pal = self._pal
+        inst = self._is_instrument()
         if ax.get_legend_handles_labels()[0]:
             leg = ax.legend(
-                loc=loc, fontsize=8.2, framealpha=0.80,
+                loc=loc, fontsize=7.8 if inst else 8.2,
+                framealpha=0.92 if inst else 0.80,
+                fancybox=not inst,
                 facecolor=pal["card_bg"], edgecolor=pal["border"],
             )
             for txt in leg.get_texts():
                 txt.set_color(pal["text"])
+                if inst:
+                    txt.set_family("monospace")
 
     def _axes_size_pt(
         self,
@@ -644,10 +762,14 @@ class PlotCanvas(FigureCanvasQTAgg):
     ):
         """Plot a derived special-point marker with a crisp themed callout badge."""
         pal = self._pal
+        inst = self._is_instrument()
         ax.plot(
-            [x], [y], marker=marker, ms=ms, mfc=color,
+            [x], [y], marker="s" if (inst and marker == "o") else marker, ms=ms, mfc=color,
             mec=pal["plot_bg"], mew=1.2, linestyle="none", zorder=zorder,
         )
+        arrow_kw: dict[str, Any] = dict(arrowstyle="-", color=color, lw=0.95 if inst else 0.8, alpha=0.9 if inst else 0.8)
+        if inst:
+            arrow_kw["connectionstyle"] = "angle,angleA=0,angleB=90,rad=0"
         ann = ax.annotate(
             text,
             xy=(x, y),
@@ -655,18 +777,19 @@ class PlotCanvas(FigureCanvasQTAgg):
             textcoords=textcoords,
             fontsize=fontsize,
             fontweight="bold",
+            family="monospace" if inst else "sans-serif",
             color=pal["text"],
             ha=ha,
             va=va,
             zorder=zorder + 1,
             bbox=dict(
-                boxstyle=f"round,pad={box_pad:.2f}",
-                facecolor=pal["card_bg"],
+                boxstyle=f"{'square' if inst else 'round'},pad={box_pad:.2f}",
+                facecolor="#0B0601" if inst else pal["card_bg"],
                 edgecolor=color,
-                linewidth=0.9,
-                alpha=0.88,
+                linewidth=1.1 if inst else 0.9,
+                alpha=0.95 if inst else 0.88,
             ),
-            arrowprops=dict(arrowstyle="-", color=color, lw=0.8, alpha=0.8),
+            arrowprops=arrow_kw,
         )
         ann.set_in_layout(False)
         return ann
@@ -691,19 +814,44 @@ class PlotCanvas(FigureCanvasQTAgg):
         prev_auto_y = ax.get_autoscaley_on()
         ax.set_autoscale_on(False)
 
-        vline = hline = None
+        vline = hline = x_pill = y_pill = None
+        inst = self._is_instrument()
         if not polar:
-            vline = ax.axvline(x_init, color=accent, lw=0.9, ls=":", alpha=0.75, visible=False, zorder=15)
-            hline = ax.axhline(y_init, color=accent, lw=0.9, ls=":", alpha=0.65, visible=False, zorder=15)
+            vline = ax.axvline(
+                x_init, color=accent, lw=0.95 if inst else 0.9,
+                ls="-" if inst else ":", alpha=0.68 if inst else 0.75, visible=False, zorder=15,
+            )
+            hline = ax.axhline(
+                y_init, color=accent, lw=0.9 if inst else 0.9,
+                ls="-" if inst else ":", alpha=0.55 if inst else 0.65, visible=False, zorder=15,
+            )
+            if inst:
+                inv_fg = pal.get("accent_fg", "#070401")
+                x_pill = ax.text(
+                    x_init, 0.015, "", transform=ax.get_xaxis_transform(),
+                    fontsize=7.2, family="monospace", fontweight="bold",
+                    color=inv_fg, ha="center", va="bottom", visible=False, zorder=23,
+                    bbox=dict(boxstyle="square,pad=0.18", facecolor=accent, edgecolor=accent, lw=0.7),
+                )
+                x_pill.set_in_layout(False)
+                y_pill = ax.text(
+                    0.992, y_init, "", transform=ax.get_yaxis_transform(),
+                    fontsize=7.2, family="monospace", fontweight="bold",
+                    color=inv_fg, ha="right", va="center", visible=False, zorder=23,
+                    bbox=dict(boxstyle="square,pad=0.18", facecolor=accent, edgecolor=accent, lw=0.7),
+                )
+                y_pill.set_in_layout(False)
 
         dot, = ax.plot(
-            [x_init], [y_init], marker="o", ms=7.0, mfc=accent, mec=pal["text"], mew=1.4,
+            [x_init], [y_init], marker="s" if inst else "o", ms=6.5 if inst else 7.0,
+            mfc=accent, mec=pal["plot_bg"] if inst else pal["text"], mew=1.3,
             linestyle="none", visible=False, zorder=18,
         )
         dot2 = None
         if info.get("y2") is not None:
             dot2, = ax.plot(
-                [x_init], [y_init], marker="o", ms=6.0, mfc=pal["s11_trace"], mec=pal["text"], mew=1.2,
+                [x_init], [y_init], marker="s" if inst else "o", ms=5.8 if inst else 6.0,
+                mfc=pal["s11_trace"], mec=pal["plot_bg"] if inst else pal["text"], mew=1.2,
                 linestyle="none", visible=False, zorder=17,
             )
 
@@ -718,11 +866,11 @@ class PlotCanvas(FigureCanvasQTAgg):
             visible=False,
             zorder=22,
             bbox=dict(
-                boxstyle="round,pad=0.40",
-                facecolor=pal["card_bg"],
+                boxstyle="square,pad=0.36" if inst else "round,pad=0.40",
+                facecolor="#0B0601" if inst else pal["card_bg"],
                 edgecolor=accent,
-                linewidth=1.15,
-                alpha=0.95,
+                linewidth=1.2 if inst else 1.15,
+                alpha=0.96 if inst else 0.95,
             ),
         )
         callout.set_in_layout(False)
@@ -732,6 +880,8 @@ class PlotCanvas(FigureCanvasQTAgg):
             "polar": polar,
             "vline": vline,
             "hline": hline,
+            "x_pill": x_pill,
+            "y_pill": y_pill,
             "dot": dot,
             "dot2": dot2,
             "callout": callout,
@@ -742,7 +892,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         """Hide all on-chart interactive cursor crosshairs, snap dots, and callouts."""
         changed = False
         for tr in self._trackers.values():
-            for key in ("vline", "hline", "dot", "dot2", "callout"):
+            for key in ("vline", "hline", "x_pill", "y_pill", "dot", "dot2", "callout"):
                 art = tr.get(key)
                 if art is not None and art.get_visible():
                     art.set_visible(False)
@@ -905,7 +1055,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         # Hide trackers on sibling subplots so only the active hovered chart tracks
         for other_ax, other_tr in self._trackers.items():
             if other_ax is not ax:
-                for k in ("vline", "hline", "dot", "dot2", "callout"):
+                for k in ("vline", "hline", "x_pill", "y_pill", "dot", "dot2", "callout"):
                     art = other_tr.get(k)
                     if art is not None:
                         art.set_visible(False)
@@ -929,6 +1079,25 @@ class PlotCanvas(FigureCanvasQTAgg):
         if tr["hline"] is not None:
             tr["hline"].set_ydata([sy, sy])
             tr["hline"].set_visible(True)
+        if tr.get("x_pill") is not None:
+            u_x = tr.get("f_unit") or tr.get("t_unit") or ""
+            x_txt = f" {sx:.4g} {u_x} ".strip() if u_x else f" {sx:.4g} "
+            tr["x_pill"].set_position((sx, 0.015))
+            tr["x_pill"].set_text(f" {x_txt} ")
+            tr["x_pill"].set_visible(True)
+        if tr.get("y_pill") is not None:
+            k_tr = tr.get("kind", "")
+            if k_tr == "bode_mag":
+                y_txt = f"{sy:.2f} dB"
+            elif k_tr == "bode_phase":
+                y_txt = f"{sy:.1f}°"
+            elif k_tr == "bode_gd":
+                y_txt = f"{sy:.4g} {tr.get('gd_unit', '')}".strip()
+            else:
+                y_txt = f"{sy:.4g}"
+            tr["y_pill"].set_position((0.992, sy))
+            tr["y_pill"].set_text(f" {y_txt} ")
+            tr["y_pill"].set_visible(True)
 
         # Smart quadrant placement so callout stays inside chart bounds
         callout = tr["callout"]
@@ -1149,6 +1318,10 @@ class PlotCanvas(FigureCanvasQTAgg):
                     linestyle="none", zorder=15,
                 )
                 artists.append(m2)
+            inst = self._is_instrument()
+            pin_arrow_kw: dict[str, Any] = dict(arrowstyle="-", color=accent, lw=0.95 if inst else 0.9, alpha=0.9)
+            if inst:
+                pin_arrow_kw["connectionstyle"] = "angle,angleA=0,angleB=90,rad=0"
             ann = ax.annotate(
                 badge_text,
                 xy=(sx, sy),
@@ -1162,13 +1335,13 @@ class PlotCanvas(FigureCanvasQTAgg):
                 va="bottom",
                 zorder=17,
                 bbox=dict(
-                    boxstyle=f"round,pad={pin_pad:.2f}",
-                    facecolor=pal["card_bg"],
+                    boxstyle=f"{'square' if inst else 'round'},pad={pin_pad:.2f}",
+                    facecolor="#0B0601" if inst else pal["card_bg"],
                     edgecolor=accent,
-                    linewidth=1.1,
-                    alpha=0.94,
+                    linewidth=1.15 if inst else 1.1,
+                    alpha=0.96 if inst else 0.94,
                 ),
-                arrowprops=dict(arrowstyle="-", color=accent, lw=0.9, alpha=0.88),
+                arrowprops=pin_arrow_kw,
             )
             ann.set_in_layout(False)
             artists.append(ann)
@@ -1867,11 +2040,13 @@ class PlotCanvas(FigureCanvasQTAgg):
                         alpha=0.45, ls="--", label=self._t("Base S11 (ideal)", "Идеал S11"), zorder=2)
             if show_s21:
                 lbl = "S21 (dB)" if s11_db is not None else "|H(f)| (dB)"
-                ax.plot(x, mag_db, color=pal["s21_trace"], lw=2.0 if full_pane else 1.85,
-                        label=lbl, zorder=4)
+                lw_s21 = 2.0 if full_pane else 1.85
+                ax.plot(x, mag_db, color=pal["s21_trace"], lw=lw_s21, label=lbl, zorder=4)
+                self._plot_glow_under(ax, x, mag_db, color=pal["s21_trace"], lw=lw_s21, zorder=4)
             if show_s11 and s11_db is not None:
-                ax.plot(x, s11_db, color=pal["s11_trace"], lw=1.65 if full_pane else 1.5,
-                        label="S11 (dB)", zorder=3)
+                lw_s11 = 1.65 if full_pane else 1.5
+                ax.plot(x, s11_db, color=pal["s11_trace"], lw=lw_s11, label="S11 (dB)", zorder=3)
+                self._plot_glow_under(ax, x, s11_db, color=pal["s11_trace"], lw=lw_s11, zorder=3)
             if overlay_f_hz is not None and len(overlay_f_hz) > 0:
                 ox = np.asarray(overlay_f_hz, dtype=float) / f_div
                 ov_col = "#FF2D55" if not pal.get("is_dark", True) else "#FF6482"
@@ -1927,6 +2102,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                 ax.set_xscale("log")
             if len(x) >= 2 and math.isfinite(x[0]) and math.isfinite(x[-1]) and x[-1] > x[0]:
                 ax.set_xlim(float(x[0]), float(x[-1]))
+            self._draw_instrument_passband_bar(ax, x, f_div, cutoff_hz, cutoff2_hz, ftype)
 
             # Derived synthesis & analysis special points on Magnitude (curve-free allocation)
             if show_markers and show_s21 and len(f_hz) >= 4:
@@ -2187,8 +2363,10 @@ class PlotCanvas(FigureCanvasQTAgg):
             if show_base and base_phase_deg is not None:
                 ax.plot(bx, base_phase_deg, color=pal["base_trace"], lw=1.2,
                         alpha=0.55, ls="--", label=self._t("Base Phase (ideal)", "Идеал фаза"), zorder=2)
+            lw_ph = 1.8 if full_pane else 1.35
             ax.plot(x, phase_deg, color=pal["phase_trace"],
-                    lw=1.8 if full_pane else 1.35, label=self._t("Phase (deg)", "Фаза (град.)"), zorder=4)
+                    lw=lw_ph, label=self._t("Phase (deg)", "Фаза (град.)"), zorder=4)
+            self._plot_glow_under(ax, x, phase_deg, color=pal["phase_trace"], lw=lw_ph, zorder=4)
             if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
                 cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
                 c_ph = compare_overlay.get("phase_deg")
@@ -2205,6 +2383,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                 ax.set_xscale("log")
             if len(x) >= 2 and math.isfinite(x[0]) and math.isfinite(x[-1]) and x[-1] > x[0]:
                 ax.set_xlim(float(x[0]), float(x[-1]))
+            self._draw_instrument_passband_bar(ax, x, f_div, cutoff_hz, cutoff2_hz, ftype)
             ph_vals = [np.asarray(phase_deg, dtype=float)]
             if show_base and base_phase_deg is not None:
                 ph_vals.append(np.asarray(base_phase_deg, dtype=float))
@@ -2283,8 +2462,10 @@ class PlotCanvas(FigureCanvasQTAgg):
                 bgd_scaled = np.asarray(base_gd_s, dtype=float) * gd_mul
                 ax.plot(bx, bgd_scaled, color=pal["base_trace"], lw=1.2,
                         alpha=0.55, ls="--", label=self._t("Base Delay (ideal)", "Идеал ГВЗ"), zorder=2)
+            lw_gd = 1.8 if full_pane else 1.35
             ax.plot(x, gd_scaled, color=pal["gd_trace"],
-                    lw=1.8 if full_pane else 1.35, label=f"{self._t('Group Delay', 'ГВЗ')} ({gd_unit})", zorder=4)
+                    lw=lw_gd, label=f"{self._t('Group Delay', 'ГВЗ')} ({gd_unit})", zorder=4)
+            self._plot_glow_under(ax, x, gd_scaled, color=pal["gd_trace"], lw=lw_gd, zorder=4)
             if compare_overlay is not None and compare_overlay.get("f_hz") is not None:
                 cx = np.asarray(compare_overlay["f_hz"], dtype=float) / f_div
                 c_gd = compare_overlay.get("group_delay_s")
@@ -2308,6 +2489,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                 ax.set_xscale("log")
             if len(x) >= 2 and math.isfinite(x[0]) and math.isfinite(x[-1]) and x[-1] > x[0]:
                 ax.set_xlim(float(x[0]), float(x[-1]))
+            self._draw_instrument_passband_bar(ax, x, f_div, cutoff_hz, cutoff2_hz, ftype)
             pre_gd_texts = len(ax.texts)
             gd_ylo, gd_yhi = apply_group_delay_ylim(
                 ax, f_hz, gd_scaled, cutoff_hz,
@@ -2509,6 +2691,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             ok = np.isfinite(g)
             ax.plot(g.real[ok], g.imag[ok], color=pal["s11_trace"], lw=1.8,
                     label="S11", zorder=5)
+            self._plot_glow_under(ax, g.real[ok], g.imag[ok], color=pal["s11_trace"], lw=1.8, zorder=5)
             if np.any(ok):
                 g_ok = g[ok]
                 f_ok = f_hz[ok] if (f_hz is not None and len(f_hz) == len(g)) else None
@@ -2676,7 +2859,8 @@ class PlotCanvas(FigureCanvasQTAgg):
         mag = 10.0 ** (np.asarray(mag_db, float) / 20.0)
         theta = np.radians(phase_deg)
         # Keep primary curve as ax.get_lines()[0] (pinned by tests/test_gui.py)
-        ax.plot(theta, mag, color=pal["s21_trace"], lw=1.6)
+        ax.plot(theta, mag, color=pal["s21_trace"], lw=1.6, zorder=4)
+        self._plot_glow_under(ax, theta, mag, color=pal["s21_trace"], lw=1.6, zorder=4)
         if compare_overlay is not None and compare_overlay.get("s21_db") is not None and compare_overlay.get("phase_deg") is not None:
             cmag = 10.0 ** (np.asarray(compare_overlay["s21_db"], float) / 20.0)
             cth = np.radians(np.asarray(compare_overlay["phase_deg"], float))
@@ -3005,11 +3189,14 @@ class PlotCanvas(FigureCanvasQTAgg):
         def _render_step(ax_s, *, full_pane: bool, n_rows: int) -> None:
             ts_scaled = np.asarray(step_t, dtype=float) * scale
             ys = np.asarray(step_y, dtype=float)
+            lw_st = 1.85 if full_pane else 1.7
             ax_s.plot(
                 ts_scaled, ys,
-                color=pal["s21_trace"], lw=1.85 if full_pane else 1.7,
+                color=pal["s21_trace"], lw=lw_st,
                 label=self._t("Active Step", "ПХ (активн.)"),
+                zorder=4,
             )
+            self._plot_glow_under(ax_s, ts_scaled, ys, color=pal["s21_trace"], lw=lw_st, zorder=4)
             has_cmp_step = (
                 compare_overlay is not None
                 and compare_overlay.get("step_t") is not None
@@ -3066,6 +3253,7 @@ class PlotCanvas(FigureCanvasQTAgg):
                         rt_y, rt_va = 0.94, "top"
                     else:
                         rt_y, rt_va = 0.08, "bottom"
+                    inst_rt = self._is_instrument()
                     rt_txt = ax_s.text(
                         0.985, rt_y,
                         self._t(
@@ -3073,9 +3261,13 @@ class PlotCanvas(FigureCanvasQTAgg):
                             f"Время нараст. (10–90%): {sm['rise_time']:.3g} {unit}",
                         ),
                         transform=ax_s.transAxes, ha="right", va=rt_va,
-                        fontsize=7.6, fontweight="bold", color=pal["text"],
-                        bbox=dict(boxstyle="round,pad=0.28", facecolor=pal["card_bg"],
-                                  edgecolor=pal["accent"], lw=0.85, alpha=0.88),
+                        fontsize=7.6, fontweight="bold",
+                        family="monospace" if inst_rt else "sans-serif",
+                        color=pal["text"],
+                        bbox=dict(boxstyle="square,pad=0.28" if inst_rt else "round,pad=0.28",
+                                  facecolor="#0B0601" if inst_rt else pal["card_bg"],
+                                  edgecolor=pal["accent"], lw=1.05 if inst_rt else 0.85,
+                                  alpha=0.95 if inst_rt else 0.88),
                     )
                     rt_txt.set_in_layout(False)
                     self.derived_points.append({
@@ -3126,11 +3318,14 @@ class PlotCanvas(FigureCanvasQTAgg):
 
         def _render_impulse(ax_i, *, full_pane: bool, n_rows: int) -> None:
             assert ti_scaled is not None and yi is not None
+            lw_imp = 1.8 if full_pane else 1.55
             ax_i.plot(
                 ti_scaled, yi,
-                color=pal["phase_trace"], lw=1.8 if full_pane else 1.55,
+                color=pal["phase_trace"], lw=lw_imp,
                 label=self._t("Impulse h(t)", "ИХ h(t)"),
+                zorder=4,
             )
+            self._plot_glow_under(ax_i, ti_scaled, yi, color=pal["phase_trace"], lw=lw_imp, zorder=4)
             has_cmp_imp = (
                 compare_overlay is not None
                 and compare_overlay.get("imp_t") is not None
@@ -3239,12 +3434,17 @@ class PlotCanvas(FigureCanvasQTAgg):
                     i_ylo, i_yhi = ax_i.get_ylim()
                     v_zero = (0.0 - i_ylo) / max(1e-12, i_yhi - i_ylo)
                     r_y, r_va = (0.94, "top") if v_zero <= 0.55 else (0.06, "bottom")
+                    inst_rg = self._is_instrument()
                     ring_txt = ax_i.text(
                         0.985, r_y, "\n".join(ring_lines),
                         transform=ax_i.transAxes, ha="right", va=r_va,
-                        fontsize=7.1, fontweight="bold", color=pal["text"],
-                        bbox=dict(boxstyle="round,pad=0.28", facecolor=pal["card_bg"],
-                                  edgecolor=pal["phase_trace"], lw=0.85, alpha=0.90),
+                        fontsize=7.1, fontweight="bold",
+                        family="monospace" if inst_rg else "sans-serif",
+                        color=pal["text"],
+                        bbox=dict(boxstyle="square,pad=0.28" if inst_rg else "round,pad=0.28",
+                                  facecolor="#0B0601" if inst_rg else pal["card_bg"],
+                                  edgecolor=pal["phase_trace"], lw=1.05 if inst_rg else 0.85,
+                                  alpha=0.95 if inst_rg else 0.90),
                     )
                     ring_txt.set_in_layout(False)
                     placer_imp.reserve_axes_text(ring_txt)

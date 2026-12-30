@@ -2030,7 +2030,7 @@ class FilterBenchWindow(QMainWindow):
         self._bode_view: str = "all"
         self._time_view: str = "all"
         self._context_topic: str = "domain"
-        self._right_panel_mode: str = "help"
+        self._right_panel_mode: str = "copilot"
 
         self._project_path: Path | None = None
         self._project_name: str = "Untitled Project"
@@ -2102,7 +2102,7 @@ class FilterBenchWindow(QMainWindow):
             self.btn_toggle_left.setChecked(s.show_left_pane)
             self.btn_context_help.setChecked(s.show_right_pane)
             self.set_right_panel_mode(
-                getattr(s, "right_panel_mode", "help"),
+                getattr(s, "right_panel_mode", "copilot"),
                 show_pane=s.show_right_pane,
                 persist=False,
             )
@@ -3273,7 +3273,6 @@ class FilterBenchWindow(QMainWindow):
             vbtn.setObjectName("SegButton")
             vbtn.setCheckable(True)
             vbtn.setFixedHeight(22)
-            vbtn.setStyleSheet("padding: 1px 6px;")
             vbtn.clicked.connect(lambda _ck=False, k=vkey: self.switch_lc_variant(k))
             self._register_help(vbtn, "bom_variants")
             sb_lay.addWidget(vbtn)

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-VALID_THEMES = ("dark", "dark_gray", "light", "light_gray")
+VALID_THEMES = ("dark", "dark_gray", "sodium_amber", "light", "light_gray")
 VALID_COLOR_SCHEMES = (
     "default",
     "nordic_slate",
@@ -141,7 +141,7 @@ class AppSettings:
     default_layout: str = "side_by_side"
     show_left_pane: bool = True
     show_right_pane: bool = True
-    right_panel_mode: str = "help"
+    right_panel_mode: str = "copilot"
 
     # Synthesis & Real-World Defaults
     default_r0: float = 50.0
@@ -179,8 +179,8 @@ class AppSettings:
         text_color = normalize_hex_color(self.text_color)
         muted_text_color = normalize_hex_color(self.muted_text_color)
         layout = self.default_layout if self.default_layout in VALID_LAYOUTS else "side_by_side"
-        rp_raw = str(self.right_panel_mode or "help").strip().lower()
-        right_panel_mode = rp_raw if rp_raw in VALID_RIGHT_PANELS else "help"
+        rp_raw = str(self.right_panel_mode or "copilot").strip().lower()
+        right_panel_mode = rp_raw if rp_raw in VALID_RIGHT_PANELS else "copilot"
         bode = self.default_bode_view if self.default_bode_view in VALID_BODE_VIEWS else "all"
         try:
             r0 = float(self.default_r0)

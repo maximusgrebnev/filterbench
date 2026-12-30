@@ -209,7 +209,7 @@ class SettingsDialog(QDialog):
                 "Switch UI, Context Help, and Documentation between English and Russian. Preset names, units, E-series, and filenames remain in English.",
                 self.cb_language,
             ),
-            ("Color Theme", "Switch between Dark, Dark Gray, Light, and Light Gray.", self.cb_theme),
+            ("Color Theme", "Switch between Dark, Dark Gray, Sodium Vapor, Light, and Light Gray.", self.cb_theme),
             (
                 "Color Scheme",
                 "Calibrated UI control and text palettes — including muted, non-vivid blues (Steel, Soft Cobalt) and studio neutrals.",
@@ -238,7 +238,7 @@ class SettingsDialog(QDialog):
         self._add_section("Workspace & Panels", [
             ("Default Panel Layout", "Preferred arrangement for Circuit Schematic/BOM/Logs and Analysis Charts.", self.cb_layout),
             ("Show Left Inspector on Startup", "Keep the filter specification & real-world parts sidebar open.", self.sw_left_pane),
-            ("Show Right Context Help on Startup", "Display live hover/focus engineering reference beside the workbench.", self.sw_right_pane),
+            ("Show Right Sidebar on Startup", "Display the right sidebar (AI Copilot / Context Help) beside the workbench.", self.sw_right_pane),
             ("Default Right Sidebar Tab", "Choose whether the right sidebar opens to Context Help or AI Copilot.", self.cb_right_panel_mode),
         ])
 
@@ -350,7 +350,7 @@ class SettingsDialog(QDialog):
     def _make_combo(
         self, items: list[tuple[str, Any]], *, translate: bool = True
     ) -> CleanComboBox:
-        cb = CleanComboBox(self)
+        cb = CleanComboBox(self, align_right=True)
         cb.setObjectName("SettingsCombo")
         cb.setSizeAdjustPolicy(CleanComboBox.AdjustToContents)
         for lbl, val in items:
@@ -1653,7 +1653,7 @@ class SettingsDialog(QDialog):
                 (self.cb_theme, s.theme),
                 (self.cb_color_scheme, normalize_color_scheme(getattr(s, "color_scheme", "default"))),
                 (self.cb_layout, s.default_layout),
-                (self.cb_right_panel_mode, str(getattr(s, "right_panel_mode", "help") or "help")),
+                (self.cb_right_panel_mode, str(getattr(s, "right_panel_mode", "copilot") or "copilot")),
                 (self.cb_default_r0, s.default_r0),
                 (self.cb_display_digits, s.display_digits),
                 (self.cb_bode_view, s.default_bode_view),
@@ -1702,7 +1702,7 @@ class SettingsDialog(QDialog):
             default_layout=str(self.cb_layout.currentData()),
             show_left_pane=bool(self.sw_left_pane.isChecked()),
             show_right_pane=bool(self.sw_right_pane.isChecked()),
-            right_panel_mode=str(self.cb_right_panel_mode.currentData() or "help"),
+            right_panel_mode=str(self.cb_right_panel_mode.currentData() or "copilot"),
             default_r0=float(self.cb_default_r0.currentData()),
             constant_q_default=bool(self.sw_const_q.isChecked()),
             auto_synthesize=bool(self.sw_auto_synth.isChecked()),

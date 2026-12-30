@@ -103,6 +103,7 @@ UI_RU: dict[str, str] = {
     "Theme": "Тема оформления",
     "Dark": "Тёмная",
     "Dark Gray": "Тёмно-серая",
+    "Sodium Vapor": "Натриевый янтарь",
     "Light": "Светлая",
     "Light Gray": "Светло-серая",
 
@@ -461,7 +462,7 @@ UI_RU: dict[str, str] = {
     "Interface Language": "Язык интерфейса",
     "Switch UI, Context Help, and Documentation between English and Russian. Preset names, units, E-series, and filenames remain in English.": "Переключает интерфейс, контекстную справку и документацию между английским и русским. Имена пресетов, единицы измерения, ряды E и имена файлов остаются на английском.",
     "Color Theme": "Цветовая тема",
-    "Switch between Dark, Dark Gray, Light, and Light Gray.": "Переключение между Тёмной, Тёмно-серой, Светлой и Светло-серой темами.",
+    "Switch between Dark, Dark Gray, Sodium Vapor, Light, and Light Gray.": "Переключение между Тёмной, Тёмно-серой, Натриевым янтарём, Светлой и Светло-серой темами.",
     "Color Scheme": "Цветовая схема",
     "Calibrated UI control and text palettes — including muted, non-vivid blues (Steel, Soft Cobalt) and studio neutrals.": "Откалиброванные палитры элементов управления и текста — включая спокойные синие оттенки (стальной, мягкий кобальт) и студийные нейтральные тона.",
     "UI Controls & Text Colors": "Цвета элементов управления и текста",
@@ -495,6 +496,8 @@ UI_RU: dict[str, str] = {
     "Charts Full": "Графики на весь экран",
     "Show Left Inspector on Startup": "Показывать левую панель при запуске",
     "Keep the filter specification & real-world parts sidebar open.": "Оставлять панель параметров и реальных деталей открытой при запуске.",
+    "Show Right Sidebar on Startup": "Показывать правую панель при запуске",
+    "Display the right sidebar (AI Copilot / Context Help) beside the workbench.": "Отображать правую панель (AI-копилот / Контекстная справка) рядом с рабочей областью.",
     "Show Right Context Help on Startup": "Показывать контекстную справку при запуске",
     "Display live hover/focus engineering reference beside the workbench.": "Отображать живую справочную панель справа от рабочей области.",
 

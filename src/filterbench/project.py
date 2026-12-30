@@ -33,7 +33,7 @@ VALID_ANALOG_MODES = (
     "active",
 )
 VALID_ESERIES = (None, "E6", "E12", "E24", "E48", "E96")
-VALID_THEMES = ("dark", "dark_gray", "light", "light_gray")
+VALID_THEMES = ("dark", "dark_gray", "sodium_amber", "light", "light_gray")
 VALID_LAYOUTS = ("side_by_side", "stacked", "circuit_only", "charts_only")
 VALID_BODE_VIEWS = ("all", "mag", "phase", "gd")
 VALID_TIME_VIEWS = ("all", "step", "impulse")
