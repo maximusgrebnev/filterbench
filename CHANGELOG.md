@@ -7,6 +7,25 @@ for the detailed engineering verification log).
 
 ---
 
+## [0.2.1] — 2027-01-01
+
+### Added
+- **Sodium Vapor 589 nm Instrument Theme & Appearance Polish:**
+  - Added dark amber **Sodium Vapor 589 nm** theme (`ui/theme.py`, `ui/plot_canvas.py`, `ui/schematic_widget.py`, `ui/controls.py`, sodium SVG arrows/chevrons) with full plot, schematic, and `accent_fg` button contrast harmonization.
+  - Right-aligned Settings dropdown combos and set the factory default AI Copilot sidebar to the right pane.
+- **AI Copilot UX & Agent Controls:**
+  - Made the Thinking Effort picker click-to-open dynamically when selecting a model (keeping previously active model/effort rows unhighlighted with a clean checkmark).
+  - Raised **Max Agent Tool Steps** default to `32` and upper cap to `99` with manual numeric input in `SettingsDialog`.
+  - Kept mid-turn permission cards and auto-compaction badges chronologically inside the active trace group (auto-expanding on permission prompts) and reset the context-usage ring immediately when deleting the active thread.
+
+### Fixed
+- **Chart Stability & Option-Pill Layout:** Deferred mid-turn AI Copilot `document_mutated` emissions until turn completion to eliminate chart blinking, prevented option-pill first-letter clipping, removed redundant option-pill tooltips, and fixed narrow-pane chip wrapping (`ui/copilot_panel.py`).
+- **Frozen MCP Runtime & Cross-Platform Packaging:**
+  - Bundled the `mcp` extra, dispatched frozen `mcp` CLI subcommands, preserved `mcp` during `uv sync`, reported FilterBench server version on MCP initialize, and surfaced underlying transitive `ImportError` details (`mcp_server.py`, `packaging/`).
+  - Constrained `cryptography<49` under `[tool.uv]` so macOS `x86_64` builds use statically-linked `universal2` wheels instead of runner-local Homebrew OpenSSL, and switched the Windows Portable MCP smoke test to redirected `System.Diagnostics.Process` stdio pipes.
+
+---
+
 ## [0.2.0] — 2026-12-29
 
 ### Added

@@ -61,9 +61,29 @@ jobs:
             if ($p3.ExitCode -ne 0) { throw "Onedir EXE --version failed with code $($p3.ExitCode)" }
             Write-Host "Testing onedir $onedirExe mcp initialize..."
             $mcpInit = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}'
-            $mcpOut = $mcpInit | & $onedirExe mcp
-            if ($LASTEXITCODE -ne 0 -or ($mcpOut -join "") -notmatch '"FilterBench"') {
-              throw "Onedir EXE mcp initialize failed (exit $LASTEXITCODE): $mcpOut"
+            $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path $onedirExe).Path, "mcp")
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $proc.StandardInput.WriteLine($mcpInit)
+            $proc.StandardInput.Flush()
+            $outTask = $proc.StandardOutput.ReadLineAsync()
+            if (-not $outTask.Wait(30000)) {
+              $proc.Kill()
+              $mcpErr = if ($errTask.Wait(5000)) { $errTask.Result } else { "" }
+              throw "Onedir EXE mcp initialize timed out; stderr=$mcpErr"
+            }
+            $mcpLine = $outTask.Result
+            $proc.StandardInput.Close()
+            $null = $proc.WaitForExit(10000)
+            if (-not $proc.HasExited) { $proc.Kill() }
+            $mcpErr = if ($errTask.Wait(5000)) { $errTask.Result } else { "" }
+            if ([string]::IsNullOrEmpty($mcpLine) -or $mcpLine -notmatch '"FilterBench"') {
+              throw "Onedir EXE mcp initialize failed (exit $($proc.ExitCode)): stdout=$mcpLine stderr=$mcpErr"
             }
           }
 

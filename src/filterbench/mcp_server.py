@@ -49,17 +49,27 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _import_mcp_server_cls() -> Any:
+    first_exc: ImportError | None = None
     try:
         from mcp.server.mcpserver import MCPServer
 
         return MCPServer
-    except ImportError:
-        pass
+    except ImportError as exc:
+        first_exc = exc
     try:
         from mcp.server.fastmcp import FastMCP
 
         return FastMCP
     except ImportError as exc:
+        missing = getattr(first_exc, "name", None)
+        if first_exc is not None and missing not in (
+            "mcp",
+            "mcp.server",
+            "mcp.server.mcpserver",
+        ):
+            raise ImportError(
+                f"{MCP_INSTALL_HINT} (underlying ImportError: {first_exc})"
+            ) from first_exc
         raise ImportError(MCP_INSTALL_HINT) from exc
 
 
@@ -365,8 +375,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_rc
     try:
         _import_mcp_server_cls()
-    except ImportError:
-        print(MCP_INSTALL_HINT, file=sys.stderr)
+    except ImportError as exc:
+        print(str(exc), file=sys.stderr)
         return 2
     srv = create_mcp_server(include_extended=not args.core_only)
     try:

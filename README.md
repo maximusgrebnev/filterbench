@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://filterbench.org/"><strong>Website</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/maximusgrebnev/filterbench/releases/latest"><strong>Downloads (v0.2.0)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/maximusgrebnev/filterbench/releases/latest"><strong>Downloads (v0.2.1)</strong></a> &nbsp;·&nbsp;
   <a href="docs/README.md"><strong>Documentation</strong></a> &nbsp;·&nbsp;
   <a href="docs/ROADMAP.md"><strong>Roadmap (v0.2 → v1.0)</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/maximusgrebnev/filterbench/releases/latest/download/FilterBench_Overview_Brochure.pdf"><strong>Brochure PDF (EN)</strong></a> &nbsp;·&nbsp;
@@ -154,7 +154,7 @@ FilterBench supports zero-install portable packaging for Windows 10/11 (x64):
   ```powershell
   .\packaging\build_windows_portable.ps1 -Mode both
   ```
-  Outputs both a single-file portable executable (`dist\release\FilterBench-Portable-v0.2.0-win64.exe`) and a fast-launch portable archive (`dist\release\FilterBench-Portable-v0.2.0-win64.zip`) with `SHA256SUMS.txt`.
+  Outputs both a single-file portable executable (`dist\release\FilterBench-Portable-v0.2.1-win64.exe`) and a fast-launch portable archive (`dist\release\FilterBench-Portable-v0.2.1-win64.zip`) with `SHA256SUMS.txt`.
 - **Automated Cloud Build (from macOS/Linux):** trigger the GitHub Actions workflow [.github/workflows/build-windows-portable.yml](.github/workflows/build-windows-portable.yml) (`Run workflow` or push a `v*` tag) to build and smoke-test native Windows x64 binaries on `windows-latest`.
 
 ## macOS Application Bundle (`.app` / `.dmg` — Apple Silicon & Intel)
@@ -171,7 +171,7 @@ Or build native macOS `.app` bundles and compressed drag-to-Applications `.dmg` 
 ./packaging/build_macos_dmg.sh --arch both
 ```
 
-Outputs `dist/release/FilterBench-v0.2.0-macos-arm64.dmg`, `dist/release/FilterBench-v0.2.0-macos-x86_64.dmg`, and `SHA256SUMS-macos.txt`. Inside a macOS `.app` bundle, settings and custom presets persist in `~/.filterbench/` across upgrades without modifying the signed `.app` bundle. Automated CI builds for both architectures run via [.github/workflows/build-macos.yml](.github/workflows/build-macos.yml).
+Outputs `dist/release/FilterBench-v0.2.1-macos-arm64.dmg`, `dist/release/FilterBench-v0.2.1-macos-x86_64.dmg`, and `SHA256SUMS-macos.txt`. Inside a macOS `.app` bundle, settings and custom presets persist in `~/.filterbench/` across upgrades without modifying the signed `.app` bundle. Automated CI builds for both architectures run via [.github/workflows/build-macos.yml](.github/workflows/build-macos.yml).
 
 ## Linux (`.AppImage` & Portable `.tar.gz`)
 
@@ -181,7 +181,7 @@ FilterBench supports native Linux packaging (Ubuntu/Debian/Fedora/Arch, X11 & Wa
   ```bash
   ./packaging/build_linux.sh --mode both
   ```
-  Outputs a fast-launch portable archive (`dist/release/FilterBench-v0.2.0-linux-<arch>.tar.gz`) and, when `appimagetool` is installed (or `$APPIMAGETOOL` is set), a self-contained `dist/release/FilterBench-v0.2.0-linux-<arch>.AppImage` with `SHA256SUMS-linux.txt` (pass `--mode onefile` for a single standalone ELF binary).
+  Outputs a fast-launch portable archive (`dist/release/FilterBench-v0.2.1-linux-<arch>.tar.gz`) and, when `appimagetool` is installed (or `$APPIMAGETOOL` is set), a self-contained `dist/release/FilterBench-v0.2.1-linux-<arch>.AppImage` with `SHA256SUMS-linux.txt` (pass `--mode onefile` for a single standalone ELF binary).
 - **Desktop launcher & file associations:** Extract the tarball and run `./install_desktop_entry.sh` (no `sudo` needed) to register the monochrome icon, application launcher, and `.fbench.json` / `.ftr` / `.tfr` MIME associations under `~/.local/share/`.
 - **Data persistence:** Extracted portable tarballs store `settings.json`, `presets.json`, and Matplotlib caches inside `FilterBench_Data/` beside the binary; `.AppImage` builds store user data persistently under `~/.filterbench/` and `~/.cache/filterbench/` across upgrades.
 - **Automated Cloud Build (from macOS/Windows):** trigger the GitHub Actions workflow [.github/workflows/build-linux.yml](.github/workflows/build-linux.yml) (`Run workflow` or push a `v*` tag) to build and smoke-test Linux x86_64 `.AppImage` and `.tar.gz` artifacts on `ubuntu-24.04`.

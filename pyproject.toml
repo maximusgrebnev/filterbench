@@ -1,6 +1,6 @@
 [project]
 name = "filterbench"
-version = "0.2.0"
+version = "0.2.1"
 description = "Open-source multi-domain filter synthesis, analysis & verification suite (Passive LC, Active, Digital IIR/FIR, RF)"
 readme = "README.md"
 license = "Apache-2.0"
@@ -62,6 +62,12 @@ include = [
     "/docs",
     "/pyproject.toml",
 ]
+
+[tool.uv]
+# cryptography >= 49 dropped macOS x86_64/universal2 wheels, causing source
+# builds linked against runner-local Homebrew OpenSSL that break frozen .app
+# portability on Intel Macs. Pin 48.x for statically-linked universal2 wheels.
+constraint-dependencies = ["cryptography<49"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
