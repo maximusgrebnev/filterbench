@@ -7,6 +7,14 @@ for the detailed engineering verification log).
 
 ---
 
+## [0.2.2] — 2027-01-01
+
+### Added
+- **One-Click DeepSeek Harness & ZCode (Z.ai) MCP Installers (8 Clients Total):**
+  - Extended `ai/mcp_install.py`, `mcp_server.py`, `ui/settings_dialog.py`, and bilingual `ui/i18n.py` with automatic detection, one-click installation, and clean removal for **DeepSeek Harness** (`~/.dsh/profiles/desktop/cordis.patch.yml` surgical stdlib YAML patcher) and **ZCode (Z.ai)** (`~/.zcode/cli/config.json` nested `mcp.servers` schema), bringing supported MCP clients to **8** (`opencode`, `claude_code`, `claude_desktop`, `codex`, `antigravity`, `cursor`, `deepseek_harness`, `zcode`).
+
+---
+
 ## [0.2.1] — 2027-01-01
 
 ### Added

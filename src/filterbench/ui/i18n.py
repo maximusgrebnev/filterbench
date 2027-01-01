@@ -812,7 +812,7 @@ UI_RU: dict[str, str] = {
     "Folder name to create inside {path}:": "Имя новой подпапки внутри {path}:",
     "Import AI Provider / Models JSON": "Импорт JSON провайдеров / моделей AI",
     "External MCP Harnesses": "Внешние MCP-клиенты (AI-агенты)",
-    "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, or Cursor (13 tools + methodology prompts).": "Установка MCP-сервера FilterBench в один клик для OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity и Cursor (13 инструментов и промпты).",
+    "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, Cursor, DeepSeek Harness, or ZCode / Z.ai (13 tools + methodology prompts).": "Установка MCP-сервера FilterBench в один клик для OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, Cursor, DeepSeek Harness и ZCode / Z.ai (13 инструментов и промпты).",
     "Local (stdio)": "Локальный (stdio)",
     "Network (HTTP)": "Сетевой (HTTP)",
     "Copy Server Cmd": "Копировать команду",

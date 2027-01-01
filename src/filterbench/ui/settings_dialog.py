@@ -1032,7 +1032,7 @@ class SettingsDialog(QDialog):
         self._row_labels.append((lbl_mh_t, "External MCP Harnesses"))
         lbl_mh_d = QLabel(
             tr(
-                "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, or Cursor (13 tools + methodology prompts)."
+                "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, Cursor, DeepSeek Harness, or ZCode / Z.ai (13 tools + methodology prompts)."
             ),
             mcp_wrap,
         )
@@ -1041,7 +1041,7 @@ class SettingsDialog(QDialog):
         self._row_labels.append(
             (
                 lbl_mh_d,
-                "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, or Cursor (13 tools + methodology prompts).",
+                "One-click install FilterBench's MCP server into OpenCode, Claude Code, Claude Desktop, Codex CLI, Antigravity, Cursor, DeepSeek Harness, or ZCode / Z.ai (13 tools + methodology prompts).",
             )
         )
         mhdr_txt.addWidget(lbl_mh_t)

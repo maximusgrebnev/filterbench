@@ -356,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
         "--install",
         metavar="HARNESS",
         default=None,
-        help="add/update FilterBench MCP in a harness config (opencode|claude_code|claude_desktop|codex|antigravity|cursor|all)",
+        help="add/update FilterBench MCP in a harness config (opencode|claude_code|claude_desktop|codex|antigravity|cursor|deepseek_harness|zcode|all)",
     )
     parser.add_argument(
         "--remove",
